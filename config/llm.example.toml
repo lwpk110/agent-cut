@@ -1,0 +1,21 @@
+# agent-cut 大模型配置示例
+# 用法：复制成本文件到 config/llm.toml（此文件不进仓库），
+# 只填自己的 base_url 和 model，key 放在环境变量里。
+# 支持 Codex / OpenAI 兼容接口 / Ollama 等本地模型。
+# 这里没有任何真实 key、token、密码。
+
+[llm]
+# 提供方名字，仅做标识：codex / openai / ollama / custom
+provider = "codex"
+# OpenAI 兼容接口地址。Ollama 本地示例：http://localhost:11434/v1
+base_url = "https://api.openai.com/v1"
+# 模型名，由用户自己填
+model = "gpt-5"
+# API key 的环境变量名，不是 key 本身。程序启动时读这个环境变量。
+# 例如：export AGENT_CUT_LLM_API_KEY="你的 key"
+api_key_env = "AGENT_CUT_LLM_API_KEY"
+# 请求超时秒数
+timeout_secs = 60
+
+# 换模型只改上面四行，不改代码。
+# 不要把真实 key 写进任何 .toml、.md、.json 或代码里。
