@@ -14,6 +14,18 @@ pub enum MediaKind {
 }
 
 impl MediaKind {
+    /// Parse the kind names used by the MCP / Tauri APIs:
+    /// `"video"`, `"image"`, `"audio"`. Anything else is
+    /// `None`; `Unknown` is never a search filter.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "video" => Some(MediaKind::Video),
+            "image" => Some(MediaKind::Image),
+            "audio" => Some(MediaKind::Audio),
+            _ => None,
+        }
+    }
+
     pub fn from_path(path: &str) -> Self {
         let lower = path.to_ascii_lowercase();
         if lower.ends_with(".mp4")
@@ -80,6 +92,20 @@ pub struct ProbeInfo {
     pub has_audio: bool,
 }
 
+/// What one indexing run did. Returned so callers (MCP,
+/// Tauri) can tell the user what was scanned and what was
+/// skipped, instead of failing silently.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IndexReport {
+    /// Media files newly added to the index in this run.
+    pub indexed: usize,
+    /// Total items in the index after this run.
+    pub total_items: usize,
+    /// Roots that were skipped because they are missing or
+    /// not a directory. Nothing outside `roots` is ever scanned.
+    pub skipped_roots: Vec<PathBuf>,
+}
+
 /// A local media library: a list of folders the user chose,
 /// plus the index built from them. Nothing leaves the device.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -99,6 +125,38 @@ impl MediaLibrary {
         if !self.roots.contains(&root) {
             self.roots.push(root);
         }
+    }
+
+    /// Add a root (deduped) and index it. Convenience wrapper
+    /// for the common "user picked a folder" flow.
+    pub fn add_root_and_index(&mut self, root: PathBuf) -> IndexReport {
+        self.add_root(root);
+        self.index_roots()
+    }
+
+    /// Walk every added root, recursively, and index the media
+    /// files found there. Only files whose extension classifies
+    /// as video / image / audio are indexed; anything else is
+    /// ignored. Indexing is idempotent: re-scanning the same
+    /// roots adds no duplicates. A root that is missing or not
+    /// a directory is skipped and reported in
+    /// [`IndexReport::skipped_roots`]; it is never an error.
+    /// No path outside `roots` is read. Files are classified
+    /// by extension only and never opened or probed here.
+    pub fn index_roots(&mut self) -> IndexReport {
+        let mut report = IndexReport::default();
+        for root in self.roots.clone() {
+            if !root.is_dir() {
+                report.skipped_roots.push(root);
+                continue;
+            }
+            let before = self.items.len();
+            collect_media(&root, &mut self.items);
+            report.indexed += self.items.len() - before;
+        }
+        self.items.sort_by(|a, b| a.path.cmp(&b.path));
+        report.total_items = self.items.len();
+        report
     }
 
     /// Filter the local index by a case-insensitive substring
@@ -138,9 +196,48 @@ impl MediaLibrary {
     }
 }
 
+/// Recursively collect media files under `dir` into `items`.
+///
+/// Only files whose extension classifies as video / image /
+/// audio are added, and only once per path. Unreadable
+/// directories or entries are skipped silently: indexing a
+/// user folder must not fail because one subfolder is
+/// unreadable. Symlinks are not followed.
+fn collect_media(dir: &std::path::Path, items: &mut Vec<MediaItem>) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(_) => continue,
+        };
+        if file_type.is_dir() {
+            collect_media(&path, items);
+        } else if file_type.is_file() {
+            let item = MediaItem::new(path);
+            if item.kind != MediaKind::Unknown && !items.iter().any(|i| i.path == item.path) {
+                items.push(item);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kind_from_name_parses_api_names() {
+        assert_eq!(MediaKind::from_name("video"), Some(MediaKind::Video));
+        assert_eq!(MediaKind::from_name("image"), Some(MediaKind::Image));
+        assert_eq!(MediaKind::from_name("audio"), Some(MediaKind::Audio));
+        assert_eq!(MediaKind::from_name("pdf"), None);
+        assert_eq!(MediaKind::from_name("Video"), None);
+        assert_eq!(MediaKind::from_name("unknown"), None);
+    }
 
     #[test]
     fn kind_by_extension() {
@@ -195,5 +292,83 @@ mod tests {
         lib.add_root(PathBuf::from("/x"));
         lib.add_root(PathBuf::from("/x"));
         assert_eq!(lib.roots.len(), 1);
+    }
+
+    fn media_tree(name: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("agent-cut-media-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        for rel in ["a.mp4", "sub/b.WEBP", "sub/c.mp3", "d.txt", "sub/e"] {
+            std::fs::write(root.join(rel), b"").unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn index_scans_nested_dirs_and_skips_non_media() {
+        let root = media_tree("nested");
+        let mut lib = MediaLibrary::new();
+        lib.add_root(root.clone());
+        let report = lib.index_roots();
+        assert_eq!(report.indexed, 3, "only mp4/webp/mp3 are media");
+        assert_eq!(report.total_items, 3);
+        assert!(report.skipped_roots.is_empty());
+        // Search now finds the real files, case-insensitively.
+        assert_eq!(lib.search("").len(), 3);
+        assert_eq!(lib.search("B").len(), 1);
+        assert_eq!(lib.search("a.mp4").len(), 1);
+        assert_eq!(lib.videos().len(), 1);
+        assert_eq!(lib.images().len(), 1);
+        assert_eq!(lib.audio().len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn index_skips_missing_root_and_reports_it() {
+        let mut lib = MediaLibrary::new();
+        lib.add_root(PathBuf::from("/does/not/exist/agent-cut-test"));
+        let report = lib.index_roots();
+        assert_eq!(report.indexed, 0);
+        assert_eq!(report.total_items, 0);
+        assert_eq!(report.skipped_roots.len(), 1);
+        assert_eq!(lib.search("").len(), 0);
+    }
+
+    #[test]
+    fn index_is_idempotent_and_only_scans_added_roots() {
+        let root = media_tree("idem");
+        let mut lib = MediaLibrary::new();
+        lib.add_root(root.clone());
+        let first = lib.index_roots();
+        let second = lib.index_roots();
+        assert_eq!(first.indexed, 3);
+        assert_eq!(second.indexed, 0, "re-scan must add no duplicates");
+        assert_eq!(second.total_items, 3);
+        // A file outside the added roots is never indexed.
+        let outside =
+            std::env::temp_dir().join(format!("agent-cut-media-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("hidden.mp4"), b"").unwrap();
+        let third = lib.index_roots();
+        assert_eq!(third.total_items, 3);
+        assert_eq!(lib.search("hidden").len(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn add_root_and_index_indexes_new_root() {
+        let root = media_tree("addroot");
+        let mut lib = MediaLibrary::new();
+        let report = lib.add_root_and_index(root.clone());
+        assert_eq!(report.indexed, 3);
+        assert_eq!(lib.roots.len(), 1);
+        // Adding the same root again dedups and adds nothing.
+        let again = lib.add_root_and_index(root.clone());
+        assert_eq!(lib.roots.len(), 1);
+        assert_eq!(again.indexed, 0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
