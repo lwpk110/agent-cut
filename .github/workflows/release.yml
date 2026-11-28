@@ -10,6 +10,12 @@ name: Release
 # still runs but produces UNSIGNED artifacts — macOS will trip
 # Gatekeeper and Windows SmartScreen until the certificates are
 # configured. No secret is ever written to a log or the repo.
+# macOS additionally validates APPLE_CERTIFICATE before signing:
+# if the secret is absent, undecodable, not a PKCS#12, or the
+# password / signing identity does not match, the macOS job falls
+# back to an unsigned build instead of failing the whole release
+# (an invalid certificate used to fail `tauri build` at the
+# codesign step, run 46116642262, 2026-11-28).
 # The updater plugin is not wired yet, so TAURI_SIGNING_PRIVATE_KEY
 # currently has no effect (includeUpdaterJson is off); it takes
 # effect once the updater plugin + pubkey are configured.
@@ -170,7 +176,45 @@ jobs:
           if [ -n "${{ secrets.APPLE_SIGNING_IDENTITY }}" ]; then echo "macOS 签名身份：已配置"; else echo "macOS 签名身份：未配置（本次不签名、不公证，Gatekeeper 会拦，见 docs/RELEASE.md）"; fi
           if [ -n "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}" ]; then echo "更新器签名密钥：已配置"; else echo "更新器签名密钥：未配置（本次不产出 .sig / latest.json）"; fi
 
-      - name: Build and publish release
+      # APPLE_CERTIFICATE is base64 of a .p12. If it is absent, not
+      # base64, not a PKCS#12, the password is wrong, or no signing
+      # identity is configured, sign with nothing instead of dying
+      # at `security import` inside `tauri build`. Outputs
+      # signing=true only when a signed build can actually run.
+      # Secrets are never printed; openssl output goes to /dev/null.
+      - name: Validate Apple certificate
+        id: apple-cert
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "signing=false" >> "$GITHUB_OUTPUT"
+            echo "Apple 证书未配置：本次 macOS 产物不签名。"
+            exit 0
+          fi
+          if [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+            echo "signing=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::APPLE_CERTIFICATE 已配置但未配 APPLE_SIGNING_IDENTITY，本次 macOS 产物不签名；按 docs/RELEASE.md 补齐签名身份。"
+            exit 0
+          fi
+          if ! printf '%s' "$APPLE_CERTIFICATE" | python3 -c "import sys,base64; sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))" > /tmp/apple-cert.p12 2>/dev/null; then
+            echo "signing=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::APPLE_CERTIFICATE 不是有效 base64，本次 macOS 产物不签名；按 docs/RELEASE.md 重新配置证书。"
+            exit 0
+          fi
+          if openssl pkcs12 -in /tmp/apple-cert.p12 -nokeys -passin "pass:${APPLE_CERTIFICATE_PASSWORD:-}" >/dev/null 2>&1; then
+            echo "signing=true" >> "$GITHUB_OUTPUT"
+            echo "Apple 证书校验通过：本次签名构建。"
+          else
+            echo "signing=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::APPLE_CERTIFICATE 无法解析为有效 PKCS#12（或密码不匹配），本次 macOS 产物不签名；按 docs/RELEASE.md 重新配置证书。"
+          fi
+          rm -f /tmp/apple-cert.p12
+
+      - name: Build and publish release (signed)
+        if: steps.apple-cert.outputs.signing == 'true'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -180,6 +224,22 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/agent-cut
+          tagName: ${{ github.ref_name }}
+          releaseName: agent-cut ${{ github.ref_name }}
+          releaseBody: 见 CHANGELOG.md 对应版本段。未配签名证书时 macOS 产物未签名、未公证，Gatekeeper 会拦。
+          prerelease: ${{ contains(github.ref_name, '-dev') }}
+          includeUpdaterJson: false
+          tauriScript: npx tauri
+
+      - name: Build and publish release (unsigned)
+        if: steps.apple-cert.outputs.signing != 'true'
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:

@@ -24,7 +24,7 @@
 - BGM 选择界面（`apps/agent-cut/src`）：音乐库 6 首曲目可点选设为时间线 bgm，Tauri 内调新命令 `resolve_bundled_music` 解析打包资源的绝对路径（后端白名单只认 6 个文件名，任意路径拒绝）；CC BY 曲目显示 SOURCES.md 署名行原文，CC0 显示无需署名；音量可改、选完自动重校验；浏览器预览下写相对路径仅作演示。`tauri.conf.json` 用 map 写法把 6 首曲目打包为资源 `music/<file>`。
 - 音乐库第二批 2 首（`assets/music/`）：Kevin MacLeod 的 Sneaky Snitch（CC BY，需署名；来源页未标版本号，署名行只写 CC BY）、Beethoven《致爱丽丝》（Gaodifan 演奏，CC0）；同样前 30 秒截取 + 尾部 2 秒淡出，ffprobe 校验 30.0 秒、md5 与前 4 首均不同。
 - 无头交互测试（`apps/agent-cut/e2e/`）：puppeteer-core + 系统 Firefox（WebDriver BiDi）驱动 `vite preview` 构建产物，真实点按验证拖拽改时长、选 BGM 与署名、波形真实解码、预览播放推进，6/6 通过；脚本为 `npm run test:e2e`。
-- release 工作流改为真打包：tag 触发，先过 fmt / clippy / test / 前端构建门禁，再由 `tauri-action` 在 Linux（.deb / .rpm / AppImage）、Windows（.msi / NSIS .exe）、macOS（.dmg / .app）三平台打包并发布到 GitHub Release；签名走 GitHub Secrets，未配时产物不签名，日志只打印配置状态不打印值；自动更新器插件尚未接入，`includeUpdaterJson` 保持关闭。
+- release 工作流改为真打包：tag 触发，先过 fmt / clippy / test / 前端构建门禁，再由 `tauri-action` 在 Linux（.deb / .rpm / AppImage）、Windows（.msi / NSIS .exe）、macOS（.dmg / .app）三平台打包并发布到 GitHub Release；签名走 GitHub Secrets，未配时产物不签名，日志只打印配置状态不打印值；macOS 任务先校验 `APPLE_CERTIFICATE`（缺失、非 base64、非 PKCS#12、密码不匹配、未配签名身份时自动改走无签名构建，不再让无效证书拖垮整个发版）；自动更新器插件尚未接入，`includeUpdaterJson` 保持关闭。
 - 移动端媒体选择接线：新命令 `pick_mobile_media`，移动端打开系统选择器（Android `ACTION_GET_CONTENT`，MediaStore 支撑；iOS `PHPickerViewController`，PhotoKit 支撑），只返回用户选中的文件；`capabilities/mobile.json` 只放行 `dialog:allow-open`；前端媒体卡片加「从手机相册选择」按钮；桌面端返回中文错误。真机未验证，见 `docs/MOBILE.md`。
 - 桌面端首次打包成功（`npm run tauri build`）：产出 Linux `.deb` / `.rpm` / `.AppImage`（0.1.0），解包冒烟启动通过；Tauri npm 侧升到 api 2.12.5 / cli 2.12.6 与 Rust crate 2.12.7 对齐；`tauri icon` 生成完整图标集，`tauri.conf.json` 显式声明 `bundle.icon`。
 - 生产级文档：SECURITY.md、CONTRIBUTING.md、docs/RELEASE.md、docs/ARCHITECTURE.md。

@@ -60,7 +60,7 @@
 
 ## 签名需要用户准备什么（检查清单）
 
-签名用的东西全部放 GitHub 仓库的 Secrets 里（Settings → Secrets and variables → Actions），变量名与 `.github/workflows/release.yml` 一致；没配的项构建照常跑，但产物不签名，工作流日志里会打印“未配置”提示（只打印名字，不打印值）。
+签名用的东西全部放 GitHub 仓库的 Secrets 里（Settings → Secrets and variables → Actions），变量名与 `.github/workflows/release.yml` 一致；没配的项构建照常跑，但产物不签名，工作流日志里会打印“未配置”提示（只打印名字，不打印值）。macOS 任务在签名之前会先校验 `APPLE_CERTIFICATE`：证书缺失、不是有效 base64、不是 PKCS#12、密码不匹配、或未配 `APPLE_SIGNING_IDENTITY` 时，自动改走无签名构建，不会让整个发版失败（2026-11-28 首次 dev 预发布就因此失败过：证书 Secret 里是无效数据，`tauri build` 在 codesign 导入处报错；修后工作流遇到这种情况会打印 warning 并继续出未签名产物）。证书修好后下次打 tag 会自动恢复签名构建，无需改工作流。
 
 ### macOS（签名 + 公证）
 
@@ -75,7 +75,7 @@
    - `APPLE_ID`：Apple ID 邮箱。
    - `APPLE_PASSWORD`：上面准备的 App-Specific Password（不是 Apple ID 密码）。
    - `APPLE_TEAM_ID`：10 位 Team ID。
-4. 打 tag 后，`tauri-action` 会把证书导入钥匙串、签名、自动公证。没配这些 Secrets 时 macOS 产物不签名、不公证，下载后 Gatekeeper 会拦。
+4. 打 tag 后，`tauri-action` 会把证书导入钥匙串、签名、自动公证。没配这些 Secrets 时 macOS 产物不签名、不公证，下载后 Gatekeeper 会拦。证书 Secret 里的内容必须是 `.p12` 的 base64：如果放错了内容（例如只放了 `.cer`、或 base64 损坏），工作流会打印 warning 并改出未签名产物，不会整个失败；发现 warning 后按第 3 步重新生成并替换 `APPLE_CERTIFICATE`（与密码、`APPLE_SIGNING_IDENTITY` 一起核对），下次打 tag 即恢复签名。
 
 ### Windows（Authenticode）
 

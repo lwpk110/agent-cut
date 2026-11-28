@@ -160,8 +160,15 @@
 - github.py 新增 `api`（通用 GET/POST/DELETE/PATCH，路径如 `/repos/lwpk110/agent-cut/releases/tags/v0.1.0-dev`）与 `create-tag`（建 tag，默认指 main 最新提交）两个命令，供打 tag 与覆盖重发时用。
 - 流程顺序：先把工作流改动推上 main，再建 tag（tag 指到的提交树里必须已含新工作流，否则跑的是旧工作流，不会标 Pre-release）。
 
-## 下一步最优先（2026-11-28，PUSH-30 之后）
+## macOS 签名失败兜底（PUSH-31，2026-11-28）
 
-1. dev 预发布进行中：tag `v0.1.0-dev`（9515b69b）已建，release 工作流 run 46116642262 在跑（14:26 CST 触发，verify 任务进行中）；跑完后核对 Release 页是 Pre-release、三平台产物是否齐全。PUSH-30（音乐库第二批）已推上 main（新提交），但 dev tag 仍指 9515b69b——如需把新曲目打进 dev 预发布，等当前 run 跑完后再按 docs/RELEASE.md 覆盖重发流程删 Release、删 tag、重打 tag。
+- dev 预发布 run 46116642262 结论 failure：verify、Linux、Windows 均成功，macOS 在 `Build and publish release` 失败。日志根因：编译成功（release 构建 2m26s），打包时 `tauri build` 尝试 codesign，`security import` 报 `SecKeychainItemImport: Unable to decode the provided data`——`APPLE_CERTIFICATE` Secret 里是无效数据（不是有效 PKCS#12）；而 `APPLE_SIGNING_IDENTITY` 是空的（Signing status 步打印“未配置”）。Release 本身已建（Pre-release，id 461356813），Linux 三件 + Windows 两件已上传，缺 macOS `.dmg` / `.app`。
+- 修法（只改工作流，不动证书 Secret）：macOS 任务新增 `Validate Apple certificate` 步（id `apple-cert`），base64 解码 + `openssl pkcs12 -info -nokeys` 校验，缺证书、非 base64、非 PKCS#12、密码错、未配签名身份时都输出 `signing=false`；`tauri-action` 拆成 signed / unsigned 两步按 `signing` 条件执行，无签名步不传任何 Apple 环境变量。证书修好后下次打 tag 自动恢复签名，无需再改工作流。另 docs/RELEASE.md 写明：证书内容放错时工作流打印 warning 并继续出未签名产物，修好 Secret 下次打 tag 即恢复。
+- 验证：工作流 YAML 解析通过；校验脚本逻辑本地实测 6/6（空证书、无效 base64、有效 base64 但非 p12、真自签 p12+正确密码+身份、真 p12+错密码、真 p12+正确密码但无身份），输出与预期一致；本轮无 Rust/前端代码改动，CI verify 门禁随重发 tag 一起跑。
+- 另：dev 预发布按覆盖重发流程重打（删 Release、删 tag、重打 tag 到含 PUSH-31 的新 main），使 dev 预发布同时包含 PUSH-30 的 2 首新曲目与本次修复。
+
+## 下一步最优先（2026-11-28，PUSH-31 之后）
+
+1. dev 预发布重发后核对：新 run 全部成功、Release 为 Pre-release、三平台产物齐全（Linux 3 件、Windows 2 件、macOS `.dmg` + `.app`），且 macOS 日志里出现证书校验 warning（未签名）或签名成功其一。
 2. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器。
-3. 签名证书与更新器密钥对仍需用户准备；正式版 `v0.1.0` 的发版时机由用户决定。
+3. 签名证书仍需用户决定：`APPLE_CERTIFICATE` Secret 当前是无效数据——要么替换为真实 Developer ID `.p12` 的 base64（+ 密码与 `APPLE_SIGNING_IDENTITY` 一起核对），要么删掉该 Secret（工作流已兜底，未签名也可发版）；正式版 `v0.1.0` 的发版时机由用户决定。
