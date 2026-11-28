@@ -1,0 +1,1 @@
+{"$schema":"https://schema.tauri.app/config/2/capability","description":"Default capability: deny by default, only the timeline commands are allowed. No fs, no shell, no http, no dialog unless a later capability explicitly adds it.","identifier":"default","permissions":[],"windows":["main"]}

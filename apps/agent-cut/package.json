@@ -1,0 +1,1 @@
+{"dependencies":{"@tauri-apps/api":"^2","react":"^18","react-dom":"^18"},"devDependencies":{"@tauri-apps/cli":"^2","@vitejs/plugin-react":"^4","typescript":"^5","vite":"^5"},"name":"agent-cut","private":true,"scripts":{"build":"tsc && vite build","dev":"vite","preview":"vite preview","tauri":"tauri"},"type":"module","version":"0.1.0"}
