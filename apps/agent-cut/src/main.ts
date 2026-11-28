@@ -6,6 +6,9 @@
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
 //  4. 从音乐库选 BGM：点选已入库的无版权曲目设为时间线 bgm，
 //     Tauri 内解析打包资源的绝对路径，CC BY 曲目显示署名行。
+//  5. 检查应用更新：调 updater 插件查 GitHub Release 的 latest.json，
+//     有新版本时经用户确认才下载安装（安装完重启生效）；
+//     浏览器预览下检查更新不可用，只显示提示，不联网。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -194,6 +197,15 @@ let bgmMsg: string | null = null;
 let pickedMedia: PickedMedia[] | null = null;
 let pickMsg: string | null = null;
 
+// ---------- 应用更新（updater 插件） ----------
+let currentVersion: string | null = null;
+let updateMsg: string | null = null;
+let updateAvailable: { version: string; body: string | null } | null = null;
+let updateChecking = false;
+let updateInstalling = false;
+let updateDownloaded = 0;
+let updateTotalBytes: number | null = null;
+
 // ---------- 时间轴拖拽 / 波形 / 预览播放 ----------
 const PX_PER_SEC = 48; // 轨道上 1 秒 = 48px
 let dragState: {
@@ -368,6 +380,17 @@ function renderShell(): void {
           <span id="render-hint" class="hint"></span>
         </div>
         <div id="render-result" style="margin-top:12px"></div>
+      </section>
+
+      <section class="card" id="update-card">
+        <h2>应用更新</h2>
+        <p class="note">检查 GitHub Release 是否有新版本。只在 Tauri 应用内可用；有新版本时点「下载并安装」才会下载安装，安装完重启应用生效。更新包用签名密钥对校验（PUSH-33 接入的更新器插件）。</p>
+        <div class="row">
+          <button id="check-update-btn" type="button" class="primary">检查更新</button>
+          <button id="install-update-btn" type="button" disabled>下载并安装</button>
+          <span id="current-version" class="hint">当前版本：检测中…</span>
+        </div>
+        <div id="update-result" style="margin-top:12px"></div>
       </section>
 
       <section class="card" id="media-card">
@@ -976,6 +999,140 @@ async function runPickMobileMedia(): Promise<void> {
   renderPickResult();
 }
 
+function renderUpdate(): void {
+  el("current-version").textContent =
+    currentVersion === null
+      ? "当前版本：检测中…"
+      : currentVersion === ""
+        ? "当前版本：浏览器预览（Tauri 不可用）"
+        : `当前版本：v${currentVersion}`;
+  const checkBtn = el<HTMLButtonElement>("check-update-btn");
+  const installBtn = el<HTMLButtonElement>("install-update-btn");
+  checkBtn.disabled = updateChecking || updateInstalling;
+  installBtn.disabled = updateAvailable === null || updateChecking || updateInstalling;
+  const box = el("update-result");
+  const parts: string[] = [];
+  if (updateMsg) parts.push(`<div class="note">${esc(updateMsg)}</div>`);
+  if (updateAvailable) {
+    parts.push(
+      `<div class="status-ok">✓ 发现新版本 v${esc(updateAvailable.version)}（当前 v${esc(currentVersion ?? "?")}）</div>` +
+        (updateAvailable.body
+          ? `<p class="note">更新说明：</p><pre class="plan">${esc(updateAvailable.body)}</pre>`
+          : `<p class="note">该版本没有附带更新说明。</p>`) +
+        (updateInstalling
+          ? `<p class="note">正在下载安装…` +
+            (updateTotalBytes !== null
+              ? `已下载 ${updateDownloaded} / ${updateTotalBytes} 字节`
+              : updateDownloaded > 0
+                ? `已下载 ${updateDownloaded} 字节`
+                : "") +
+            `</p>`
+          : ""),
+    );
+  }
+  box.innerHTML = parts.join("");
+}
+
+/** 读当前版本号：Tauri 应用内调 app 插件的 getVersion，
+ *  浏览器预览下返回空串，界面显示“浏览器预览”。 */
+async function detectCurrentVersion(): Promise<void> {
+  if (!hasTauriInternals()) {
+    currentVersion = "";
+    renderUpdate();
+    return;
+  }
+  try {
+    const { getVersion } = await import("@tauri-apps/api/app");
+    currentVersion = await getVersion();
+  } catch {
+    currentVersion = "";
+  }
+  renderUpdate();
+}
+
+/** 检查更新：只在 Tauri 应用内调 updater 插件的 check()，
+ *  查 tauri.conf.json 里配的 latest.json。浏览器预览下不联网，
+ *  只显示提示。check() 返回的 Update 对象持有 Rust 端资源，
+ *  不安装时要 close()，这里用完即关，只保留版本号与说明。 */
+async function runCheckUpdate(): Promise<void> {
+  if (updateChecking || updateInstalling) return;
+  if (!hasTauriInternals()) {
+    updateMsg = "当前为浏览器预览模式，检查更新需在 Tauri 应用内运行。";
+    updateAvailable = null;
+    renderUpdate();
+    return;
+  }
+  updateChecking = true;
+  updateMsg = "正在检查更新…";
+  updateAvailable = null;
+  renderUpdate();
+  try {
+    const { check } = await import("@tauri-apps/plugin-updater");
+    const update = await check();
+    if (!update) {
+      updateMsg = `当前已是最新版本（v${currentVersion ?? "?"}）。`;
+      updateAvailable = null;
+    } else {
+      updateAvailable = { version: update.version, body: update.body ?? null };
+      updateMsg = null;
+      // 只保留版本号与说明，资源立即释放；真正安装时重新 check。
+      await update.close().catch(() => {});
+    }
+  } catch (err) {
+    updateMsg = `检查更新失败：${err instanceof Error ? err.message : String(err)}`;
+    updateAvailable = null;
+  } finally {
+    updateChecking = false;
+    updateTauriBadge();
+    renderUpdate();
+  }
+}
+
+/** 下载并安装：只有检查出新版本后按钮才可用，点一次即执行，
+ *  与渲染执行一样是“先检查、再确认”的两步流程。装完需重启应用。
+ *  为避免 check() 返回的资源在两次调用之间失效，这里重新 check
+ *  一次再下载安装。 */
+async function runInstallUpdate(): Promise<void> {
+  if (updateAvailable === null || updateChecking || updateInstalling) return;
+  if (!hasTauriInternals()) {
+    updateMsg = "当前为浏览器预览模式，下载安装需在 Tauri 应用内运行。";
+    renderUpdate();
+    return;
+  }
+  const targetVersion = updateAvailable.version;
+  updateInstalling = true;
+  updateDownloaded = 0;
+  updateTotalBytes = null;
+  updateMsg = `正在下载 v${targetVersion}…`;
+  renderUpdate();
+  try {
+    const { check } = await import("@tauri-apps/plugin-updater");
+    const update = await check();
+    if (!update) {
+      updateMsg = "没有可安装的更新（可能已是最新版本），请重新检查更新。";
+      updateAvailable = null;
+    } else {
+      await update.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          updateTotalBytes = event.data.contentLength ?? null;
+        } else if (event.event === "Progress") {
+          updateDownloaded += event.data.chunkLength;
+        }
+        renderUpdate();
+      });
+      updateMsg = `v${update.version} 已下载并安装，重启应用后生效。`;
+      updateAvailable = null;
+      await update.close().catch(() => {});
+    }
+  } catch (err) {
+    updateMsg = `下载安装失败：${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    updateInstalling = false;
+    updateTauriBadge();
+    renderUpdate();
+  }
+}
+
 function updateTauriBadge(): void {
   const badge = el("tauri-badge");
   if (tauriAvailable === true) {
@@ -1279,6 +1436,9 @@ function wireEvents(): void {
   el("add-root-btn").addEventListener("click", () => void runAddRoot());
   el("media-search-btn").addEventListener("click", () => void runMediaSearch());
   el("pick-mobile-btn").addEventListener("click", () => void runPickMobileMedia());
+
+  el("check-update-btn").addEventListener("click", () => void runCheckUpdate());
+  el("install-update-btn").addEventListener("click", () => void runInstallUpdate());
   el<HTMLInputElement>("media-search-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter") void runMediaSearch();
   });
@@ -1289,7 +1449,9 @@ function wireEvents(): void {
 renderShell();
 wireEvents();
 renderMedia();
+renderUpdate();
 updateTauriBadge();
+void detectCurrentVersion();
 // 先探测一次 Tauri 是否可用，让角标尽早给出正确状态。
 void (async () => {
   await callTauri("get_timeline", { json: serializeTimeline(SAMPLE_TIMELINE) });

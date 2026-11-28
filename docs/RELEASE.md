@@ -102,7 +102,7 @@
 3. ~~把公钥内容写进 `tauri.conf.json` 的 `bundle.plugins.updater.pubkey`，并配好 `endpoints`（GitHub Release 的 `latest.json` 地址，必须是 HTTPS）。~~已完成（2026-11-28，PUSH-33）：`tauri.conf.json` 顶层 `plugins.updater` 已配 `pubkey` 与 `endpoints`（`https://github.com/lwpk110/agent-cut/releases/latest/download/latest.json`）；插件已在 `lib.rs` 注册（`tauri-plugin-updater = "2"`）。
 4. 把工作流里三处 `includeUpdaterJson: false` 改成 `true`，`tauri build` 才会产出 `.sig` 签名文件与 `latest.json`。
 
-**目前状态**：插件与公钥已接好（第 1、3 步完成），前端「检查更新」按钮还没做；`TAURI_SIGNING_PRIVATE_KEY` Secret 还没加（需用户把 `~/.tauri/agent-cut-updater.key` 的内容贴进仓库 Secrets，本机无法替用户上传加密 Secret），所以工作流里的 `includeUpdaterJson` 仍保持 `false`。Secret 加好后做第 4 步 + 前端按钮，再打 tag 验证。
+**目前状态**：插件与公钥已接好（第 1、3 步完成），前端「检查更新」按钮已做好（2026-11-28，PUSH-34：`@tauri-apps/plugin-updater` 2.14.1，检查出新版本才启用「下载并安装」，带下载进度，浏览器预览下只提示不可用）；`TAURI_SIGNING_PRIVATE_KEY` Secret 还没加（需用户把 `~/.tauri/agent-cut-updater.key` 的内容贴进仓库 Secrets，本机无法替用户上传加密 Secret），所以工作流里的 `includeUpdaterJson` 仍保持 `false`。Secret 加好后做第 4 步，再打 tag 验证 `latest.json` 与 `.sig` 产出。
 
 ## 签名说明（现状：工作流已是真打包，签名尚未配置）
 

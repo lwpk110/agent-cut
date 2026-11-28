@@ -185,9 +185,17 @@
 - 环境修复：本轮初次 `cargo test --workspace` 时 Tauri 包链接失败（缺 libgtk-3 等 .so），系环境重启后 dev 包丢失——与 PUSH-30/32 完全相同的第三次复发；`apt-get update` 时 dpkg 锁被系统进程 1072 占用，等约 90 秒后进程消失才继续（PUSH-24 记过同一情况），另 noble-security 镜像源一次拉取失败但不影响；已重装 libgtk-3-dev、libwebkit2gtk-4.1-dev、libsoup-3.0-dev、librsvg2-dev、libayatana-appindicator3-dev、libdbus-1-dev，libzstd-dev 仍需重打包放宽 libzstd1 版本依赖（系统 `+hatch2` 版未降级），临时解包目录已删。注意：环境重启会丢这些 dev 包，每次大版本验证前先确认链接环境。
 - 未做：前端「检查更新」按钮与更新提示逻辑；`TAURI_SIGNING_PRIVATE_KEY` Secret 需用户把私钥内容贴进仓库 Secrets（本机无 PyNaCl，无法经 API 加密上传 Secret，且 Secret 上传本就应由用户操作）；Secret 加好后把工作流三处 `includeUpdaterJson` 改 `true`，再打 tag 验证 `latest.json` 与 `.sig` 产出。
 
-## 下一步最优先（2026-11-28，PUSH-33 之后，音乐库 8 首）
+## 前端「检查更新」按钮（PUSH-34，2026-11-28）
 
-1. 前端「检查更新」按钮：调 updater 插件 JS API 查更新、显示版本与更新提示；用户把 `TAURI_SIGNING_PRIVATE_KEY` 加进仓库 Secrets 后，`includeUpdaterJson` 改 `true`，打 tag 验证 `latest.json` 与 `.sig`。
+- 新依赖 `@tauri-apps/plugin-updater` ^2.14.1（与 Rust 端 2.14.1 对齐，`npm install` 一次装好），`package.json` 与 `package-lock.json` 同步更新。
+- 前端新增「应用更新」卡片（`src/main.ts`，常驻显示，不依赖时间线加载）：显示当前版本（Tauri 内调 `app` 插件 `getVersion`，浏览器预览下显示“浏览器预览”）；点「检查更新」调 updater 插件 `check()` 查 `tauri.conf.json` 配的 `latest.json`，有新版本显示版本号与更新说明，并启用「下载并安装」；安装走“先检查、再确认”两步（与渲染执行同款流程），`downloadAndInstall` 带下载进度（已下载 / 总字节数），装完提示重启生效。`check()` 返回的 Update 对象持有 Rust 端资源：检查后只保留版本号与说明即 `close()` 释放，安装时重新 `check()` 一次再下载，避免资源跨调用失效。
+- 浏览器预览下：检查与安装都不联网、不调插件，只显示“需在 Tauri 应用内运行”；当前版本栏显示浏览器预览。命名注意：新增状态变量一度叫 `updateTotal`，与已有的 `updateTotal()` 函数重名导致 tsc 报错，已改名 `updateTotalBytes`。
+- 门禁终态：`cargo fmt --all -- --check`、`cargo test --workspace`（55 个全过）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build`、`npm run test:e2e`（7/7，新增第 4 项：浏览器预览下点检查更新只提示不可用，安装按钮保持禁用）均通过。本轮 Rust 侧无改动；`cargo` 不在默认 PATH 里，要用 `~/.cargo/bin/cargo`；Tauri dev 链接库这次没丢，不用重装。
+- 未做：`TAURI_SIGNING_PRIVATE_KEY` Secret 仍需用户贴进仓库 Secrets；之后把工作流三处 `includeUpdaterJson` 改 `true`，打 tag 验证 `latest.json` 与 `.sig` 产出；真机 Tauri 内点按检查更新尚未验证（需等 Secret + `latest.json` 就绪后才能真测到“有更新”分支）。
+
+## 下一步最优先（2026-11-28，PUSH-34 之后，音乐库 8 首）
+
+1. 等用户把 `TAURI_SIGNING_PRIVATE_KEY` 贴进仓库 Secrets 后，`includeUpdaterJson` 改 `true`，打 tag 验证 `latest.json` 与 `.sig`，并在真机 Tauri 应用内点按验证检查更新全流程。
 2. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择（可从 dev 预发布下载对应平台产物）；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器。
 3. 签名证书仍需用户决定：`APPLE_CERTIFICATE` Secret 当前是无效数据——要么替换为真实 Developer ID `.p12` 的 base64（+ 密码与 `APPLE_SIGNING_IDENTITY` 一起核对），要么删掉该 Secret（工作流已兜底，未签名也可发版）；正式版 `v0.1.0` 的发版时机由用户决定。
 4. 音乐库已到 8 首，够用一期；下一步可做 `content://` URI 复制到本地（移动端渲染前置）。

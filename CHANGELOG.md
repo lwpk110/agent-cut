@@ -26,7 +26,7 @@
 - 音乐库第三批 2 首（`assets/music/`）：Kevin MacLeod 的 Carefree（CC BY，需署名；来源页未标版本号，署名行只写 CC BY）、Vivaldi《四季·春》RV 269 第一乐章 Allegro（The Modena Chamber Orchestra 演奏，Musopen 录音，Public Domain Mark 1.0）；同样前 30 秒截取 + 尾部 2 秒淡出，ffprobe 校验 30.0 秒、md5 与前 6 首均不同；前端无署名曲目提示按许可显示（CC0 / 公有领域），不再统一写 CC0。
 - 无头交互测试（`apps/agent-cut/e2e/`）：puppeteer-core + 系统 Firefox（WebDriver BiDi）驱动 `vite preview` 构建产物，真实点按验证拖拽改时长、选 BGM 与署名、波形真实解码、预览播放推进，6/6 通过；脚本为 `npm run test:e2e`。
 - release 工作流改为真打包：tag 触发，先过 fmt / clippy / test / 前端构建门禁，再由 `tauri-action` 在 Linux（.deb / .rpm / AppImage）、Windows（.msi / NSIS .exe）、macOS（.dmg / .app）三平台打包并发布到 GitHub Release；签名走 GitHub Secrets，未配时产物不签名，日志只打印配置状态不打印值；macOS 任务先校验 `APPLE_CERTIFICATE`（缺失、非 base64、非 PKCS#12、密码不匹配、未配签名身份时自动改走无签名构建，不再让无效证书拖垮整个发版）。
-- 自动更新器插件已接入（`tauri-plugin-updater` 2.14.1）：密钥对已生成（私钥 `~/.tauri/agent-cut-updater.key`，不进仓库；公钥写入 `tauri.conf.json` 的 `plugins.updater.pubkey`，endpoints 指 GitHub Release 的 `latest.json`），插件在 `lib.rs` 注册；前端「检查更新」按钮还没做，`TAURI_SIGNING_PRIVATE_KEY` Secret 还没加（需用户把私钥贴进仓库 Secrets），所以工作流 `includeUpdaterJson` 仍保持 `false`。
+- 自动更新器插件已接入（`tauri-plugin-updater` 2.14.1）：密钥对已生成（私钥 `~/.tauri/agent-cut-updater.key`，不进仓库；公钥写入 `tauri.conf.json` 的 `plugins.updater.pubkey`，endpoints 指 GitHub Release 的 `latest.json`），插件在 `lib.rs` 注册；前端「检查更新」卡片已做好（`@tauri-apps/plugin-updater` 2.14.1，显示当前版本，检查出新版本才启用「下载并安装」，带下载进度，安装完重启生效；浏览器预览下只提示不可用、不联网；e2e 覆盖浏览器预览点按，7/7 通过）。`TAURI_SIGNING_PRIVATE_KEY` Secret 还没加（需用户把私钥贴进仓库 Secrets），所以工作流 `includeUpdaterJson` 仍保持 `false`。
 - 移动端媒体选择接线：新命令 `pick_mobile_media`，移动端打开系统选择器（Android `ACTION_GET_CONTENT`，MediaStore 支撑；iOS `PHPickerViewController`，PhotoKit 支撑），只返回用户选中的文件；`capabilities/mobile.json` 只放行 `dialog:allow-open`；前端媒体卡片加「从手机相册选择」按钮；桌面端返回中文错误。真机未验证，见 `docs/MOBILE.md`。
 - 桌面端首次打包成功（`npm run tauri build`）：产出 Linux `.deb` / `.rpm` / `.AppImage`（0.1.0），解包冒烟启动通过；Tauri npm 侧升到 api 2.12.5 / cli 2.12.6 与 Rust crate 2.12.7 对齐；`tauri icon` 生成完整图标集，`tauri.conf.json` 显式声明 `bundle.icon`。
 - 生产级文档：SECURITY.md、CONTRIBUTING.md、docs/RELEASE.md、docs/ARCHITECTURE.md。
@@ -40,6 +40,6 @@
 
 ### 已知未完成
 
-- 拖拽、波形、预览已在无头 Firefox 里真实点按验证通过（6/6，见 `apps/agent-cut/e2e/README.md`），但仍是浏览器预览模式，真机 Tauri 应用内的点按仍待补做。
-- 移动端（Android / iOS）：接线已写好，真机未验证（无 Android SDK / Xcode，`gen/android/` 与 `gen/ios/` 均未生成，见 docs/MOBILE.md）；签名未配（无证书，准备清单见 docs/RELEASE.md）；release 工作流已随 `v0.1.0-dev` 实测跑通过（run 46126581718，四 job 全过，7 产物）；自动更新器插件已接好、密钥对已生成，但 `TAURI_SIGNING_PRIVATE_KEY` Secret 未加、前端检查更新按钮未做、`includeUpdaterJson` 仍为 `false`，更新检查还不能用。
+- 拖拽、波形、预览、检查更新已在无头 Firefox 里真实点按验证通过（7/7，见 `apps/agent-cut/e2e/README.md`），但仍是浏览器预览模式，真机 Tauri 应用内的点按仍待补做。
+- 移动端（Android / iOS）：接线已写好，真机未验证（无 Android SDK / Xcode，`gen/android/` 与 `gen/ios/` 均未生成，见 docs/MOBILE.md）；签名未配（无证书，准备清单见 docs/RELEASE.md）；release 工作流已随 `v0.1.0-dev` 实测跑通过（run 46126581718，四 job 全过，7 产物）；自动更新器插件与前端检查更新按钮已接好，但 `TAURI_SIGNING_PRIVATE_KEY` Secret 未加、`includeUpdaterJson` 仍为 `false`，更新检查还不能用。
 - 音乐库目前 8 首示例曲目。

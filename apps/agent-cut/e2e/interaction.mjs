@@ -7,12 +7,14 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 三件事：
+// 四件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
 //     后波形画布画出真实波形（非占位条）；
 //  3. 点「播放预览」，预览状态先后推进到第 2/4 片段、播完。
+//  4. 点「检查更新」，浏览器预览下只显示“需在 Tauri 应用内运行”
+//     的提示，不联网；「下载并安装」按钮保持禁用。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -180,6 +182,23 @@ async function main() {
       "预览播放推进",
       midOk && statusEnd.includes("预览播放完毕"),
       `推进到第 2 个片段时：${statusMid}；播完时：${statusEnd}`,
+    );
+
+    // 4. 检查更新：浏览器预览下只提示不可用，不联网；安装按钮保持禁用。
+    const versionLabel = await page.$eval("#current-version", (e) => e.textContent);
+    await page.click("#check-update-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#update-result")?.textContent?.includes("浏览器预览模式"),
+      { timeout: 5000 },
+    );
+    const updateResult = await page.$eval("#update-result", (e) => e.textContent);
+    const installDisabled = await page.$eval("#install-update-btn", (e) => e.disabled);
+    record(
+      "检查更新（浏览器预览）",
+      versionLabel.includes("浏览器预览") &&
+        updateResult.includes("需在 Tauri 应用内运行") &&
+        installDisabled,
+      `当前版本栏：${versionLabel}；检查结果：${updateResult}；安装按钮禁用：${installDisabled}`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});
