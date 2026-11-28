@@ -21,18 +21,22 @@
 - Matt Pocock 式小 skill：grill、tdd、video-edit。
 - 音乐库第一批 4 首无版权曲目（`assets/music/`）：Kevin MacLeod 的 Monkeys Spinning Monkeys、Industrial Revolution（CC BY 3.0，需署名），Handel《和谐的铁匠》、Bizet《卡门》前奏曲（CC0）；均为原曲前 30 秒截取 + 尾部 2 秒淡出，ffprobe 校验通过，来源与署名见 `assets/music/SOURCES.md`。
 - 前端体验升级（`apps/agent-cut/src`）：时间轴轨道拖拽改时长（48px = 1 秒，松手自动重校验）、Web Audio API 本地解码画波形（解码失败降级占位条）、按顺序预览播放（视频直播、图片按时长停留，转场只做顺序粗看）。
+- BGM 选择界面（`apps/agent-cut/src`）：音乐库 4 首曲目可点选设为时间线 bgm，Tauri 内调新命令 `resolve_bundled_music` 解析打包资源的绝对路径（后端白名单只认 4 个文件名，任意路径拒绝）；CC BY 曲目显示 SOURCES.md 署名行原文，CC0 显示无需署名；音量可改、选完自动重校验；浏览器预览下写相对路径仅作演示。`tauri.conf.json` 用 map 写法把 4 首曲目打包为资源 `music/<file>`。
+- 无头交互测试（`apps/agent-cut/e2e/`）：puppeteer-core + 系统 Firefox（WebDriver BiDi）驱动 `vite preview` 构建产物，真实点按验证拖拽改时长、选 BGM 与署名、波形真实解码、预览播放推进，6/6 通过；脚本为 `npm run test:e2e`。
+- release 工作流改为真打包：tag 触发，先过 fmt / clippy / test / 前端构建门禁，再由 `tauri-action` 在 Linux（.deb / .rpm / AppImage）、Windows（.msi / NSIS .exe）、macOS（.dmg / .app）三平台打包并发布到 GitHub Release；签名走 GitHub Secrets，未配时产物不签名，日志只打印配置状态不打印值；自动更新器插件尚未接入，`includeUpdaterJson` 保持关闭。
+- 移动端媒体选择接线：新命令 `pick_mobile_media`，移动端打开系统选择器（Android `ACTION_GET_CONTENT`，MediaStore 支撑；iOS `PHPickerViewController`，PhotoKit 支撑），只返回用户选中的文件；`capabilities/mobile.json` 只放行 `dialog:allow-open`；前端媒体卡片加「从手机相册选择」按钮；桌面端返回中文错误。真机未验证，见 `docs/MOBILE.md`。
 - 桌面端首次打包成功（`npm run tauri build`）：产出 Linux `.deb` / `.rpm` / `.AppImage`（0.1.0），解包冒烟启动通过；Tauri npm 侧升到 api 2.12.5 / cli 2.12.6 与 Rust crate 2.12.7 对齐；`tauri icon` 生成完整图标集，`tauri.conf.json` 显式声明 `bundle.icon`。
 - 生产级文档：SECURITY.md、CONTRIBUTING.md、docs/RELEASE.md、docs/ARCHITECTURE.md。
-- CI：fmt / clippy `-D warnings` / `cargo test --workspace` / `cargo audit`；release 工作流占位；Dependabot 每周检查 cargo 与 npm。
+- CI：fmt / clippy `-D warnings` / `cargo test --workspace` / `cargo audit`；Dependabot 每周检查 cargo 与 npm。
 
 ### 修复
 
 - `cargo fmt` 两处格式、`clippy::neg_cmp_op_on_partial_ord` 三处警告，工作区删除未用的 `authors`、`description` 字段。
-- 测试从 6 个补到 51 个，全部通过（core 32、MCP 12 单元 + 1 stdio 集成、Tauri 6）。
+- 测试从 6 个补到 55 个，全部通过（core 32、MCP 12 单元 + 1 stdio 集成、Tauri 10）。
 - 字幕越界策略定为严格拒绝 + 修数据：测试时间线最后一条字幕 `end` 由 12 改为 10.5，与真实总时长一致。
 
 ### 已知未完成
 
-- 拖拽、波形、预览播放只在无头环境下做了构建与冒烟验证，未在真机上实际点按过。
-- 移动端（Android / iOS）未验证；签名未跑（步骤已写进 docs/RELEASE.md）；release 工作流仍是占位。
-- 音乐库只有 4 首示例曲目，尚未接入时间轴 BGM 选择界面。
+- 拖拽、波形、预览已在无头 Firefox 里真实点按验证通过（6/6，见 `apps/agent-cut/e2e/README.md`），但仍是浏览器预览模式，真机 Tauri 应用内的点按仍待补做。
+- 移动端（Android / iOS）：接线已写好，真机未验证（无 Android SDK / Xcode，`gen/android/` 与 `gen/ios/` 均未生成，见 docs/MOBILE.md）；签名未配（无证书，准备清单见 docs/RELEASE.md）；release 工作流已是真打包但尚未实测跑通过（未打过 tag）；自动更新器插件未接，更新器签名密钥目前不起作用。
+- 音乐库只有 4 首示例曲目。

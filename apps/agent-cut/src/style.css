@@ -180,6 +180,20 @@ pre.plan {
   overflow: hidden;
 }
 
+/* 背景音乐选择 */
+.bgm-track {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 8px;
+}
+.bgm-track.selected { border-color: var(--accent); background: var(--accent-soft); }
+.bgm-track button { flex: 0 0 auto; }
+
 /* 波形 */
 .wave-canvas {
   width: 100%;

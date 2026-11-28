@@ -1,6 +1,6 @@
 //! Tauri 2 shell for agent-cut.
 //!
-//! Six commands:
+//! Eight commands:
 //! - `get_timeline`: parse a timeline JSON string and return it normalised.
 //! - `validate_timeline`: check a timeline and return errors, if any.
 //! - `plan_render`: return the ffmpeg argv that *would* render it.
@@ -9,6 +9,14 @@
 //! - `add_media_root`: index one user-chosen folder into the
 //!   local media library (recursive, media files only).
 //! - `search_media`: search the local media index by file name.
+//! - `resolve_bundled_music`: resolve one of the four bundled
+//!   royalty-free tracks (see `assets/music/SOURCES.md`) to an
+//!   absolute filesystem path for ffmpeg. Only allowlisted file
+//!   names resolve; arbitrary paths are rejected.
+//! - `pick_mobile_media`: open the OS picker on Android / iOS and
+//!   return only the files the user selected (MediaStore /
+//!   PhotoKit backed). Desktop builds return an error; see
+//!   `mobile_media.rs` and docs/MOBILE.md.
 //!
 //! Nothing here touches the network, uploads, or publishes.
 //! Rendering only happens after the user approves the shot list:
@@ -24,6 +32,9 @@ use agent_cut_core::render_exec::{render, RenderResult};
 use agent_cut_core::timeline::{Timeline, TimelineError};
 use serde::Serialize;
 use std::sync::Mutex;
+use tauri::Manager;
+
+mod mobile_media;
 
 #[derive(Debug, Serialize)]
 pub struct ValidationResult {
@@ -147,9 +158,76 @@ fn search_media(
     search_media_impl(&library, &query, kind.as_deref())
 }
 
+/// File names of the royalty-free tracks bundled with the app
+/// (see `assets/music/SOURCES.md`). Only these may be resolved:
+/// the frontend must never turn an arbitrary user string into a
+/// filesystem path, and `..` never matches the allowlist.
+pub const BUNDLED_MUSIC_FILES: [&str; 4] = [
+    "monkeys-spinning-monkeys.mp3",
+    "industrial-revolution.mp3",
+    "handel-harmonious-blacksmith.mp3",
+    "carmen-prelude.mp3",
+];
+
+/// Resolve one bundled track to an absolute filesystem path.
+/// Pure function (no Tauri handle) so tests can pass fake dirs.
+///
+/// Candidate locations, in order:
+/// 1. `<resource_dir>/music/<file>` — installed app, files bundled
+///    via `bundle.resources` map notation (`music/<file>`).
+/// 2. `<resource_dir>/<file>` — flattened resource layout.
+/// 3. `<exe_dir>/../../assets/music/<file>` — dev checkout
+///    (`target/debug/agent-cut` → repo root `assets/music/`).
+/// 4. `<cwd>/assets/music/<file>`, `<cwd>/../../assets/music/<file>`
+///    and `<cwd>/../../../assets/music/<file>` — launched from the
+///    repo root, from `apps/agent-cut`, or from `src-tauri`.
+fn resolve_bundled_music_path(
+    file: &str,
+    resource_dir: &std::path::Path,
+    exe_dir: &std::path::Path,
+    cwd: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    if !BUNDLED_MUSIC_FILES.contains(&file) {
+        return Err(format!("不是已入库的音乐曲目: {file}"));
+    }
+    let candidates = [
+        resource_dir.join("music").join(file),
+        resource_dir.join(file),
+        exe_dir.join("../../assets/music").join(file),
+        cwd.join("assets/music").join(file),
+        cwd.join("../../assets/music").join(file),
+        cwd.join("../../../assets/music").join(file),
+    ];
+    for cand in candidates {
+        if cand.is_file() {
+            return std::fs::canonicalize(cand).map_err(|e| format!("解析音乐路径失败: {e}"));
+        }
+    }
+    Err(format!("已入库的曲目在应用资源中未找到: {file}"))
+}
+
+/// Resolve a bundled music track to an absolute path for ffmpeg.
+/// The frontend passes only the file name from the picker; the
+/// backend allowlists it and finds the real file. Returns an error
+/// (and no path) for unknown names or when the bundled file is
+/// missing from the install, so the UI can say so honestly.
+#[tauri::command]
+fn resolve_bundled_music(file: String, app: tauri::AppHandle) -> Result<String, String> {
+    let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;
+    let exe_dir = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_default();
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let path = resolve_bundled_music_path(&file, &resource_dir, &exe_dir, &cwd)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(MediaLibrary::new()))
         .invoke_handler(tauri::generate_handler![
             get_timeline,
@@ -157,10 +235,20 @@ pub fn run() {
             plan_render,
             render_timeline,
             add_media_root,
-            search_media
+            search_media,
+            resolve_bundled_music,
+            pick_mobile_media
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// Open the OS media picker on mobile and return only the files
+/// the user selected. Desktop builds return an error (see
+/// `mobile_media.rs`): the desktop flow is `add_media_root`.
+#[tauri::command]
+fn pick_mobile_media(app: tauri::AppHandle) -> Result<Vec<mobile_media::PickedMedia>, String> {
+    mobile_media::pick_mobile_media(&app)
 }
 
 #[cfg(test)]
@@ -321,5 +409,42 @@ mod tests {
         assert_eq!(lib.roots.len(), 0);
         assert!(search_media_impl(&lib, "", Some("pdf")).is_err());
         assert!(search_media_impl(&lib, "", Some("Video")).is_err());
+    }
+
+    #[test]
+    fn bundled_music_rejects_unknown_file_and_traversal() {
+        let empty = test_dir("music-empty");
+        for bad in [
+            "evil.mp3",
+            "../secret.mp3",
+            "music/monkeys-spinning-monkeys.mp3",
+            "",
+        ] {
+            let err = resolve_bundled_music_path(bad, &empty, &empty, &empty).unwrap_err();
+            assert!(!err.is_empty(), "file {bad} should be rejected");
+        }
+        let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    #[test]
+    fn bundled_music_resolves_from_resource_dir_and_errors_when_missing() {
+        // Hermetic dirs: nothing under them exists, so the "missing"
+        // case really is missing even though the repo checkout has
+        // the files under assets/music/.
+        let res = test_dir("music-res");
+        let other = test_dir("music-other");
+        let err = resolve_bundled_music_path("monkeys-spinning-monkeys.mp3", &res, &other, &other)
+            .unwrap_err();
+        assert!(err.contains("未找到"), "error was: {err}");
+
+        std::fs::create_dir_all(res.join("music")).unwrap();
+        let track = res.join("music").join("monkeys-spinning-monkeys.mp3");
+        std::fs::write(&track, b"fake mp3").unwrap();
+        let found =
+            resolve_bundled_music_path("monkeys-spinning-monkeys.mp3", &res, &other, &other)
+                .unwrap();
+        assert_eq!(found, std::fs::canonicalize(&track).unwrap());
+        let _ = std::fs::remove_dir_all(&res);
+        let _ = std::fs::remove_dir_all(&other);
     }
 }

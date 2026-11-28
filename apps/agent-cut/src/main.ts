@@ -1,9 +1,11 @@
 // agent-cut 时间轴前端（最小可用版）。
 //
-// 只做三件事：
+// 做四件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
+//  4. 从音乐库选 BGM：点选已入库的无版权曲目设为时间线 bgm，
+//     Tauri 内解析打包资源的绝对路径，CC BY 曲目显示署名行。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -20,6 +22,7 @@ import {
 import type {
   IndexReport,
   MediaItem,
+  PickedMedia,
   RenderResult,
   Timeline,
   ValidationResult,
@@ -66,6 +69,78 @@ async function callTauri<T>(cmd: string, args: Record<string, unknown>): Promise
   }
 }
 
+/** 调 Tauri 命令，带错误信息：调用方需要区分“命令报错”和
+ *  “Tauri 不可用”时用它（例如解析打包音乐路径失败时要把后端
+ *  的错误原文显示出来，而不是笼统地说命令不可用）。 */
+async function callTauriChecked<T>(
+  cmd: string,
+  args: Record<string, unknown>,
+): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
+  if (!hasTauriInternals()) {
+    tauriAvailable = false;
+    return { ok: false, error: "Tauri 不可用" };
+  }
+  try {
+    const invoke = await getInvoke();
+    const value = (await invoke(cmd, args)) as T;
+    tauriAvailable = true;
+    return { ok: true, value };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// ---------- 音乐库（已入库的 4 首无版权曲目） ----------
+
+/** 与 assets/music/SOURCES.md 一致：曲名、作者、许可、时长、署名行。
+ *  CC BY 曲目的 attribution 是 SOURCES.md 里的署名行原文，选曲后
+ *  界面会原样显示；CC0 曲目无需署名，attribution 为 null。 */
+interface BundledTrack {
+  file: string;
+  title: string;
+  artist: string;
+  license: string;
+  durationLabel: string;
+  attribution: string | null;
+}
+
+const BUNDLED_TRACKS: BundledTrack[] = [
+  {
+    file: "monkeys-spinning-monkeys.mp3",
+    title: "Monkeys Spinning Monkeys",
+    artist: "Kevin MacLeod（incompetech.com）",
+    license: "CC BY 3.0",
+    durationLabel: "30 秒",
+    attribution:
+      "Music: Monkeys Spinning Monkeys by Kevin MacLeod (incompetech.com) — CC BY 3.0",
+  },
+  {
+    file: "industrial-revolution.mp3",
+    title: "Industrial Revolution",
+    artist: "Kevin MacLeod（incompetech.com）",
+    license: "CC BY 3.0",
+    durationLabel: "30 秒",
+    attribution:
+      "Music: Industrial Revolution by Kevin MacLeod (incompetech.com) — CC BY 3.0",
+  },
+  {
+    file: "handel-harmonious-blacksmith.mp3",
+    title: "The Harmonious Blacksmith",
+    artist: "George Frideric Handel（Musopen 录音）",
+    license: "CC0",
+    durationLabel: "30 秒",
+    attribution: null,
+  },
+  {
+    file: "carmen-prelude.mp3",
+    title: "Carmen — Prelude to Act 1",
+    artist: "Georges Bizet（Musopen 录音）",
+    license: "CC0",
+    durationLabel: "30 秒",
+    attribution: null,
+  },
+];
+
 // ---------- 状态 ----------
 
 let timeline: Timeline | null = null;
@@ -81,6 +156,9 @@ let mediaMsg: string | null = null;
 let mediaIndexNote: string | null = null;
 let outputName = "agent-cut-output.mp4";
 let validateTimer: number | undefined;
+let bgmMsg: string | null = null;
+let pickedMedia: PickedMedia[] | null = null;
+let pickMsg: string | null = null;
 
 // ---------- 时间轴拖拽 / 波形 / 预览播放 ----------
 const PX_PER_SEC = 48; // 轨道上 1 秒 = 48px
@@ -190,6 +268,19 @@ function renderShell(): void {
         <div class="track-scroll"><div class="track" id="track"></div></div>
       </section>
 
+      <section class="card" id="bgm-card" hidden>
+        <h2>背景音乐（音乐库）</h2>
+        <p class="note">从已入库的 4 首无版权曲目里选一首作 BGM（均为原曲前 30 秒截取）。点选后设为时间线的 bgm 并自动重校验；CC BY 曲目用在视频里时必须保留署名行。</p>
+        <div id="bgm-tracks"></div>
+        <div class="row" id="bgm-controls" hidden>
+          <label for="bgm-volume-input">音量（0–1）</label>
+          <input id="bgm-volume-input" type="number" min="0" max="1" step="0.05" value="0.8" />
+          <button id="bgm-remove-btn" type="button">移除 BGM</button>
+        </div>
+        <p id="bgm-attribution" class="note"></p>
+        <p id="bgm-msg" class="note"></p>
+      </section>
+
       <section class="card" id="wave-card" hidden>
         <h2>波形</h2>
         <p class="note">用 Web Audio API 在本地解码音频画波形，只读本地文件，不上传。优先解码当前时间线的 BGM，没有 BGM 时可自选一个音频文件。</p>
@@ -264,6 +355,11 @@ function renderShell(): void {
           <button id="media-search-btn" type="button">搜索</button>
         </div>
         <div id="media-result" style="margin-top:12px"></div>
+        <div class="row" style="margin-top:12px">
+          <button id="pick-mobile-btn" type="button">从手机相册选择</button>
+          <span class="hint">仅移动端 Tauri 应用内可用：打开系统选择器，只返回你选中的文件，不扫描相册。</span>
+        </div>
+        <div id="pick-result" style="margin-top:12px"></div>
       </section>
     </div>`;
 }
@@ -335,6 +431,75 @@ function renderSubtitles(): void {
       </div>`,
     )
     .join("");
+}
+
+// ---------- 背景音乐选择（音乐库） ----------
+
+/** 当前 BGM 是否为音乐库曲目，是则返回文件名，否则返回 null。 */
+function currentBgmFile(): string | null {
+  const src = timeline?.bgm?.src ?? "";
+  const base = fileNameOf(src);
+  return BUNDLED_TRACKS.some((t) => t.file === base) ? base : null;
+}
+
+function renderBgmPicker(): void {
+  const box = el("bgm-tracks");
+  const current = currentBgmFile();
+  box.innerHTML = BUNDLED_TRACKS.map((t) => {
+    const selected = current === t.file;
+    return `<div class="bgm-track${selected ? " selected" : ""}">
+      <button type="button" data-bgm-track="${t.file}" aria-pressed="${selected}">
+        ${selected ? "✓ 已选 · " : ""}${esc(t.title)}
+      </button>
+      <span class="hint">${esc(t.artist)} · ${esc(t.license)} · ${t.durationLabel}</span>
+    </div>`;
+  }).join("");
+  const controls = el("bgm-controls");
+  const attribution = el("bgm-attribution");
+  if (timeline?.bgm) {
+    controls.hidden = false;
+    el<HTMLInputElement>("bgm-volume-input").value = String(timeline.bgm.volume);
+    const track = BUNDLED_TRACKS.find((t) => t.file === current);
+    attribution.textContent = track?.attribution
+      ? `署名（用在视频里时保留这行）：${track.attribution}`
+      : track
+        ? "CC0 曲目，无需署名。"
+        : `当前 BGM 不是音乐库曲目：${fileNameOf(timeline.bgm.src)}`;
+  } else {
+    controls.hidden = true;
+    attribution.textContent = "";
+  }
+  el("bgm-msg").textContent = bgmMsg ?? "";
+}
+
+/** 选一首音乐库曲目作 BGM。
+ *
+ * Tauri 应用内：调 resolve_bundled_music 命令解析打包资源的绝对
+ * 路径（后端只接受白名单里的 4 个文件名），失败时显示后端错误
+ * 原文，不静默回退。浏览器预览下没有 Tauri 命令，src 写相对路径
+ * `assets/music/<file>` 仅作选择演示，渲染仍需在 Tauri 应用内做。
+ * 选完更新信息区并自动重校验。 */
+async function selectBgmTrack(file: string): Promise<void> {
+  if (!timeline) return;
+  bgmMsg = null;
+  const volume = timeline.bgm?.volume ?? 0.8;
+  if (hasTauriInternals()) {
+    const resolved = await callTauriChecked<string>("resolve_bundled_music", { file });
+    updateTauriBadge();
+    if (!resolved.ok) {
+      bgmMsg = `设置 BGM 失败：${resolved.error}`;
+      renderBgmPicker();
+      return;
+    }
+    timeline.bgm = { src: resolved.value, volume };
+  } else {
+    timeline.bgm = { src: `assets/music/${file}`, volume };
+    bgmMsg =
+      "浏览器预览模式：BGM 路径为相对路径，仅作选择演示；在 Tauri 应用内选择时会解析为打包资源的绝对路径，渲染才用得到。";
+  }
+  renderMeta();
+  renderBgmPicker();
+  scheduleValidation();
 }
 
 // ---------- 时间轴轨道（拖拽改时长） ----------
@@ -459,6 +624,20 @@ async function runWaveformFromBgm(): Promise<void> {
   }
   const src = bgm.src;
   if (!hasTauriInternals()) {
+    // 浏览器预览模式：音乐库曲目由 Vite 开发 / 预览服务器在
+    // /music/<file> 下提供（见 vite.config.ts），可直接取来解码；
+    // 其他本地路径浏览器读不到，只能自选音频文件。
+    const file = fileNameOf(src);
+    if (BUNDLED_TRACKS.some((t) => t.file === file)) {
+      try {
+        const res = await fetch(`/music/${file}`);
+        if (!res.ok) throw new Error(`读取失败：${res.status}`);
+        await decodeAndDraw(await res.arrayBuffer(), `BGM：${file}`);
+      } catch {
+        drawPlaceholderWaveform(`BGM：${file} 无法读取或解码`);
+      }
+      return;
+    }
     el("wave-status").textContent = "浏览器预览模式读不到本地 BGM 路径，请自选音频文件。";
     return;
   }
@@ -722,6 +901,47 @@ async function runMediaSearch(): Promise<void> {
   renderMedia();
 }
 
+function renderPickResult(): void {
+  const box = el("pick-result");
+  if (pickMsg) {
+    box.innerHTML = `<div class="status-bad">✗ ${esc(pickMsg)}</div>`;
+    return;
+  }
+  if (pickedMedia === null) {
+    box.innerHTML = "";
+    return;
+  }
+  if (pickedMedia.length === 0) {
+    box.innerHTML = `<p class="empty">未选择任何文件。</p>`;
+    return;
+  }
+  box.innerHTML = `<ul class="shots">${pickedMedia
+    .map(
+      (m) =>
+        `<li>${esc(m.display)}${m.is_path ? "" : "（链接，需先复制到本地文件才能用于渲染，暂不支持自动复制）"}</li>`,
+    )
+    .join("")}</ul>`;
+}
+
+/** 手机相册选择：只在移动端 Tauri 应用内打开系统选择器。
+ *  桌面端后端直接返回中文错误原文，浏览器预览下提示不可用，
+ *  两种情况都不静默失败。 */
+async function runPickMobileMedia(): Promise<void> {
+  const res = await callTauriChecked<PickedMedia[]>("pick_mobile_media", {});
+  updateTauriBadge();
+  if (!res.ok) {
+    pickMsg =
+      res.error === "Tauri 不可用"
+        ? "当前为浏览器预览模式，手机相册选择需在 Tauri 移动端应用内运行。"
+        : res.error;
+    pickedMedia = null;
+  } else {
+    pickMsg = null;
+    pickedMedia = res.value;
+  }
+  renderPickResult();
+}
+
 function updateTauriBadge(): void {
   const badge = el("tauri-badge");
   if (tauriAvailable === true) {
@@ -746,6 +966,7 @@ function setTimeline(t: Timeline, msg: string): void {
   renderRunning = false;
   el("editor-card").hidden = false;
   el("track-card").hidden = false;
+  el("bgm-card").hidden = false;
   el("wave-card").hidden = false;
   el("preview-card").hidden = false;
   el("validate-card").hidden = false;
@@ -757,6 +978,7 @@ function setTimeline(t: Timeline, msg: string): void {
   renderMeta();
   renderClips();
   renderTrack();
+  renderBgmPicker();
   drawPlaceholderWaveform("未加载音频");
   stopPreview();
   renderSubtitles();
@@ -875,6 +1097,7 @@ function wireEvents(): void {
     stopPreview();
     el("editor-card").hidden = true;
     el("track-card").hidden = true;
+    el("bgm-card").hidden = true;
     el("wave-card").hidden = true;
     el("preview-card").hidden = true;
     el("validate-card").hidden = true;
@@ -972,6 +1195,30 @@ function wireEvents(): void {
   document.addEventListener("pointerup", () => endDrag());
   document.addEventListener("pointercancel", () => endDrag());
 
+  // BGM 选择：点曲目设为时间线 bgm，改音量、移除都自动重校验。
+  el("bgm-tracks").addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest("[data-bgm-track]") as HTMLElement | null;
+    if (!btn) return;
+    void selectBgmTrack(btn.dataset.bgmTrack as string);
+  });
+
+  el<HTMLInputElement>("bgm-volume-input").addEventListener("input", (e) => {
+    if (!timeline?.bgm) return;
+    const v = Number((e.target as HTMLInputElement).value);
+    if (Number.isFinite(v)) timeline.bgm.volume = Math.min(1, Math.max(0, v));
+    renderMeta();
+    scheduleValidation();
+  });
+
+  el("bgm-remove-btn").addEventListener("click", () => {
+    if (!timeline) return;
+    timeline.bgm = null;
+    bgmMsg = null;
+    renderMeta();
+    renderBgmPicker();
+    scheduleValidation();
+  });
+
   el<HTMLInputElement>("wave-file-input").addEventListener("change", (e) => {
     const file = (e.target as HTMLInputElement).files?.[0];
     if (!file) return;
@@ -997,6 +1244,7 @@ function wireEvents(): void {
 
   el("add-root-btn").addEventListener("click", () => void runAddRoot());
   el("media-search-btn").addEventListener("click", () => void runMediaSearch());
+  el("pick-mobile-btn").addEventListener("click", () => void runPickMobileMedia());
   el<HTMLInputElement>("media-search-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter") void runMediaSearch();
   });

@@ -107,15 +107,48 @@
 
 ## 桌面端发布流程（PUSH-24，2026-11-28）
 
-- 产物（`target/release/bundle/`，均已生成）：`agent-cut_0.1.0_amd64.deb`（2,995,818 字节，sha256 c5772a14…）、`agent-cut-0.1.0-1.x86_64.rpm`（3,000,731 字节，sha256 b0708549…）、`agent-cut_0.1.0_amd64.AppImage`（33,524,789 字节，sha256 79e4fa8c…）。产物本身不进仓库（`target/` 已忽略），SHA256 记在 docs/RELEASE.md。
+- 产物（`target/release/bundle/`，均已生成）：`agent-cut_0.1.0_amd64.deb`（2,995,818 字节，sha256 c5772a14…）、`agent-cut-0.1.0-1.x86_64.rpm`（3,000,731 字节，sha256 b0708549…）、`agent-cut_0.1.0_amd64.AppImage`（81,644,024 字节，sha256 79e4fa8c…）。产物本身不进仓库（`target/` 已忽略），SHA256 记在 docs/RELEASE.md。
 - 冒烟：.deb 解包后 `ldd` 无缺失依赖，`xvfb-run` 下启动 25 秒不退出，仅两条可预期的 libEGL DRI3 警告；AppImage 解包后 AppRun 同样 25 秒稳定运行，AppDir 内含 agent-cut.png 与 .desktop。
 - 修掉的三处构建问题：① Tauri Rust crate 2.12.7 与 npm `@tauri-apps/api` 2.9.0 主次版本不一致，`tauri build` 直接拒绝——npm 侧升到 api 2.12.5 / cli 2.12.6；② 缺 `libdbus-1-dev`（`libdbus-sys` 构建脚本 panic）与 5 个 dev 包的 `.so` 链接缺失——装好 libdbus-1-dev 与 libgtk-3-dev、libwebkit2gtk-4.1-dev、libsoup-3.0-dev、librsvg2-dev、libayatana-appindicator3-dev；其中 libzstd-dev 依赖的 libzstd1 精确版本与系统 `+hatch2` 版冲突，沿用之前做法把 libzstd-dev 的 .deb 重打包放宽依赖后安装，系统 lib 未降级；③ AppImage 打包 panic “couldn't find a square icon”——原因是 `tauri.conf.json` 未声明 `bundle.icon`，打包器根本没发现 `src-tauri/icons/`（.deb 数据目录里一个图标都没有）；用 `tauri icon` 生成完整图标集（52 个文件）并在配置里显式列出 6 个主图标后通过。
 - 另：首次 `tauri build` 因运行环境重启而中断、无产物，之后重跑；构建中途 dpkg 锁曾被系统自身的 os-intent 回放进程占用，等了约 90 秒后装包成功。
 - 签名仍未跑（无证书）：具体步骤已写进 docs/RELEASE.md（macOS Developer ID + notarize、Windows Authenticode、更新器密钥对、Linux 附 SHA256）。
 - 门禁（终态）：`cargo fmt --all -- --check`、`cargo test --workspace`（core 32、MCP 12 单元 + 1 stdio 集成、Tauri 6，共 51）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build` 均通过。
 
-## 下一步最优先（2026-11-28，PUSH-24 之后）
+## BGM 选择界面（PUSH-25，2026-11-28）
 
-1. 按 PUSH-23 → PUSH-24 的顺序，用 GitHub API 把本轮文件推到 `lwpk110/agent-cut`，一个清单一个 commit；PUSH 清单本身、`target/`、`node_modules/`、`dist/`、`out/`、打包产物（.deb / .rpm / .AppImage）不进仓库。
-2. 真机点按验证：打开打包好的应用，实际拖一次片段、画一次 BGM 波形、播一次预览，确认三样在真机上可用；接音乐库 BGM 选择界面（4 首曲目已入库）。
-3. 签名与自动更新：按 docs/RELEASE.md 准备证书与更新器密钥对，把 release 工作流从占位改成真打包 + 签名；移动端 MediaStore / PhotoKit 真机验证。
+- 前端加「背景音乐（音乐库）」卡片：列出 4 首已入库曲目（曲名、作者、许可、时长 30 秒），点选设为时间线 bgm；音量输入框（0–1，默认 0.8）、移除 BGM 按钮；选完更新信息区并自动重校验。
+- CC BY 曲目显示署名行：署名文字逐字抄自 `assets/music/SOURCES.md`（两首 Kevin MacLeod 曲目各一行）；CC0 曲目显示“无需署名”。非音乐库 BGM 显示“当前 BGM 不是音乐库曲目”。
+- 后端新命令 `resolve_bundled_music(file)`（Tauri 七命令）：白名单只认 4 个文件名，`..` 与任意路径拒绝；按顺序找 `<resource_dir>/music/<file>`、`<resource_dir>/<file>`、开发目录 `target/debug/../../assets/music/<file>`、三个 cwd 候选，返回第一个存在的绝对路径（canonicalize 后）。`tauri.conf.json` 用 map 写法把 4 首曲目打包为资源 `music/<file>`（源路径相对 src-tauri 是 `../../../assets/music/`，一开始写成 `../../` 被 tauri 构建脚本报资源不存在，改后通过）。
+- 浏览器预览降级：无 Tauri 命令时 src 写相对路径 `assets/music/<file>`，界面注明仅作选择演示；vite 开发/预览服务器在 `/music/<file>.mp3` 下提供音乐库文件（中间件只放行 `.mp3`、禁 `..`），供波形解码 fetch 用，不进构建产物。Tauri 内波形解码仍走 convertFileSrc。
+- 门禁：`cargo fmt --check`、`cargo test -p agent-cut --lib`（8 个，含 2 个新增白名单/解析测试）、`cargo clippy -p agent-cut -- -D warnings`、`npm run build` 均通过。新增 dev 依赖 `@types/node`（vite.config.ts 用 node: 模块需要类型）。
+
+## 无头交互验证（PUSH-26，2026-11-28）
+
+- 环境摸索（诚实记录）：`npx playwright install chromium` 失败——出口代理对 `cdn.playwright.dev` 与 `playwright.azureedge.net` 返回 403，`dl.google.com` 同样 403，apt 的 chromium 只是 snap 壳；`/opt/meta-chromium/chrome` 是 Muse 自带浏览器，直接调报 `Hatch WebGL domain policy is required`，不能用。`download.mozilla.org` 放行，Firefox 161 tarball 下载成功（`/tmp` 是 512M tmpfs，解压时满了，改放 `~/.cache/e2e/firefox/`）；Playwright 用 `-juggler-pipe` 启动原生 Firefox，启动即退出；puppeteer-core 24 + `protocol: "webDriverBiDi"` + `browser: "firefox"` 能驱动，探针通过。
+- 脚本 `apps/agent-cut/e2e/interaction.mjs`（`npm run test:e2e`）：puppeteer-core 驱动 `vite preview` 构建产物，Firefox 位置按 `AGENT_CUT_FIREFOX_BIN` → `~/.cache/e2e/firefox/firefox` → `which firefox` 找；两个坑已修进脚本：vite preview 只绑 `[::1]`，URL 必须用 `localhost` 而不是 `127.0.0.1`；拖拽前要先把手柄滚进视口，否则 BiDi 拒绝视口外坐标。
+- 结果 6/6 通过：preview 200；加载示例总时长 10.5 秒；拖第一个片段手柄 +48px 后总时长 10.5 → 11.5 秒、表格时长框同步为 4；点 Monkeys Spinning Monkeys 后署名行出现（Kevin MacLeod，CC BY 3.0），信息区 BGM 已更新；点「解码当前 BGM」后波形状态为 30.0 秒 · 44100 Hz，画布非白像素 84480 个（真波形，非占位）；预览播放推进到第 2/4 片段后播完。仍是浏览器预览模式，Tauri 命令与真机点按未测。
+- 门禁：`npm run build` 通过；测试脚本退出码 0。
+
+## 签名与自动更新准备（PUSH-27，2026-11-28）
+
+- release 工作流从占位改成真打包（`.github/workflows/release.yml` 重写）：tag `v*.*.*` 触发；`verify` 任务先过 fmt、clippy `-D warnings`、`cargo test --workspace`、前端构建；通过后 `tauri-action@v0` 在 Linux（.deb / .rpm / AppImage）、Windows（.msi / NSIS .exe）、macOS（.dmg / .app）三台机器上分别打包，产物上传到该 tag 的 GitHub Release。变量名已核对官方文档与 `tauri-action` 的 action.yml（tagName、releaseName、releaseBody、projectPath、includeUpdaterJson、tauriScript 均存在）；签名变量名核对过两篇实测指南：`APPLE_SIGNING_IDENTITY`（也可作 signingIdentity）、`APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID`、`APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD`、`TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。
+- 签名步骤用 GitHub Secrets 占位：三个打包任务各有一节「Signing status」，只打印配置状态（已配置/未配置），不打印值；未配时构建照常跑、产物不签名。没有证书，不生成假密钥、不写假指纹；Windows 的 `certificateThumbprint` 尚未配进 `tauri.conf.json`，文档里写明了。
+- 自动更新器：插件尚未接入（`tauri.conf.json` 无 `bundle.plugins.updater`，前端无检查更新逻辑），所以工作流里 `includeUpdaterJson` 保持 `false`，`TAURI_SIGNING_PRIVATE_KEY` 目前配了也不起作用；docs/RELEASE.md 写清了接通所需的 4 步（生成密钥对、Secrets、公钥配进配置、改 `includeUpdaterJson`）。
+- docs/RELEASE.md 新增「签名需要用户准备什么（检查清单）」：macOS / Windows / Linux / 更新器各一节，写清要准备什么、Secrets 放哪里、没配会怎样；发版步骤第 4 步改为新工作流说明；旧的「占位」措辞已改。
+- 门禁：YAML 校验通过（release.yml、ci.yml）；`cargo fmt --check`、`cargo test --workspace`、`cargo clippy -- -D warnings`、`npm run build` 不受影响（本轮无代码改动，发布前复核即可）。工作流本身尚未实测跑通过——需要打一个 tag 才会触发，记为待验证。
+
+## 移动端接线（PUSH-28，2026-11-28）
+
+- 新命令 `pick_mobile_media`（Tauri 八命令）：移动端构建打开系统选择器，只返回用户选中的文件；实现在 `apps/agent-cut/src-tauri/src/mobile_media.rs`，扩展名白名单（视频/图片/音频共 16 个）与 `is_allowed_mobile_media` 纯函数有单元测试。Android 走 dialog 插件的 `Intent.ACTION_GET_CONTENT`（`CATEGORY_OPENABLE`，MediaStore 支撑，插件源码里留着换 `ACTION_OPEN_DOCUMENT` 的 TODO）；iOS 走 `PHPickerViewController`（PhotoKit）。以上均已核对插件源码（`DialogPlugin.kt` / `DialogPlugin.swift`），不是凭印象写的。
+- capability 文件 `src-tauri/capabilities/mobile.json`：`identifier: "mobile"`，`platforms: ["android", "iOS"]`，只放行 `dialog:allow-open`（已核对插件权限定义）。坑：`platforms` 里 `"ios"` 小写会在构建脚本解析时报错（期望 `iOS`），已修正；桌面 `default.json` 未动。
+- 插件接线：`tauri-plugin-dialog = "2"`（2.8.4）+ `tauri-plugin-fs = "2"`（FilePath 类型用），`run()` 里 `.plugin(tauri_plugin_dialog::init())`。前端媒体卡片加「从手机相册选择」按钮：调命令、列出已选文件；桌面端显示后端中文错误原文，浏览器预览下提示需在移动端应用内使用。Android 可能返回 `content://` URI 而非路径：命令原样返回并标 `is_path: false`，界面注明需先复制到本地文件才能渲染（自动复制未做）。
+- 编译验证（本轮最实在的一步）：`RUSTFLAGS="--cfg mobile"` 的捷径行不通（tauri-runtime-wry 在 Linux 目标上同时编两套平台实现，报 conflicting implementations）；改走真交叉检查——`rustup target add aarch64-linux-android` 后 `cargo check -p agent-cut --target aarch64-linux-android` 通过，退出码 0，移动端分支对 Android 目标能编译。iOS 目标没试（本机缺 Apple SDK）。
+- 过程问题：初版在桌面构建下 `cargo clippy -D warnings` 报 3 处 dead_code（移动端专用常量/函数在桌面非测试构建里无人引用），修法是在三处加 `#[allow(dead_code)]` 并注明原因，不是删 API。另：`cargo add` 后 `Cargo.lock` 同步更新。
+- 门禁终态：`cargo fmt --all -- --check`、`cargo test --workspace`（55 个：core 32、MCP 12 单元 + 1 stdio 集成、Tauri 10）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build` 均通过。
+- 仍未验证：真机/模拟器点按（无 Android SDK / Xcode，`gen/android/` 与 `gen/ios/` 均未生成）；`content://` 复制步骤未做；详见 docs/MOBILE.md。
+
+## 下一步最优先（2026-11-28，PUSH-28 之后）
+
+1. 按 PUSH-25 → PUSH-28 的顺序，用 GitHub API 把本轮文件推到 `lwpk110/agent-cut`，一个清单一个 commit；PUSH 清单本身、`target/`、`node_modules/`、`dist/`、`out/`、打包产物不进仓库。注意：本轮 `Cargo.lock` 有更新，随 PUSH-28 一起推。
+2. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器。
+3. 发版演练：打一个 `v0.1.0` 候选 tag 之前先确认 release 工作流能跑通（或等用户决定发版时机）；签名证书与更新器密钥对仍需用户准备。
