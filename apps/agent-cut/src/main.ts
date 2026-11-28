@@ -90,7 +90,7 @@ async function callTauriChecked<T>(
   }
 }
 
-// ---------- 音乐库（已入库的 6 首无版权曲目） ----------
+// ---------- 音乐库（已入库的 8 首无版权曲目） ----------
 
 /** 与 assets/music/SOURCES.md 一致：曲名、作者、许可、时长、署名行。
  *  CC BY 曲目的 attribution 是 SOURCES.md 里的署名行原文，选曲后
@@ -153,6 +153,23 @@ const BUNDLED_TRACKS: BundledTrack[] = [
     title: "Für Elise",
     artist: "Ludwig van Beethoven（Gaodifan 演奏录音）",
     license: "CC0",
+    durationLabel: "30 秒",
+    attribution: null,
+  },
+  {
+    file: "carefree.mp3",
+    title: "Carefree",
+    artist: "Kevin MacLeod（incompetech.com）",
+    license: "CC BY",
+    durationLabel: "30 秒",
+    attribution:
+      "Music: Carefree by Kevin MacLeod (incompetech.com) — CC BY",
+  },
+  {
+    file: "vivaldi-spring-allegro.mp3",
+    title: "The Four Seasons — Spring, RV 269, I. Allegro",
+    artist: "Antonio Vivaldi（The Modena Chamber Orchestra 演奏）",
+    license: "公有领域",
     durationLabel: "30 秒",
     attribution: null,
   },
@@ -287,7 +304,7 @@ function renderShell(): void {
 
       <section class="card" id="bgm-card" hidden>
         <h2>背景音乐（音乐库）</h2>
-        <p class="note">从已入库的 6 首无版权曲目里选一首作 BGM（均为原曲前 30 秒截取）。点选后设为时间线的 bgm 并自动重校验；CC BY 曲目用在视频里时必须保留署名行。</p>
+        <p class="note">从已入库的 8 首无版权曲目里选一首作 BGM（均为原曲前 30 秒截取）。点选后设为时间线的 bgm 并自动重校验；CC BY 曲目用在视频里时必须保留署名行。</p>
         <div id="bgm-tracks"></div>
         <div class="row" id="bgm-controls" hidden>
           <label for="bgm-volume-input">音量（0–1）</label>
@@ -480,7 +497,7 @@ function renderBgmPicker(): void {
     attribution.textContent = track?.attribution
       ? `署名（用在视频里时保留这行）：${track.attribution}`
       : track
-        ? "CC0 曲目，无需署名。"
+        ? `${track.license}曲目，无需署名。`
         : `当前 BGM 不是音乐库曲目：${fileNameOf(timeline.bgm.src)}`;
   } else {
     controls.hidden = true;
@@ -492,7 +509,7 @@ function renderBgmPicker(): void {
 /** 选一首音乐库曲目作 BGM。
  *
  * Tauri 应用内：调 resolve_bundled_music 命令解析打包资源的绝对
- * 路径（后端只接受白名单里的 4 个文件名），失败时显示后端错误
+ * 路径（后端只接受白名单里的 8 个文件名），失败时显示后端错误
  * 原文，不静默回退。浏览器预览下没有 Tauri 命令，src 写相对路径
  * `assets/music/<file>` 仅作选择演示，渲染仍需在 Tauri 应用内做。
  * 选完更新信息区并自动重校验。 */

@@ -21,8 +21,9 @@
 - Matt Pocock 式小 skill：grill、tdd、video-edit。
 - 音乐库第一批 4 首无版权曲目（`assets/music/`）：Kevin MacLeod 的 Monkeys Spinning Monkeys、Industrial Revolution（CC BY 3.0，需署名），Handel《和谐的铁匠》、Bizet《卡门》前奏曲（CC0）；均为原曲前 30 秒截取 + 尾部 2 秒淡出，ffprobe 校验通过，来源与署名见 `assets/music/SOURCES.md`。
 - 前端体验升级（`apps/agent-cut/src`）：时间轴轨道拖拽改时长（48px = 1 秒，松手自动重校验）、Web Audio API 本地解码画波形（解码失败降级占位条）、按顺序预览播放（视频直播、图片按时长停留，转场只做顺序粗看）。
-- BGM 选择界面（`apps/agent-cut/src`）：音乐库 6 首曲目可点选设为时间线 bgm，Tauri 内调新命令 `resolve_bundled_music` 解析打包资源的绝对路径（后端白名单只认 6 个文件名，任意路径拒绝）；CC BY 曲目显示 SOURCES.md 署名行原文，CC0 显示无需署名；音量可改、选完自动重校验；浏览器预览下写相对路径仅作演示。`tauri.conf.json` 用 map 写法把 6 首曲目打包为资源 `music/<file>`。
+- BGM 选择界面（`apps/agent-cut/src`）：音乐库 8 首曲目可点选设为时间线 bgm，Tauri 内调新命令 `resolve_bundled_music` 解析打包资源的绝对路径（后端白名单只认 8 个文件名，任意路径拒绝）；CC BY 曲目显示 SOURCES.md 署名行原文，CC0 / 公有领域显示无需署名；音量可改、选完自动重校验；浏览器预览下写相对路径仅作演示。`tauri.conf.json` 用 map 写法把 8 首曲目打包为资源 `music/<file>`。
 - 音乐库第二批 2 首（`assets/music/`）：Kevin MacLeod 的 Sneaky Snitch（CC BY，需署名；来源页未标版本号，署名行只写 CC BY）、Beethoven《致爱丽丝》（Gaodifan 演奏，CC0）；同样前 30 秒截取 + 尾部 2 秒淡出，ffprobe 校验 30.0 秒、md5 与前 4 首均不同。
+- 音乐库第三批 2 首（`assets/music/`）：Kevin MacLeod 的 Carefree（CC BY，需署名；来源页未标版本号，署名行只写 CC BY）、Vivaldi《四季·春》RV 269 第一乐章 Allegro（The Modena Chamber Orchestra 演奏，Musopen 录音，Public Domain Mark 1.0）；同样前 30 秒截取 + 尾部 2 秒淡出，ffprobe 校验 30.0 秒、md5 与前 6 首均不同；前端无署名曲目提示按许可显示（CC0 / 公有领域），不再统一写 CC0。
 - 无头交互测试（`apps/agent-cut/e2e/`）：puppeteer-core + 系统 Firefox（WebDriver BiDi）驱动 `vite preview` 构建产物，真实点按验证拖拽改时长、选 BGM 与署名、波形真实解码、预览播放推进，6/6 通过；脚本为 `npm run test:e2e`。
 - release 工作流改为真打包：tag 触发，先过 fmt / clippy / test / 前端构建门禁，再由 `tauri-action` 在 Linux（.deb / .rpm / AppImage）、Windows（.msi / NSIS .exe）、macOS（.dmg / .app）三平台打包并发布到 GitHub Release；签名走 GitHub Secrets，未配时产物不签名，日志只打印配置状态不打印值；macOS 任务先校验 `APPLE_CERTIFICATE`（缺失、非 base64、非 PKCS#12、密码不匹配、未配签名身份时自动改走无签名构建，不再让无效证书拖垮整个发版）；自动更新器插件尚未接入，`includeUpdaterJson` 保持关闭。
 - 移动端媒体选择接线：新命令 `pick_mobile_media`，移动端打开系统选择器（Android `ACTION_GET_CONTENT`，MediaStore 支撑；iOS `PHPickerViewController`，PhotoKit 支撑），只返回用户选中的文件；`capabilities/mobile.json` 只放行 `dialog:allow-open`；前端媒体卡片加「从手机相册选择」按钮；桌面端返回中文错误。真机未验证，见 `docs/MOBILE.md`。
@@ -40,4 +41,4 @@
 
 - 拖拽、波形、预览已在无头 Firefox 里真实点按验证通过（6/6，见 `apps/agent-cut/e2e/README.md`），但仍是浏览器预览模式，真机 Tauri 应用内的点按仍待补做。
 - 移动端（Android / iOS）：接线已写好，真机未验证（无 Android SDK / Xcode，`gen/android/` 与 `gen/ios/` 均未生成，见 docs/MOBILE.md）；签名未配（无证书，准备清单见 docs/RELEASE.md）；release 工作流已是真打包但尚未实测跑通过（未打过 tag）；自动更新器插件未接，更新器签名密钥目前不起作用。
-- 音乐库目前 6 首示例曲目。
+- 音乐库目前 8 首示例曲目。

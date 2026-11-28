@@ -168,8 +168,17 @@
 - 另：dev 预发布按覆盖重发流程重打（删 Release、删 tag、重打 tag 到含 PUSH-31 的新 main），使 dev 预发布同时包含 PUSH-30 的 2 首新曲目与本次修复。
 - 重发验证（2026-11-28 16:45 CST）：新 Release run 46126581718 结论 success，4 个 job 全过（verify、Linux、Windows、macOS）。Release `v0.1.0-dev` 为 Pre-release，共 7 个产物：Linux `.deb` / `.rpm` / AppImage、Windows `.msi` / `.exe`、macOS `agent-cut_0.1.0_aarch64.dmg` + `agent-cut_aarch64.app.tar.gz`——macOS 产物齐全，兜底生效。CI run 46126552198（同提交）也在跑。
 
-## 下一步最优先（2026-11-28，PUSH-31 之后，dev 预发布已验证成功）
+## 音乐库第三批（PUSH-32，2026-11-28）
+
+- 新增 2 首：Kevin MacLeod《Carefree》（CC BY，需署名；来源页只显示 CC BY 署名条件、未标版本号，SOURCES.md 与前端署名行均只写 CC BY，不写版本号，与 Sneaky Snitch 同例）、Vivaldi《四季·春》RV 269 第一乐章 Allegro（The Modena Chamber Orchestra 演奏，Musopen 录音，Public Domain Mark 1.0——是公有领域标记，不是 CC0，SOURCES.md 与前端许可标签均写“公有领域”，不冒充 CC0）。同样前 30 秒截取 + 尾部 2 秒淡出，MP3 128k、44.1kHz，ffprobe 均为 30.0 秒；8 个文件 md5 各不相同。
+- 接线同步：后端白名单 `BUNDLED_MUSIC_FILES` 6→8、`tauri.conf.json` resources 加 2 条、前端曲目表加 2 条、“6 首”字样全部改为“8 首”；`.gitignore` 放行 2 个新文件；CHANGELOG.md 新增第三批条目。
+- 顺手修掉两处过期文案：前端无署名曲目提示由写死的“CC0 曲目，无需署名。”改为按许可显示（否则 Vivaldi 会被错标为 CC0）；`selectBgmTrack` 注释里白名单“4 个文件名”改为 8 个（PUSH-25 之后一直没改）。
+- 环境修复：本轮初次 `cargo test --workspace` 时 Tauri 包链接失败（缺 libgtk-3 等 .so），系环境重启后 dev 包丢失——与 PUSH-30 完全相同的复发问题；已重装 libgtk-3-dev、libwebkit2gtk-4.1-dev、libsoup-3.0-dev、librsvg2-dev、libayatana-appindicator3-dev，libzstd-dev 仍需重打包放宽 libzstd1 版本依赖（系统 `+hatch2` 版未降级），临时解包目录已删。注意：环境重启会丢这些 dev 包，每次大版本验证前先确认链接环境。
+- 门禁终态：`cargo fmt --all -- --check`、`cargo test --workspace`（55 个全过）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build`、`npm run test:e2e`（6/6）均通过。新曲目未单独在 e2e 里点按（既有断言仍走 Monkeys Spinning Monkeys），解码路径与已验证曲目相同（同编解码参数）。
+- 另：本轮 SOURCES.md 编辑时曾因旧文本多处匹配把第 7、8 条插到第 1 条之后，已用脚本移回末尾并核对 1–8 顺序无误；今后对重复小文本（如“- 下载时间”）做编辑时必须带足上下文。
+
+## 下一步最优先（2026-11-28，PUSH-32 之后，音乐库 8 首）
 
 1. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择（可从 dev 预发布下载对应平台产物）；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器。
 2. 签名证书仍需用户决定：`APPLE_CERTIFICATE` Secret 当前是无效数据——要么替换为真实 Developer ID `.p12` 的 base64（+ 密码与 `APPLE_SIGNING_IDENTITY` 一起核对），要么删掉该 Secret（工作流已兜底，未签名也可发版）；正式版 `v0.1.0` 的发版时机由用户决定。
-3. 音乐库可继续扩到 8–10 首，或接更新器插件（密钥对 + `includeUpdaterJson`）再发正式版。
+3. 音乐库已到 8 首，够用一期；下一步可接更新器插件（密钥对 + `includeUpdaterJson`）再发正式版，或做 `content://` URI 复制到本地（移动端渲染前置）。

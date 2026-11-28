@@ -32,7 +32,9 @@
       "../../../assets/music/handel-harmonious-blacksmith.mp3": "music/handel-harmonious-blacksmith.mp3",
       "../../../assets/music/carmen-prelude.mp3": "music/carmen-prelude.mp3",
       "../../../assets/music/sneaky-snitch.mp3": "music/sneaky-snitch.mp3",
-      "../../../assets/music/fur-elise.mp3": "music/fur-elise.mp3"
+      "../../../assets/music/fur-elise.mp3": "music/fur-elise.mp3",
+      "../../../assets/music/carefree.mp3": "music/carefree.mp3",
+      "../../../assets/music/vivaldi-spring-allegro.mp3": "music/vivaldi-spring-allegro.mp3"
     },
     "icon": [
       "icons/32x32.png",

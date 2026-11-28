@@ -11,7 +11,7 @@ config/llm.toml
 
 # Local renders and user media (never push).
 out/
-# User music stays local. Only the 6 collected royalty-free tracks
+# User music stays local. Only the 8 collected royalty-free tracks
 # (see assets/music/SOURCES.md) are tracked; everything else here is ignored.
 assets/music/*
 !assets/music/monkeys-spinning-monkeys.mp3
@@ -20,4 +20,6 @@ assets/music/*
 !assets/music/carmen-prelude.mp3
 !assets/music/sneaky-snitch.mp3
 !assets/music/fur-elise.mp3
+!assets/music/carefree.mp3
+!assets/music/vivaldi-spring-allegro.mp3
 !assets/music/SOURCES.md
