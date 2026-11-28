@@ -1,0 +1,260 @@
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Timeline JSON format.
+///
+/// Compatible with the Python prototype in
+/// `~/workspace/custom-skills/video-edit/examples/timeline-csjn-test.json`:
+/// `title`, `aspect` ("9:16" or "16:9"), `fps`, `clips`,
+/// `transitions`, `bgm` (object or null), `subtitles`.
+/// Field names are kept byte-for-byte the same so an old timeline
+/// still parses here and a Rust timeline still renders with the
+/// Python `render.py`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Timeline {
+    pub title: String,
+    #[serde(default = "default_aspect")]
+    pub aspect: Aspect,
+    #[serde(default = "default_fps")]
+    pub fps: u32,
+    pub clips: Vec<Clip>,
+    #[serde(default)]
+    pub transitions: Vec<Transition>,
+    #[serde(default)]
+    pub bgm: Option<Bgm>,
+    #[serde(default)]
+    pub subtitles: Vec<Subtitle>,
+}
+
+fn default_aspect() -> Aspect {
+    Aspect::Portrait
+}
+
+fn default_fps() -> u32 {
+    30
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Aspect {
+    #[serde(rename = "9:16")]
+    Portrait,
+    #[serde(rename = "16:9")]
+    Landscape,
+}
+
+impl Aspect {
+    /// Output frame size, matching the Python prototype.
+    pub fn size(self) -> (u32, u32) {
+        match self {
+            Aspect::Portrait => (1080, 1920),
+            Aspect::Landscape => (1920, 1080),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Clip {
+    pub src: String,
+    /// Duration in seconds. Must be > 0.
+    pub duration: f64,
+    #[serde(default)]
+    pub caption: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Transition {
+    #[serde(rename = "type", default = "default_transition_kind")]
+    pub kind: TransitionKind,
+    /// Duration in seconds. Must be shorter than the clips it joins.
+    /// Clamped to 1.0 in render planning, matching the Python prototype.
+    pub duration: f64,
+}
+
+fn default_transition_kind() -> TransitionKind {
+    TransitionKind::Fade
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransitionKind {
+    Fade,
+    Dissolve,
+}
+
+impl TransitionKind {
+    /// ffmpeg xfade transition name.
+    pub fn xfade_name(self) -> &'static str {
+        match self {
+            TransitionKind::Fade => "fade",
+            TransitionKind::Dissolve => "dissolve",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Bgm {
+    pub src: String,
+    /// 0.0 to 1.0. Default 0.3 in render planning, quieter than speech.
+    #[serde(default = "default_bgm_volume")]
+    pub volume: f64,
+}
+
+fn default_bgm_volume() -> f64 {
+    0.3
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Subtitle {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Error)]
+pub enum TimelineError {
+    #[error("timeline has no clips")]
+    EmptyClips,
+    #[error("clip {0} has non-positive duration {1}")]
+    BadClipDuration(usize, f64),
+    #[error("clip {0} has empty src")]
+    EmptyClipSrc(usize),
+    #[error("transition {0} duration {1} must be > 0 and shorter than neighbouring clips")]
+    BadTransition(usize, f64),
+    #[error("bgm volume {0} must be between 0 and 1")]
+    BadBgmVolume(f64),
+    #[error("subtitle {0} must have start < end (got {1}..{2})")]
+    BadSubtitle(usize, f64, f64),
+    #[error("fps must be > 0, got {0}")]
+    BadFps(u32),
+    #[error("failed to parse timeline JSON: {0}")]
+    Parse(#[from] serde_json::Error),
+}
+
+impl Timeline {
+    pub fn from_json(text: &str) -> Result<Self, TimelineError> {
+        let t: Timeline = serde_json::from_str(text)?;
+        t.validate()?;
+        Ok(t)
+    }
+
+    pub fn validate(&self) -> Result<(), TimelineError> {
+        if self.fps == 0 {
+            return Err(TimelineError::BadFps(self.fps));
+        }
+        if self.clips.is_empty() {
+            return Err(TimelineError::EmptyClips);
+        }
+        for (i, c) in self.clips.iter().enumerate() {
+            if c.src.trim().is_empty() {
+                return Err(TimelineError::EmptyClipSrc(i));
+            }
+            if !(c.duration > 0.0) || !c.duration.is_finite() {
+                return Err(TimelineError::BadClipDuration(i, c.duration));
+            }
+        }
+        for (i, t) in self.transitions.iter().enumerate() {
+            if !(t.duration > 0.0) || !t.duration.is_finite() {
+                return Err(TimelineError::BadTransition(i, t.duration));
+            }
+            // A transition joins clip i and clip i+1; it must be
+            // shorter than both, matching the prototype rule.
+            if i + 1 < self.clips.len() {
+                let limit = self.clips[i].duration.min(self.clips[i + 1].duration);
+                if t.duration >= limit {
+                    return Err(TimelineError::BadTransition(i, t.duration));
+                }
+            }
+        }
+        if let Some(bgm) = &self.bgm {
+            if !(0.0..=1.0).contains(&bgm.volume) {
+                return Err(TimelineError::BadBgmVolume(bgm.volume));
+            }
+            if bgm.src.trim().is_empty() {
+                return Err(TimelineError::BadBgmVolume(bgm.volume));
+            }
+        }
+        for (i, s) in self.subtitles.iter().enumerate() {
+            if !(s.start < s.end) {
+                return Err(TimelineError::BadSubtitle(i, s.start, s.end));
+            }
+        }
+        Ok(())
+    }
+
+    /// Real output length in seconds.
+    ///
+    /// xfade overlaps clips, so total = sum(clips) - sum(transitions),
+    /// exactly like the Python prototype.
+    pub fn total_duration(&self) -> f64 {
+        let sum: f64 = self.clips.iter().map(|c| c.duration).sum();
+        let overlap: f64 = self
+            .transitions
+            .iter()
+            .take(self.clips.len().saturating_sub(1))
+            .map(|t| t.duration.min(1.0))
+            .sum();
+        (sum - overlap).max(0.0)
+    }
+
+    /// Human-readable shot list, shown to the user before rendering.
+    pub fn shot_list(&self) -> Vec<String> {
+        self.clips
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let cap = c
+                    .caption
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim();
+                if cap.is_empty() {
+                    format!("{}: {} ({:.1}s)", i + 1, c.src, c.duration)
+                } else {
+                    format!("{}: {} ({:.1}s) — {}", i + 1, c.src, c.duration, cap)
+                }
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_prototype_timeline() {
+        // Fields mirror timeline-csjn-test.json: 4 clips, 3 fades,
+        // bgm null, 4 subtitles, aspect 9:16, fps 30.
+        let json = r#"{
+            "title": "test",
+            "aspect": "9:16",
+            "fps": 30,
+            "clips": [
+                {"src": "a.webp", "duration": 3, "caption": "青溪雪夜"},
+                {"src": "b.webp", "duration": 3}
+            ],
+            "transitions": [{"type": "fade", "duration": 0.5}],
+            "bgm": null,
+            "subtitles": [{"start": 0, "end": 3, "text": "雪夜青溪"}]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.clips.len(), 2);
+        assert_eq!(t.aspect.size(), (1080, 1920));
+        // 3 + 3 - 0.5 = 5.5, matching the Python total formula.
+        assert!((t.total_duration() - 5.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rejects_empty_clips() {
+        let t = Timeline {
+            title: "x".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            clips: vec![],
+            transitions: vec![],
+            bgm: None,
+            subtitles: vec![],
+        };
+        assert!(t.validate().is_err());
+    }
+}
