@@ -1,0 +1,42 @@
+name: Release
+
+# Tag-triggered release. Currently a placeholder: it verifies the
+# build and prints packaging notes, but does NOT produce signed
+# installers. Signing needs Apple Developer ID / Authenticode /
+# store certificates in CI secrets first; see docs/RELEASE.md.
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Verify and package (placeholder)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install Tauri Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: fmt check
+        run: cargo fmt --all -- --check
+
+      - name: test workspace
+        run: cargo test --workspace
+
+      - name: Packaging notes (no signed artifacts yet)
+        run: |
+          echo "Tag: ${GITHUB_REF_NAME}"
+          echo "Desktop: cargo tauri build -> .msi / .exe, .dmg / .app, AppImage / .deb / .rpm"
+          echo "Mobile: cargo tauri android build / cargo tauri ios build (macOS only for iOS)"
+          echo "Signing is NOT wired up yet. See docs/RELEASE.md before shipping."

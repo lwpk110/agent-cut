@@ -8,16 +8,36 @@ on:
 
 jobs:
   rust:
-    name: Rust fmt / test / clippy
+    name: Rust fmt / clippy / test / audit
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
+      - name: Install Tauri Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
       - name: fmt check
         run: cargo fmt --all -- --check
-      - name: test core
-        run: cargo test -p agent-cut-core
+
       - name: clippy
-        run: cargo clippy -p agent-cut-core -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: test workspace
+        run: cargo test --workspace
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      # cargo audit needs Cargo.lock; if the lockfile is missing or
+      # the advisory DB is unreachable, warn instead of failing the
+      # build so a network / lockfile hiccup does not block a fix.
+      # Known high-severity advisories must still be triaged in the PR.
+      - name: cargo audit
+        continue-on-error: true
+        run: cargo audit
