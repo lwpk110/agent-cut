@@ -98,8 +98,24 @@
 - 文档同步：CHANGELOG.md 新增音乐库条目，「已知未完成」改为“只有 4 首示例曲目，尚未接入时间轴 BGM 选择界面”；本文件「下一步」去掉已完成的音乐收集项。
 - 门禁：无代码改动，无需 cargo 测试；ffprobe 校验 4 首全部通过。
 
-## 下一步最优先（2026-11-28，PUSH-22 之后）
+## 前端体验升级（PUSH-23，2026-11-28）
 
-1. ~~按 PUSH-18 → PUSH-21 的顺序，用 GitHub API 把本轮文件推到 `lwpk110/agent-cut`，一个清单一个 commit；PUSH 清单本身、`target/`、`node_modules/`、`dist/`、`out/` 不进仓库。~~ —— 已完成，远程最新提交 7abcfbc2；本轮另推 PUSH-22（音乐库）。
-2. 桌面端发布流程：跑 `npm run tauri build` 产出安装包并冒烟安装验证；再接签名与自动更新（release 工作流目前是占位）。
-3. 前端体验升级：时间轴拖拽改时长、波形显示、渲染前预览播放、音乐库接入 BGM 选择；移动端 MediaStore / PhotoKit 真机验证。
+- 时间轴轨道：横向条块按时长等比显示（48px = 1 秒），转场以小标记插在片段之间；拖右边缘改时长（0.1 秒步进，最短 0.1、最长 60 秒），拖动中总时长、表格输入框、轨道宽度即时同步，松手后重绘并自动重校验。
+- 波形：Web Audio API 本地解码音频画 160 柱波形；优先解码当前 BGM（Tauri 内经 convertFileSrc 读本地路径），无 BGM 或浏览器预览时可自选音频文件；解码失败降级显示占位条并注明，不阻塞界面；不上传。
+- 预览播放：按时间线顺序逐个播片段，视频直接播、图片按时长停留；显示当前片段序号/字幕/时长；转场不做精确模拟，只做顺序粗看，界面与文档都已说明局限。CSP 加 `media-src 'self' asset: https://asset.localhost`，否则 `<video>` 播不了本地 asset 协议文件。
+- 验证：`npm run build`（tsc + vite）通过；`vite preview` 冒烟 index 与 JS 均返回 200，产物 JS 含拖拽/波形/预览关键字。局限：无头环境下未真实点按拖拽与播放按钮，交互逻辑靠代码审查 + 构建验证；拖拽与播放需在真机 Tauri 应用里点按确认。
+
+## 桌面端发布流程（PUSH-24，2026-11-28）
+
+- 产物（`target/release/bundle/`，均已生成）：`agent-cut_0.1.0_amd64.deb`（2,995,818 字节，sha256 c5772a14…）、`agent-cut-0.1.0-1.x86_64.rpm`（3,000,731 字节，sha256 b0708549…）、`agent-cut_0.1.0_amd64.AppImage`（33,524,789 字节，sha256 79e4fa8c…）。产物本身不进仓库（`target/` 已忽略），SHA256 记在 docs/RELEASE.md。
+- 冒烟：.deb 解包后 `ldd` 无缺失依赖，`xvfb-run` 下启动 25 秒不退出，仅两条可预期的 libEGL DRI3 警告；AppImage 解包后 AppRun 同样 25 秒稳定运行，AppDir 内含 agent-cut.png 与 .desktop。
+- 修掉的三处构建问题：① Tauri Rust crate 2.12.7 与 npm `@tauri-apps/api` 2.9.0 主次版本不一致，`tauri build` 直接拒绝——npm 侧升到 api 2.12.5 / cli 2.12.6；② 缺 `libdbus-1-dev`（`libdbus-sys` 构建脚本 panic）与 5 个 dev 包的 `.so` 链接缺失——装好 libdbus-1-dev 与 libgtk-3-dev、libwebkit2gtk-4.1-dev、libsoup-3.0-dev、librsvg2-dev、libayatana-appindicator3-dev；其中 libzstd-dev 依赖的 libzstd1 精确版本与系统 `+hatch2` 版冲突，沿用之前做法把 libzstd-dev 的 .deb 重打包放宽依赖后安装，系统 lib 未降级；③ AppImage 打包 panic “couldn't find a square icon”——原因是 `tauri.conf.json` 未声明 `bundle.icon`，打包器根本没发现 `src-tauri/icons/`（.deb 数据目录里一个图标都没有）；用 `tauri icon` 生成完整图标集（52 个文件）并在配置里显式列出 6 个主图标后通过。
+- 另：首次 `tauri build` 因运行环境重启而中断、无产物，之后重跑；构建中途 dpkg 锁曾被系统自身的 os-intent 回放进程占用，等了约 90 秒后装包成功。
+- 签名仍未跑（无证书）：具体步骤已写进 docs/RELEASE.md（macOS Developer ID + notarize、Windows Authenticode、更新器密钥对、Linux 附 SHA256）。
+- 门禁（终态）：`cargo fmt --all -- --check`、`cargo test --workspace`（core 32、MCP 12 单元 + 1 stdio 集成、Tauri 6，共 51）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build` 均通过。
+
+## 下一步最优先（2026-11-28，PUSH-24 之后）
+
+1. 按 PUSH-23 → PUSH-24 的顺序，用 GitHub API 把本轮文件推到 `lwpk110/agent-cut`，一个清单一个 commit；PUSH 清单本身、`target/`、`node_modules/`、`dist/`、`out/`、打包产物（.deb / .rpm / .AppImage）不进仓库。
+2. 真机点按验证：打开打包好的应用，实际拖一次片段、画一次 BGM 波形、播一次预览，确认三样在真机上可用；接音乐库 BGM 选择界面（4 首曲目已入库）。
+3. 签名与自动更新：按 docs/RELEASE.md 准备证书与更新器密钥对，把 release 工作流从占位改成真打包 + 签名；移动端 MediaStore / PhotoKit 真机验证。

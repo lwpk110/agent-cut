@@ -82,6 +82,18 @@ let mediaIndexNote: string | null = null;
 let outputName = "agent-cut-output.mp4";
 let validateTimer: number | undefined;
 
+// ---------- 时间轴拖拽 / 波形 / 预览播放 ----------
+const PX_PER_SEC = 48; // 轨道上 1 秒 = 48px
+let dragState: {
+  index: number;
+  startX: number;
+  startDuration: number;
+  pointerId: number;
+} | null = null;
+let previewTimer: number | undefined;
+let previewIndex = 0;
+let previewPlaying = false;
+
 // ---------- 工具 ----------
 
 function el<T extends HTMLElement>(id: string): T {
@@ -170,6 +182,37 @@ function renderShell(): void {
 
         <h3>转场 / 背景音乐</h3>
         <p id="extra-summary" class="note"></p>
+      </section>
+
+      <section class="card" id="track-card" hidden>
+        <h2>时间轴（拖拽改时长）</h2>
+        <p class="note">拖动片段右侧边缘改时长（48px = 1 秒，最短 0.1 秒），松手后自动重校验；表格里的时长输入框同步更新。</p>
+        <div class="track-scroll"><div class="track" id="track"></div></div>
+      </section>
+
+      <section class="card" id="wave-card" hidden>
+        <h2>波形</h2>
+        <p class="note">用 Web Audio API 在本地解码音频画波形，只读本地文件，不上传。优先解码当前时间线的 BGM，没有 BGM 时可自选一个音频文件。</p>
+        <div class="row">
+          <input id="wave-file-input" type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.flac" />
+          <button id="wave-bgm-btn" type="button">解码当前 BGM</button>
+        </div>
+        <canvas id="wave-canvas" class="wave-canvas" width="880" height="96"></canvas>
+        <p id="wave-status" class="note">未加载音频</p>
+      </section>
+
+      <section class="card" id="preview-card" hidden>
+        <h2>预览播放（渲染前粗看）</h2>
+        <p class="note">按时间线顺序逐个播片段：视频片段直接播，图片片段按时长停留显示。转场不做精确模拟，只做顺序粗看；以真实渲染结果为准。本地路径只在 Tauri 应用内能播，浏览器预览下可能播不出来。</p>
+        <div class="row">
+          <button id="preview-play-btn" type="button" class="primary">▶ 播放预览</button>
+          <button id="preview-stop-btn" type="button" disabled>停止</button>
+        </div>
+        <div id="preview-stage" class="preview-stage">
+          <img id="preview-img" alt="预览画面" hidden />
+          <video id="preview-video" playsinline muted hidden></video>
+        </div>
+        <p id="preview-status" class="preview-status note">未开始预览</p>
       </section>
 
       <section class="card" id="validate-card" hidden>
@@ -292,6 +335,219 @@ function renderSubtitles(): void {
       </div>`,
     )
     .join("");
+}
+
+// ---------- 时间轴轨道（拖拽改时长） ----------
+
+function renderTrack(): void {
+  const track = el("track");
+  const t = timeline;
+  if (!t) {
+    track.innerHTML = "";
+    return;
+  }
+  const parts: string[] = [];
+  t.clips.forEach((c, i) => {
+    const w = Math.max(24, c.duration * PX_PER_SEC);
+    const invalid = !Number.isFinite(c.duration) || c.duration <= 0;
+    const cap = (c.caption ?? "").trim() || fileNameOf(c.src);
+    parts.push(
+      `<div class="clip-block${invalid ? " invalid" : ""}" style="width:${w}px" data-track-clip="${i}" title="${esc(fileNameOf(c.src))}">` +
+        `<span>${esc(cap)}</span>` +
+        `<span class="clip-dur" data-track-dur="${i}">${c.duration.toFixed(1)}s</span>` +
+        `<div class="clip-handle" data-handle="${i}" title="拖动改时长"></div>` +
+        `</div>`,
+    );
+    if (i < t.transitions.length) {
+      const tr = t.transitions[i];
+      parts.push(
+        `<div class="transition-mark" title="转场 ${esc(tr.type)}">${esc(tr.type)}<br>${tr.duration}s</div>`,
+      );
+    }
+  });
+  track.innerHTML = parts.join("");
+}
+
+function onDragMove(e: PointerEvent): void {
+  if (!dragState || !timeline) return;
+  const clip = timeline.clips[dragState.index];
+  if (!clip) return;
+  const raw = dragState.startDuration + (e.clientX - dragState.startX) / PX_PER_SEC;
+  const next = Math.min(60, Math.max(0.1, Math.round(raw * 10) / 10));
+  clip.duration = next;
+  // 拖动中只改 DOM，不重建轨道，避免打断 pointer capture。
+  const block = document.querySelector(
+    `[data-track-clip="${dragState.index}"]`,
+  ) as HTMLElement | null;
+  if (block) block.style.width = `${Math.max(24, next * PX_PER_SEC)}px`;
+  const dur = document.querySelector(`[data-track-dur="${dragState.index}"]`);
+  if (dur) dur.textContent = `${next.toFixed(1)}s`;
+  const input = document.querySelector(
+    `input[data-clip="${dragState.index}"][data-field="duration"]`,
+  ) as HTMLInputElement | null;
+  if (input) input.value = String(next);
+  updateTotal();
+}
+
+function endDrag(): void {
+  if (!dragState) return;
+  dragState = null;
+  renderClips();
+  renderMeta();
+  scheduleValidation();
+}
+
+// ---------- 波形（Web Audio API 本地解码） ----------
+
+function drawWaveform(peaks: number[], label: string, isPlaceholder: boolean): void {
+  const canvas = el<HTMLCanvasElement>("wave-canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  const barW = w / peaks.length;
+  ctx.fillStyle = isPlaceholder ? "#9ca3af" : "#2563eb";
+  peaks.forEach((p, i) => {
+    const barH = Math.max(2, p * (h - 8));
+    ctx.fillRect(i * barW + 1, (h - barH) / 2, Math.max(1, barW - 2), barH);
+  });
+  el("wave-status").textContent =
+    label + (isPlaceholder ? "（占位波形，未成功解码音频）" : "");
+}
+
+function drawPlaceholderWaveform(label: string): void {
+  // 确定性占位条：解码失败或未加载时显示，不阻塞界面。
+  const peaks = Array.from(
+    { length: 160 },
+    (_, i) => 0.25 + 0.2 * Math.abs(Math.sin(i * 0.35)) + 0.15 * Math.abs(Math.sin(i * 0.11)),
+  );
+  drawWaveform(peaks, label, true);
+}
+
+async function decodeAndDraw(buf: ArrayBuffer, label: string): Promise<void> {
+  let audioCtx: AudioContext | null = null;
+  try {
+    audioCtx = new AudioContext();
+    const audio = await audioCtx.decodeAudioData(buf);
+    const channel = audio.getChannelData(0);
+    const buckets = 160;
+    const peaks: number[] = [];
+    const step = Math.max(1, Math.floor(channel.length / buckets));
+    for (let i = 0; i < buckets; i++) {
+      let max = 0;
+      const start = i * step;
+      for (let j = 0; j < step; j += 8) {
+        const v = Math.abs(channel[start + j] ?? 0);
+        if (v > max) max = v;
+      }
+      peaks.push(Math.min(1, max));
+    }
+    drawWaveform(peaks, `${label} · ${audio.duration.toFixed(1)} 秒 · ${audio.sampleRate} Hz`, false);
+  } catch {
+    drawPlaceholderWaveform(`${label}：无法解码该音频`);
+  } finally {
+    if (audioCtx) void audioCtx.close();
+  }
+}
+
+async function runWaveformFromBgm(): Promise<void> {
+  const bgm = timeline?.bgm;
+  if (!bgm) {
+    el("wave-status").textContent = "当前时间线没有 BGM，请自选一个音频文件。";
+    return;
+  }
+  const src = bgm.src;
+  if (!hasTauriInternals()) {
+    el("wave-status").textContent = "浏览器预览模式读不到本地 BGM 路径，请自选音频文件。";
+    return;
+  }
+  try {
+    const { convertFileSrc } = await import("@tauri-apps/api/core");
+    const url = convertFileSrc(src);
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`读取失败：${res.status}`);
+    await decodeAndDraw(await res.arrayBuffer(), `BGM：${fileNameOf(src)}`);
+  } catch {
+    drawPlaceholderWaveform(`BGM：${fileNameOf(src)} 无法读取或解码`);
+  }
+  updateTauriBadge();
+}
+
+// ---------- 预览播放（按顺序粗看，不含精确转场） ----------
+
+function isVideoSrc(src: string): boolean {
+  return /\.(mp4|webm|mov|mkv|m4v)$/i.test(src);
+}
+
+/** 本地路径转 webview 可播的 asset URL；浏览器预览下原样返回。 */
+async function resolveAssetSrc(src: string): Promise<string> {
+  if (!hasTauriInternals()) return src;
+  try {
+    const { convertFileSrc } = await import("@tauri-apps/api/core");
+    return convertFileSrc(src);
+  } catch {
+    return src;
+  }
+}
+
+function stopPreview(): void {
+  previewPlaying = false;
+  window.clearTimeout(previewTimer);
+  previewTimer = undefined;
+  const video = el<HTMLVideoElement>("preview-video");
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
+  el<HTMLButtonElement>("preview-play-btn").disabled = false;
+  el<HTMLButtonElement>("preview-stop-btn").disabled = true;
+  el("preview-status").textContent = previewIndex > 0 ? "预览已停止" : "未开始预览";
+}
+
+async function playPreview(): Promise<void> {
+  if (!timeline || timeline.clips.length === 0 || previewPlaying) return;
+  previewPlaying = true;
+  previewIndex = 0;
+  el<HTMLButtonElement>("preview-play-btn").disabled = true;
+  el<HTMLButtonElement>("preview-stop-btn").disabled = false;
+  await showPreviewClip(0);
+}
+
+async function showPreviewClip(index: number): Promise<void> {
+  if (!timeline || !previewPlaying) return;
+  if (index >= timeline.clips.length) {
+    stopPreview();
+    el("preview-status").textContent = "预览播放完毕（顺序粗看，不含精确转场）。";
+    return;
+  }
+  previewIndex = index;
+  const clip = timeline.clips[index];
+  const stage = el("preview-stage");
+  stage.classList.toggle("wide", timeline.aspect === "16:9");
+  const img = el<HTMLImageElement>("preview-img");
+  const video = el<HTMLVideoElement>("preview-video");
+  const durMs = Math.max(100, clip.duration * 1000);
+  const label = `第 ${index + 1}/${timeline.clips.length} 片段 · ${(clip.caption ?? "").trim() || fileNameOf(clip.src)} · ${clip.duration.toFixed(1)} 秒`;
+  el("preview-status").textContent = `正在预览：${label}`;
+  const url = await resolveAssetSrc(clip.src);
+  window.clearTimeout(previewTimer);
+  previewTimer = undefined;
+  if (isVideoSrc(clip.src)) {
+    img.hidden = true;
+    video.hidden = false;
+    video.src = url;
+    try {
+      await video.play();
+    } catch {
+      // 播不出来也继续按时长推进，不阻塞预览。
+    }
+  } else {
+    video.pause();
+    video.hidden = true;
+    img.hidden = false;
+    img.src = url;
+  }
+  previewTimer = window.setTimeout(() => void showPreviewClip(index + 1), durMs);
 }
 
 function renderValidation(): void {
@@ -489,6 +745,9 @@ function setTimeline(t: Timeline, msg: string): void {
   renderError = null;
   renderRunning = false;
   el("editor-card").hidden = false;
+  el("track-card").hidden = false;
+  el("wave-card").hidden = false;
+  el("preview-card").hidden = false;
   el("validate-card").hidden = false;
   el("plan-card").hidden = false;
   el("render-card").hidden = false;
@@ -497,6 +756,9 @@ function setTimeline(t: Timeline, msg: string): void {
   el("load-msg").textContent = msg;
   renderMeta();
   renderClips();
+  renderTrack();
+  drawPlaceholderWaveform("未加载音频");
+  stopPreview();
   renderSubtitles();
   renderValidation();
   renderPlan();
@@ -610,7 +872,11 @@ function wireEvents(): void {
     renderResult = null;
     renderError = null;
     renderRunning = false;
+    stopPreview();
     el("editor-card").hidden = true;
+    el("track-card").hidden = true;
+    el("wave-card").hidden = true;
+    el("preview-card").hidden = true;
     el("validate-card").hidden = true;
     el("plan-card").hidden = true;
     el("render-card").hidden = true;
@@ -649,6 +915,7 @@ function wireEvents(): void {
       const v = Number(input.value);
       if (Number.isFinite(v)) timeline.clips[idx].duration = v;
       updateTotal();
+      renderTrack();
     } else if (field === "caption") {
       timeline.clips[idx].caption = input.value;
     }
@@ -688,6 +955,35 @@ function wireEvents(): void {
     renderMeta();
     scheduleValidation();
   });
+
+  // 轨道拖拽：按住片段右边缘拖动改时长。
+  el("track").addEventListener("pointerdown", (e) => {
+    if (!timeline) return;
+    const handle = (e.target as HTMLElement).closest("[data-handle]") as HTMLElement | null;
+    if (!handle) return;
+    const idx = Number(handle.dataset.handle);
+    const clip = timeline.clips[idx];
+    if (!clip) return;
+    dragState = { index: idx, startX: e.clientX, startDuration: clip.duration, pointerId: e.pointerId };
+    handle.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  document.addEventListener("pointermove", (e) => onDragMove(e));
+  document.addEventListener("pointerup", () => endDrag());
+  document.addEventListener("pointercancel", () => endDrag());
+
+  el<HTMLInputElement>("wave-file-input").addEventListener("change", (e) => {
+    const file = (e.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    void (async () => {
+      const buf = await file.arrayBuffer();
+      await decodeAndDraw(buf, file.name);
+    })();
+  });
+  el("wave-bgm-btn").addEventListener("click", () => void runWaveformFromBgm());
+
+  el("preview-play-btn").addEventListener("click", () => void playPreview());
+  el("preview-stop-btn").addEventListener("click", () => stopPreview());
 
   el("validate-btn").addEventListener("click", () => void runValidation());
 
