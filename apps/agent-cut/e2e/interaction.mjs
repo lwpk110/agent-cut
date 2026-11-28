@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 九件事：
+// 十件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -28,6 +28,10 @@
 //     「全部设为此时长」，行数不变、每行时长都变成 4 秒，
 //     总时长按“各片段时长之和 − 转场重叠”同步变化；再填 0
 //     与空值点按钮，总时长不变（放在转场测试之后）。
+// 10. 中点分割片段：点第 2 个片段的「分割」，该片段在中点
+//     切成两段（各为原时长一半），片段数 4 → 5，第 2、3 行
+//     素材相同、时长各为原时长一半，总时长不变（片段时长
+//     之和不变，转场列表不新增；放在批量测试之后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -425,6 +429,46 @@ async function main() {
         batchMsgZero.includes("大于 0") &&
         totalAfterEmpty === totalAfterBatch,
       `批量设 4 秒：片段行 ${rowsBeforeBatch} → ${rowsAfterBatch}，每行时长 ${dursAfterBatch.join("/")}，总时长 ${totalBeforeBatch} → ${totalAfterBatch}（期望 ${expectedBatchTotal}，转场重叠 ${overlapBeforeBatch} 秒）；填 0 后总时长 ${totalAfterZero}、提示“${batchMsgZero}”；填空后总时长 ${totalAfterEmpty}`,
+    );
+
+    // 10. 中点分割片段：点第 2 个片段的「分割」，该片段在中点切
+    //     成两段（各为原时长一半），片段数 4 → 5，第 2、3 行素材
+    //     相同、时长各为原时长一半；总时长不变（片段时长之和不
+    //     变，转场列表不新增，只计前 n−1 个重叠）。
+    const rowsBeforeSplit = await page.$$eval("#clip-rows tr", (rows) => rows.length);
+    const splitDur = await page.$eval('input[data-clip="1"][data-field="duration"]', (e) =>
+      Number(e.value),
+    );
+    const splitSrc = await page.$eval("#clip-rows tr:nth-child(2) .src", (e) => e.textContent);
+    const totalBeforeSplit = await page.$eval("#total-duration", (e) => e.textContent);
+    const splitBtn = await page.$('[data-split-clip="1"]');
+    await splitBtn.scrollIntoView();
+    await page.click('[data-split-clip="1"]');
+    await page.waitForFunction(() => document.querySelectorAll("#clip-rows tr").length === 5, {
+      timeout: 5000,
+    });
+    const rowsAfterSplit = await page.$$eval("#clip-rows tr", (rows) => rows.length);
+    const totalAfterSplit = await page.$eval("#total-duration", (e) => e.textContent);
+    const metaAfterSplit = await page.$eval("#meta-summary", (e) => e.textContent);
+    const secondSrcAfterSplit = await page.$eval("#clip-rows tr:nth-child(2) .src", (e) => e.textContent);
+    const thirdSrcAfterSplit = await page.$eval("#clip-rows tr:nth-child(3) .src", (e) => e.textContent);
+    const secondDurAfterSplit = await page.$eval('input[data-clip="1"][data-field="duration"]', (e) =>
+      Number(e.value),
+    );
+    const thirdDurAfterSplit = await page.$eval('input[data-clip="2"][data-field="duration"]', (e) =>
+      Number(e.value),
+    );
+    record(
+      "中点分割片段",
+      rowsBeforeSplit === 4 &&
+        rowsAfterSplit === 5 &&
+        totalAfterSplit === totalBeforeSplit &&
+        metaAfterSplit.includes("5 个片段") &&
+        secondSrcAfterSplit === splitSrc &&
+        thirdSrcAfterSplit === splitSrc &&
+        secondDurAfterSplit === splitDur / 2 &&
+        thirdDurAfterSplit === splitDur / 2,
+      `片段行 ${rowsBeforeSplit} → ${rowsAfterSplit}，第 2、3 行同为 ${splitSrc}、时长 ${secondDurAfterSplit}/${thirdDurAfterSplit} 秒（原 ${splitDur} 秒一半），总时长 ${totalBeforeSplit} → ${totalAfterSplit}（不变）`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});
