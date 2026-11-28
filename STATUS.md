@@ -218,9 +218,16 @@
 - 门禁终态：本轮无 Rust 改动，Rust 门禁未重跑；`defaultClipDuration` 用 `tsc` 单编后 node 断言 10/10 通过；`npm run build`（tsc + vite build）通过；`npm run test:e2e`（7/7）通过。本轮未新增 e2e 断言：浏览器预览下媒体搜索与手机选择本身不可用，按钮点按需在真机 Tauri 应用内验证（与 PUSH-35/36 同类路径一样，见下一步第 2 条）。
 - 未做：真机验证——桌面端打开打包好的应用实际点按“加到时间线”（搜索结果与手机选择结果两处），看片段是否追加、时长是否按 probe/默认值填对；`TAURI_SIGNING_PRIVATE_KEY` Secret 仍需用户贴进仓库 Secrets，之后把工作流三处 `includeUpdaterJson` 改 `true`，打 tag 验证 `latest.json` 与 `.sig`；`APPLE_CERTIFICATE` Secret 仍是无效数据，待用户决定替换或删除。
 
-## 下一步最优先（2026-11-28，PUSH-37 之后，音乐库 8 首）
+## puppeteer-core 升到 25.18.1（PUSH-38，2026-11-28）
+
+- Dependabot PR #6：`puppeteer-core` 24.43.1 → 25.18.1（`npm install --save-dev puppeteer-core@25.18.1`），`package.json` 改为 `^25.18.1`，lockfile 解析到 25.18.1；另有 4 个新增、58 个移除、15 个变更的传递依赖调整。
+- e2e 只用 `puppeteer.launch({ browser: "firefox", protocol: "webDriverBiDi" })`，该 API 在 v25 中未变，无代码改动。
+- 门禁终态：本轮无 Rust 改动，Rust 门禁未重跑；`npm run build`（tsc + vite build）通过；`npm run test:e2e`（7/7）通过——拖拽改时长、BGM 选择与署名、波形真实解码、预览播放推进、检查更新浏览器预览，全部走新版 puppeteer-core + 系统 Firefox。
+- 未做：Dependabot #4（vite 6.4.1→8.3.8）、#5（typescript 5.9.3→7.0.2）尚未处理；真机验证、`TAURI_SIGNING_PRIVATE_KEY`、`APPLE_CERTIFICATE` 同前。
+
+## 下一步最优先（2026-11-28，PUSH-38 之后，音乐库 8 首）
 
 1. 等用户把 `TAURI_SIGNING_PRIVATE_KEY` 贴进仓库 Secrets 后，`includeUpdaterJson` 改 `true`，打 tag 验证 `latest.json` 与 `.sig`，并在真机 Tauri 应用内点按验证检查更新全流程。
 2. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择与“加到时间线”（可从 dev 预发布下载对应平台产物）；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器与 content:// 复制 + 自动入索引 + 一键加到时间线（含云端选取）。
 3. 签名证书仍需用户决定：`APPLE_CERTIFICATE` Secret 当前是无效数据——要么替换为真实 Developer ID `.p12` 的 base64（+ 密码与 `APPLE_SIGNING_IDENTITY` 一起核对），要么删掉该 Secret（工作流已兜底，未签名也可发版）；正式版 `v0.1.0` 的发版时机由用户决定。
-4. 可选下一步：处理 Dependabot 的三个依赖升级（vite 6.4.1→8.3.8、typescript 5.9.3→7.0.2、puppeteer-core 24.43.1→25.18.1，Issue #4、#5、#6），均为大版本升级，需逐个验证构建与 e2e；或给已加到时间线的片段加“从时间线移除”按钮。
+4. 可选下一步：处理 Dependabot 剩下的两个依赖升级（vite 6.4.1→8.3.8、typescript 5.9.3→7.0.2，Issue #4、#5），均为大版本升级，需逐个验证构建与 e2e；puppeteer-core 已随 PUSH-38 升到 25.18.1，PR #6 已处理。或给已加到时间线的片段加“从时间线移除”按钮。

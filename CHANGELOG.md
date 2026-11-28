@@ -35,6 +35,10 @@
 - 生产级文档：SECURITY.md、CONTRIBUTING.md、docs/RELEASE.md、docs/ARCHITECTURE.md。
 - CI：fmt / clippy `-D warnings` / `cargo test --workspace` / `cargo audit`；Dependabot 每周检查 cargo 与 npm。
 
+### 变更
+
+- puppeteer-core 24.43.1 → 25.18.1（开发依赖，e2e 驱动库；对应 Dependabot PR #6）：`npm run build`（tsc + vite build）通过，`npm run test:e2e` 7/7 通过（拖拽、BGM、波形、预览、检查更新均走新版 + 系统 Firefox WebDriver BiDi）；e2e 只用 `puppeteer.launch({ browser: "firefox", protocol: "webDriverBiDi" })`，该 API 在 v25 中未变，无代码改动。
+
 ### 修复
 
 - `cargo fmt` 两处格式、`clippy::neg_cmp_op_on_partial_ord` 三处警告，工作区删除未用的 `authors`、`description` 字段。
