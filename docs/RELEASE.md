@@ -19,8 +19,8 @@
    - `git tag v0.1.0`
    - `git push origin v0.1.0`
    - 注意：本仓库的推送走 GitHub API 的按功能提交流程，tag 推送前先确认 main 上所有功能都已上库。
-4. CI 跑 `.github/workflows/release.yml`（tag 触发）：先做打包说明占位，校验通过后再做真正的打包产物。
-5. 在 GitHub Releases 里写发布说明，贴 CHANGELOG 对应段，注明已知未完成。
+4. CI 跑 `.github/workflows/release.yml`（tag 触发）：先跑 `verify` 任务（fmt、clippy `-D warnings`、`cargo test --workspace`、前端构建），通过后再由 `tauri-action` 在 Linux / Windows / macOS 三台机器上分别打包，产物自动上传到该 tag 的 GitHub Release。三台打包任务共用同一个 tag，`tauri-action` 会复用已创建的 Release，不会重复建。
+5. 在 GitHub Releases 里写发布说明，贴 CHANGELOG 对应段，注明已知未完成与签名状态（未签名时写清楚各平台会有什么警告）。
 
 ## Tauri 打包五端
 
@@ -48,7 +48,53 @@
 2. 缺系统 dev 包：先是 `libdbus-sys` 构建脚本 panic（缺 `libdbus-1-dev`），随后链接找不到 `-lgtk-3` 等（5 个 dev 包的 `.so` 都缺）。修法：装 `libdbus-1-dev` 与 `libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`libsoup-3.0-dev`、`librsvg2-dev`、`libayatana-appindicator3-dev`。其中 `libzstd-dev` 依赖的 `libzstd1 (= 1.5.5+dfsg2-2build1.1)` 与系统 `+hatch2` 版冲突：把 `libzstd-dev` 的 .deb 下载后重打包，把依赖放宽为 `>=` 再安装，系统 lib 不降级。另注意：构建中途 dpkg 锁可能被系统自身的 os-intent 回放进程占用，等它结束再装。
 3. AppImage 打包 panic `couldn't find a square icon`：原因是 `tauri.conf.json` 未声明 `bundle.icon`，打包器根本没发现 `src-tauri/icons/`（.deb 数据目录里一个图标都没有）。修法：跑 `npx tauri icon src-tauri/icons/icon.png` 生成完整图标集（52 个文件），并在 `tauri.conf.json` 的 `bundle.icon` 里显式列出 6 个主图标。
 
-## 签名说明（目前是占位，未实际跑）
+## 签名需要用户准备什么（检查清单）
+
+签名用的东西全部放 GitHub 仓库的 Secrets 里（Settings → Secrets and variables → Actions），变量名与 `.github/workflows/release.yml` 一致；没配的项构建照常跑，但产物不签名，工作流日志里会打印“未配置”提示（只打印名字，不打印值）。
+
+### macOS（签名 + 公证）
+
+准备：
+
+1. 加入 Apple Developer Program（99 美元/年），在 Xcode 或开发者网站创建一个 Developer ID Application 证书，导出 `.p12` 文件并设密码。
+2. 准备一个 App-Specific Password（Apple ID → 安全 → App-Specific Passwords），以及 10 位 Team ID。
+3. 在仓库 Secrets 里加：
+   - `APPLE_CERTIFICATE`：`.p12` 文件的 base64（`base64 -i Certificates.p12`）。
+   - `APPLE_CERTIFICATE_PASSWORD`：导出 `.p12` 时设的密码。
+   - `APPLE_SIGNING_IDENTITY`：例如 `Developer ID Application: 你的名字 (TEAMID)`。
+   - `APPLE_ID`：Apple ID 邮箱。
+   - `APPLE_PASSWORD`：上面准备的 App-Specific Password（不是 Apple ID 密码）。
+   - `APPLE_TEAM_ID`：10 位 Team ID。
+4. 打 tag 后，`tauri-action` 会把证书导入钥匙串、签名、自动公证。没配这些 Secrets 时 macOS 产物不签名、不公证，下载后 Gatekeeper 会拦。
+
+### Windows（Authenticode）
+
+准备：
+
+1. 向 CA 购买 OV / EV 代码签名证书（EV 需硬件密钥）。
+2. 把证书指纹配进 `src-tauri/tauri.conf.json` 的 `bundle.windows`（`certificateThumbprint`、`digestAlgorithm`、`timestampUrl`），或把 pfx 与密码放 CI Secrets 交给构建步骤签名。**目前 `tauri.conf.json` 里还没配指纹**，所以即使现在打 tag，Windows 产物也是未签名的，SmartScreen 会警告。配好指纹后再打 tag 才会签名。
+3. 更新器密钥见下节，与系统签名无关。
+
+### Linux
+
+不需要代码签名证书。发版时随包附 SHA256 校验和（见上表格式），用户下载后可自行核对。
+
+### 自动更新器（密钥对）
+
+更新器签名与上面三个系统的代码签名是两回事：它只证明更新包是官方发的、没被篡改。
+
+准备（只做一次，密钥对一旦生成不要换，换了旧版就认不出新版）：
+
+1. 本地跑 `npx tauri signer generate -w ~/.tauri/agent-cut.key`，按提示设密码（可不设）。生成两个文件：私钥 `agent-cut.key`（绝对保密）、公钥 `agent-cut.key.pub`（公开）。
+2. 在仓库 Secrets 里加：
+   - `TAURI_SIGNING_PRIVATE_KEY`：私钥文件全文。
+   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：生成时设的密码（没设就不加）。
+3. 把公钥内容写进 `tauri.conf.json` 的 `bundle.plugins.updater.pubkey`，并配好 `endpoints`（GitHub Release 的 `latest.json` 地址，必须是 HTTPS）。
+4. 把工作流里三处 `includeUpdaterJson: false` 改成 `true`，`tauri build` 才会产出 `.sig` 签名文件与 `latest.json`。
+
+**目前状态**：更新器插件还没接进应用（`tauri.conf.json` 里没有 `bundle.plugins.updater`，前端也没有检查更新的逻辑），所以 `TAURI_SIGNING_PRIVATE_KEY` 现在配了也不起作用，工作流里的 `includeUpdaterJson` 保持 `false`。等上面 3、4 步做完再改。
+
+## 签名说明（现状：工作流已是真打包，签名尚未配置）
 
 发版前按平台准备证书，证书与密码只放 CI secrets，不进仓库、不写进日志。
 
@@ -57,4 +103,4 @@
 - Windows：需要 Authenticode 证书（OV / EV，向 CA 购买），证书导入构建机证书库后，在 `tauri.conf.json` 的 `bundle.windows` 里配 `certificateThumbprint`（证书指纹）、`digestAlgorithm` 与 `timestampUrl`；或把 pfx 与密码放 CI secrets 交给构建步骤签名。否则 SmartScreen 会警告。
 - 自动更新器：接 Tauri updater 之前先跑 `tauri signer generate` 生成密钥对，私钥放 CI secret `TAURI_SIGNING_PRIVATE_KEY`（另加 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），公钥写进 `tauri.conf.json` 的 `bundle.plugins.updater.pubkey`，发版时附 `.sig` 签名文件。密钥对一旦生成不要换，换了旧版就认不出新版。
 - Android / iOS：需要应用商店的签名证书和 provisioning，同样只放 CI secrets。
-- 在签名接通之前，release 工作流只做校验和打包说明，不产出已签名的安装包。不要为了赶发版把证书或密码写进仓库或日志。
+- 在签名接通之前，release 工作流会正常打包并发布，但产物是未签名的（日志里会写明）。不要为了赶发版把证书或密码写进仓库或日志；也不要生成假密钥凑数。

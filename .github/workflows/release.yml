@@ -1,9 +1,15 @@
 name: Release
 
-# Tag-triggered release. Currently a placeholder: it verifies the
-# build and prints packaging notes, but does NOT produce signed
-# installers. Signing needs Apple Developer ID / Authenticode /
-# store certificates in CI secrets first; see docs/RELEASE.md.
+# Tag-triggered release: verify once, then build real installers on
+# Linux / Windows / macOS and publish them to the GitHub Release
+# via tauri-action. Signing is driven by GitHub Secrets (see
+# docs/RELEASE.md): when a platform's secrets are absent the build
+# still runs but produces UNSIGNED artifacts — macOS will trip
+# Gatekeeper and Windows SmartScreen until the certificates are
+# configured. No secret is ever written to a log or the repo.
+# The updater plugin is not wired yet, so TAURI_SIGNING_PRIVATE_KEY
+# currently has no effect (includeUpdaterJson is off); it takes
+# effect once the updater plugin + pubkey are configured.
 on:
   push:
     tags:
@@ -13,8 +19,8 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    name: Verify and package (placeholder)
+  verify:
+    name: fmt / clippy / test / frontend build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,20 +29,158 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/agent-cut/package-lock.json
+
       - name: Install Tauri Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev libsoup-3.0-dev libdbus-1-dev
 
       - name: fmt check
         run: cargo fmt --all -- --check
 
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
       - name: test workspace
         run: cargo test --workspace
 
-      - name: Packaging notes (no signed artifacts yet)
+      - name: Install frontend dependencies
+        working-directory: apps/agent-cut
+        run: npm ci
+
+      - name: frontend build
+        working-directory: apps/agent-cut
+        run: npm run build
+
+  build-linux:
+    name: Build Linux installers (.deb / .rpm / AppImage)
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/agent-cut/package-lock.json
+
+      - name: Install Tauri Linux dependencies
         run: |
-          echo "Tag: ${GITHUB_REF_NAME}"
-          echo "Desktop: cargo tauri build -> .msi / .exe, .dmg / .app, AppImage / .deb / .rpm"
-          echo "Mobile: cargo tauri android build / cargo tauri ios build (macOS only for iOS)"
-          echo "Signing is NOT wired up yet. See docs/RELEASE.md before shipping."
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev libsoup-3.0-dev libdbus-1-dev
+
+      - name: Install frontend dependencies
+        working-directory: apps/agent-cut
+        run: npm ci
+
+      # Names only, never values: shows in the log whether signing
+      # is configured, without leaking anything.
+      - name: Signing status
+        run: |
+          if [ -n "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}" ]; then echo "更新器签名密钥：已配置"; else echo "更新器签名密钥：未配置（本次不产出 .sig / latest.json，见 docs/RELEASE.md）"; fi
+          echo "Linux 安装包不做代码签名，随包附 SHA256 校验和。"
+
+      - name: Build and publish release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/agent-cut
+          tagName: ${{ github.ref_name }}
+          releaseName: agent-cut ${{ github.ref_name }}
+          releaseBody: 见 CHANGELOG.md 对应版本段。Linux 产物未签名，随包附 SHA256 校验和。
+          includeUpdaterJson: false
+          tauriScript: npx tauri
+
+  build-windows:
+    name: Build Windows installers (.msi / NSIS .exe)
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/agent-cut/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: apps/agent-cut
+        run: npm ci
+
+      - name: Signing status
+        run: |
+          if [ -n "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}" ]; then echo "更新器签名密钥：已配置"; else echo "更新器签名密钥：未配置（本次不产出 .sig / latest.json，见 docs/RELEASE.md）"; fi
+          echo "Windows Authenticode 证书指纹尚未配进 tauri.conf.json（见 docs/RELEASE.md），本次产物未签名，SmartScreen 会警告。"
+        shell: bash
+
+      - name: Build and publish release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/agent-cut
+          tagName: ${{ github.ref_name }}
+          releaseName: agent-cut ${{ github.ref_name }}
+          releaseBody: 见 CHANGELOG.md 对应版本段。Windows 产物未签名，SmartScreen 会警告。
+          includeUpdaterJson: false
+          tauriScript: npx tauri
+
+  build-macos:
+    name: Build macOS app (.dmg / .app)
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/agent-cut/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: apps/agent-cut
+        run: npm ci
+
+      - name: Signing status
+        run: |
+          if [ -n "${{ secrets.APPLE_SIGNING_IDENTITY }}" ]; then echo "macOS 签名身份：已配置"; else echo "macOS 签名身份：未配置（本次不签名、不公证，Gatekeeper 会拦，见 docs/RELEASE.md）"; fi
+          if [ -n "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}" ]; then echo "更新器签名密钥：已配置"; else echo "更新器签名密钥：未配置（本次不产出 .sig / latest.json）"; fi
+
+      - name: Build and publish release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/agent-cut
+          tagName: ${{ github.ref_name }}
+          releaseName: agent-cut ${{ github.ref_name }}
+          releaseBody: 见 CHANGELOG.md 对应版本段。未配签名证书时 macOS 产物未签名、未公证，Gatekeeper 会拦。
+          includeUpdaterJson: false
+          tauriScript: npx tauri
