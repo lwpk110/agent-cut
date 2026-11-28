@@ -38,6 +38,7 @@ timeline 校验、渲染规划、媒体索引、跨平台打包，而不是重�
 
 - 字段与 Python 原型完全兼容：`title / aspect / fps / clips{src,duration,caption} / transitions{type,duration} / bgm{src,volume} / subtitles{start,end,text}`。
 - 校验规则：片段非空、时长 > 0、转场比相邻片段短、bgm 音量 0-1、字幕 start < end、fps > 0。
+- 字幕策略：字幕起止必须在总时长内，越界直接报错，由调用方修数据，不静默钳制。
 - 总时长 = 片段时长和 - 转场重叠和（xfade 重叠），与 Python `render.py` 一致。
 - 任何版本都能重建或回退：改 timeline 就能重渲染，不动原素材。
 
@@ -46,9 +47,22 @@ timeline 校验、渲染规划、媒体索引、跨平台打包，而不是重�
 - 一套代码出 Windows、macOS、Linux、Android、iOS。
 - 前端是系统 WebView，不打包 Chromium，包小、启动快。
 - `src-tauri/capabilities/default.json` 默认拒绝一切，只放行窗口本身。
-  前端只能调三个命令：`get_timeline`、`validate_timeline`、`plan_render`，
-  全部是纯校验和规划。
+  前端只能调四个命令：`get_timeline`、`validate_timeline`、`plan_render`、
+  `render_timeline`。前三个是纯校验和规划；`render_timeline` 会执行
+  ffmpeg，但默认不执行——前端只在用户看过分镜、参数预览与输出路径并
+  点了「确认渲染」后才传 `confirm=true`。
 - 要加文件选择、相册访问等能力时，另开 capability 文件显式声明。
+
+## MCP 服务器
+
+- `crates/agent-cut-mcp`，rmcp 3.x，stdio 传输，无 socket、无联网。
+- 五个工具（顺序稳定）：`validate_timeline`、`plan_render`、`render`、
+  `search_media`、`add_media_root`，全部真实接到 core。
+- 渲染确认流程：调用方先调 `plan_render` 拿到分镜、ffmpeg 参数与输出
+  路径并展示给用户，用户明确确认后才调 `render` 且 `confirm=true`；
+  `confirm` 缺失或 `false` 时不执行任何操作（确认门先于解析与校验）。
+- 媒体索引：`search_media` 只查 `MediaLibrary` 已索引的内容；`add_media_root`
+  递归索引用户明确给出的文件夹，与 Tauri 共用 core 的 `index_roots` 实现。
 
 ## 大模型
 
@@ -57,7 +71,11 @@ timeline 校验、渲染规划、媒体索引、跨平台打包，而不是重�
 
 ## 手机素材
 
-- 桌面：用户选文件夹，Rust 本地索引。
+- 桌面：用户选文件夹，Rust 本地索引。已落地：`MediaLibrary::index_roots`
+  递归扫描已添加的文件夹（视频 / 图片 / 音频按扩展名识别），重复索引不
+  重复；不存在的目录跳过并上报，不报错；默认索引为空，搜索返回空列表。
+  MCP 的 `add_media_root` / `search_media` 与 Tauri 的同名命令都接在同
+  一份 `MediaLibrary` 上（MCP 侧用 Mutex 共享，Tauri 侧用 managed state）。
 - 移动端：Tauri mobile 插件走 MediaStore / PhotoKit，用户在系统相册里选。
 - 搜索只在本地做，索引只存本地，绝不上传。见 `skills/media-search/SKILL.md`。
 

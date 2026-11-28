@@ -17,7 +17,13 @@ import {
   totalDuration,
   validateLocally,
 } from "./timeline";
-import type { Timeline, ValidationResult } from "./timeline";
+import type {
+  IndexReport,
+  MediaItem,
+  RenderResult,
+  Timeline,
+  ValidationResult,
+} from "./timeline";
 
 // ---------- Tauri 调用（可降级） ----------
 
@@ -66,6 +72,13 @@ let timeline: Timeline | null = null;
 let validation: ValidationResult | null = null;
 let planArgv: string[] | null = null;
 let planError: string | null = null;
+let renderResult: RenderResult | null = null;
+let renderError: string | null = null;
+let renderRunning = false;
+let mediaRoots: string[] = [];
+let mediaItems: MediaItem[] | null = null;
+let mediaMsg: string | null = null;
+let mediaIndexNote: string | null = null;
 let outputName = "agent-cut-output.mp4";
 let validateTimer: number | undefined;
 
@@ -175,8 +188,39 @@ function renderShell(): void {
           <input id="output-input" type="text" value="agent-cut-output.mp4" />
           <button id="plan-btn" type="button" class="primary">生成 ffmpeg 参数预览</button>
         </div>
-        <p class="note">只显示 plan_render 返回的 ffmpeg 参数，不执行渲染。真实渲染需在后端确认流程里单独确认。</p>
+        <p class="note">只显示 plan_render 返回的 ffmpeg 参数，不执行渲染。真实渲染需在下方单独确认。</p>
         <div id="plan-result" style="margin-top:12px"></div>
+      </section>
+
+      <section class="card" id="render-card" hidden>
+        <h2>渲染执行（先看计划，再确认）</h2>
+        <p class="note">流程：上方「校验」通过且「渲染规划」已生成参数预览后，再点「确认渲染」才真正执行。未确认时不跑 ffmpeg、不写任何文件。执行完显示 ffprobe 校验结果。</p>
+        <div class="row">
+          <button id="render-btn" type="button" class="primary" disabled>确认渲染</button>
+          <span id="render-hint" class="hint"></span>
+        </div>
+        <div id="render-result" style="margin-top:12px"></div>
+      </section>
+
+      <section class="card" id="media-card">
+        <h2>本地素材（只索引你选的文件夹）</h2>
+        <p class="note">输入本地文件夹路径并点「添加并索引」，只递归扫描该文件夹内的视频 / 图片 / 音频（按扩展名识别），不扫描其他目录，不上传。默认索引为空，搜索返回空列表。</p>
+        <div class="row">
+          <input id="media-root-input" type="text" placeholder="例如 /home/you/视频" aria-label="媒体文件夹路径" />
+          <button id="add-root-btn" type="button" class="primary">添加并索引</button>
+        </div>
+        <p id="media-roots" class="note">尚未添加文件夹。</p>
+        <div class="row">
+          <input id="media-search-input" type="text" placeholder="按文件名搜索，留空为全部" aria-label="搜索文件名" />
+          <select id="media-kind-select" aria-label="媒体类型">
+            <option value="">全部类型</option>
+            <option value="video">视频</option>
+            <option value="image">图片</option>
+            <option value="audio">音频</option>
+          </select>
+          <button id="media-search-btn" type="button">搜索</button>
+        </div>
+        <div id="media-result" style="margin-top:12px"></div>
       </section>
     </div>`;
 }
@@ -286,6 +330,140 @@ function renderPlan(): void {
   box.innerHTML = `
     <p class="note">ffmpeg 参数预览（只读，不执行）：</p>
     <pre class="plan">ffmpeg ${planArgv.map(shellQuote).join(" ")}</pre>`;
+  updateRenderButton();
+}
+
+/** 确认按钮只在“校验通过 + 已生成参数预览 + Tauri 可用”时启用。 */
+function updateRenderButton(): void {
+  const btn = el<HTMLButtonElement>("render-btn");
+  const hint = el("render-hint");
+  if (!timeline) {
+    btn.disabled = true;
+    hint.textContent = "";
+    return;
+  }
+  if (tauriAvailable === false) {
+    btn.disabled = true;
+    hint.textContent = "浏览器预览模式：渲染需在 Tauri 应用内运行。";
+    return;
+  }
+  if (renderRunning) {
+    btn.disabled = true;
+    hint.textContent = "渲染进行中…";
+    return;
+  }
+  if (!validation?.ok) {
+    btn.disabled = true;
+    hint.textContent = "请先让上方校验通过。";
+    return;
+  }
+  if (!planArgv) {
+    btn.disabled = true;
+    hint.textContent = "请先点上方「生成 ffmpeg 参数预览」。";
+    return;
+  }
+  btn.disabled = false;
+  hint.textContent = `将输出到 ${outputName}，点按钮即执行。`;
+}
+
+function renderRenderResult(): void {
+  const box = el("render-result");
+  if (renderError) {
+    box.innerHTML = `<div class="status-bad">✗ ${esc(renderError)}</div>`;
+    return;
+  }
+  if (renderRunning) {
+    box.innerHTML = `<div class="note">渲染进行中，请稍候…</div>`;
+    return;
+  }
+  if (!renderResult) {
+    box.innerHTML = "";
+    return;
+  }
+  const r = renderResult;
+  if (r.success) {
+    box.innerHTML = `
+      <div class="status-ok">✓ 渲染成功 · ffprobe 校验通过</div>
+      <ul class="shots">
+        <li>输出：${esc(r.output)}</li>
+        <li>时长：${formatSecs(r.duration_secs)}</li>
+        <li>分辨率：${r.width ?? "—"}×${r.height ?? "—"}</li>
+        <li>音频轨：${r.has_audio ? "有" : "无"}</li>
+        <li>ffmpeg 返回码：${r.ffmpeg_exit_code ?? "—"}</li>
+      </ul>`;
+  } else {
+    box.innerHTML = `
+      <div class="status-bad">✗ 渲染失败</div>
+      <ul class="errors"><li>${esc(r.error ?? "未知错误")}</li></ul>`;
+  }
+}
+
+function renderMedia(): void {
+  el("media-roots").textContent =
+    mediaRoots.length === 0
+      ? "尚未添加文件夹。"
+      : `已索引文件夹（${mediaRoots.length} 个）：${mediaRoots.join("； ")}` +
+        (mediaIndexNote ? ` · ${mediaIndexNote}` : "");
+  const box = el("media-result");
+  if (mediaMsg) {
+    box.innerHTML = `<div class="status-bad">✗ ${esc(mediaMsg)}</div>`;
+    return;
+  }
+  if (mediaItems === null) {
+    box.innerHTML = "";
+    return;
+  }
+  if (mediaItems.length === 0) {
+    box.innerHTML = `<p class="empty">没有匹配的素材（索引为空或无匹配项）。</p>`;
+    return;
+  }
+  box.innerHTML = `<ul class="shots">${mediaItems
+    .map(
+      (m) =>
+        `<li>[${esc(m.kind)}] ${esc(fileNameOf(m.path))} <span class="hint">${esc(m.path)}</span></li>`,
+    )
+    .join("")}</ul>`;
+}
+
+async function runAddRoot(): Promise<void> {
+  const path = el<HTMLInputElement>("media-root-input").value.trim();
+  if (!path) {
+    mediaMsg = "请先输入一个本地文件夹路径。";
+    mediaItems = null;
+    renderMedia();
+    return;
+  }
+  const report = await callTauri<IndexReport>("add_media_root", { path });
+  updateTauriBadge();
+  if (report === null) {
+    mediaMsg = "当前为浏览器预览模式，媒体索引需在 Tauri 应用内运行。";
+    mediaItems = null;
+  } else {
+    mediaMsg = null;
+    if (!mediaRoots.includes(path)) mediaRoots.push(path);
+    mediaItems = null;
+    mediaIndexNote =
+      `本次新增 ${report.indexed} 个，索引共 ${report.total_items} 个` +
+      (report.skipped_roots.length > 0
+        ? ` · 跳过不存在的目录：${report.skipped_roots.join("； ")}`
+        : "");
+  }
+  renderMedia();
+}
+
+async function runMediaSearch(): Promise<void> {
+  const query = el<HTMLInputElement>("media-search-input").value;
+  const kind = el<HTMLSelectElement>("media-kind-select").value || null;
+  const items = await callTauri<MediaItem[]>("search_media", { query, kind });
+  updateTauriBadge();
+  if (items === null) {
+    mediaMsg = "当前为浏览器预览模式，媒体搜索需在 Tauri 应用内运行。";
+    mediaItems = null;
+  } else {
+    mediaMsg = null;
+    mediaItems = items;
+  }
+  renderMedia();
 }
 
 function updateTauriBadge(): void {
@@ -307,9 +485,13 @@ function setTimeline(t: Timeline, msg: string): void {
   validation = null;
   planArgv = null;
   planError = null;
+  renderResult = null;
+  renderError = null;
+  renderRunning = false;
   el("editor-card").hidden = false;
   el("validate-card").hidden = false;
   el("plan-card").hidden = false;
+  el("render-card").hidden = false;
   el<HTMLButtonElement>("download-btn").disabled = false;
   el<HTMLButtonElement>("clear-btn").disabled = false;
   el("load-msg").textContent = msg;
@@ -318,6 +500,8 @@ function setTimeline(t: Timeline, msg: string): void {
   renderSubtitles();
   renderValidation();
   renderPlan();
+  renderRenderResult();
+  updateRenderButton();
   void runValidation();
 }
 
@@ -330,6 +514,33 @@ async function runValidation(): Promise<void> {
   validation = remote ?? validateLocally(timeline);
   updateTauriBadge();
   renderValidation();
+  updateRenderButton();
+}
+
+/** 确认渲染：只有用户点了「确认渲染」才会走到这里，confirm 固定为 true。 */
+async function runRender(): Promise<void> {
+  if (!timeline || renderRunning) return;
+  renderRunning = true;
+  renderResult = null;
+  renderError = null;
+  renderRenderResult();
+  updateRenderButton();
+  const json = serializeTimeline(timeline);
+  const remote = await callTauri<RenderResult>("render_timeline", {
+    json,
+    output: outputName,
+    confirm: true,
+  });
+  renderRunning = false;
+  updateTauriBadge();
+  if (remote === null) {
+    renderError =
+      "当前为浏览器预览模式，渲染需在 Tauri 应用内运行。编辑与本地校验不受影响。";
+  } else {
+    renderResult = remote;
+  }
+  renderRenderResult();
+  updateRenderButton();
 }
 
 function scheduleValidation(): void {
@@ -396,9 +607,13 @@ function wireEvents(): void {
     validation = null;
     planArgv = null;
     planError = null;
+    renderResult = null;
+    renderError = null;
+    renderRunning = false;
     el("editor-card").hidden = true;
     el("validate-card").hidden = true;
     el("plan-card").hidden = true;
+    el("render-card").hidden = true;
     el<HTMLButtonElement>("download-btn").disabled = true;
     el<HTMLButtonElement>("clear-btn").disabled = true;
     el("load-msg").textContent = "";
@@ -481,12 +696,21 @@ function wireEvents(): void {
   });
 
   el("plan-btn").addEventListener("click", () => void runPlanPreview());
+
+  el("render-btn").addEventListener("click", () => void runRender());
+
+  el("add-root-btn").addEventListener("click", () => void runAddRoot());
+  el("media-search-btn").addEventListener("click", () => void runMediaSearch());
+  el<HTMLInputElement>("media-search-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") void runMediaSearch();
+  });
 }
 
 // ---------- 启动 ----------
 
 renderShell();
 wireEvents();
+renderMedia();
 updateTauriBadge();
 // 先探测一次 Tauri 是否可用，让角标尽早给出正确状态。
 void (async () => {

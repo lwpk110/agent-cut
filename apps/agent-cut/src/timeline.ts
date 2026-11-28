@@ -45,6 +45,33 @@ export interface ValidationResult {
   shot_list: string[];
 }
 
+/** Tauri 命令 render_timeline 返回的 ffprobe 校验结果。 */
+export interface RenderResult {
+  output: string;
+  success: boolean;
+  duration_secs: number | null;
+  width: number | null;
+  height: number | null;
+  has_audio: boolean;
+  ffmpeg_exit_code: number | null;
+  error: string | null;
+}
+
+/** Tauri 命令 search_media 返回的媒体条目（kind 由后端按扩展名定）。 */
+export interface MediaItem {
+  path: string;
+  kind: "video" | "image" | "audio" | "unknown";
+  size_bytes: number | null;
+  probe: unknown;
+}
+
+/** Tauri 命令 add_media_root 返回的索引报告。 */
+export interface IndexReport {
+  indexed: number;
+  total_items: number;
+  skipped_roots: string[];
+}
+
 /** 总时长（秒），与后端 Rust 的 total_duration() 公式一致：
  *  clips 之和减去转场重叠（每个转场最多计 1.0 秒，只计前 n-1 个）。 */
 export function totalDuration(t: Timeline): number {
