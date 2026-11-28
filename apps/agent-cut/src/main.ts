@@ -1,6 +1,6 @@
 // agent-cut 时间轴前端（深色编辑器布局）。
 //
-// 做六件事：
+// 做八件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
@@ -17,6 +17,9 @@
 //     可点“加到时间线”，追加为当前时间线的最后一个片段（时长取
 //     probe，没有就按类型默认：视频 5 秒、图片 3 秒；音频请用作 BGM）。
 //     未加载时间线时提示先加载，不静默失败。
+//  8. 从时间线移除：片段表每行有「移除」按钮，点后删该片段（先停
+//     预览，预览按序号推进，删片段会错位），刷新片段表、总时长、
+//     轨道并触发重校验；与字幕删除同一模式。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -373,7 +376,7 @@ function renderShell(): void {
             <div class="table-wrap">
               <table>
                 <thead>
-                  <tr><th style="width:44px">序号</th><th>素材</th><th style="width:100px">时长（秒）</th><th>字幕 caption</th></tr>
+                  <tr><th style="width:44px">序号</th><th>素材</th><th style="width:100px">时长（秒）</th><th>字幕 caption</th><th style="width:64px">操作</th></tr>
                 </thead>
                 <tbody id="clip-rows"></tbody>
               </table>
@@ -482,7 +485,7 @@ function renderClips(): void {
   if (!timeline) return;
   const body = el("clip-rows");
   if (timeline.clips.length === 0) {
-    body.innerHTML = `<tr><td colspan="4" class="empty">暂无片段</td></tr>`;
+    body.innerHTML = `<tr><td colspan="5" class="empty">暂无片段</td></tr>`;
     return;
   }
   body.innerHTML = timeline.clips
@@ -495,6 +498,7 @@ function renderClips(): void {
         <td><input type="text" value="${esc(c.caption ?? "")}"
              data-clip="${i}" data-field="caption" placeholder="无字幕"
              aria-label="片段 ${i + 1} 字幕" /></td>
+        <td><button type="button" class="del" data-del-clip="${i}" aria-label="移除片段 ${i + 1}">移除</button></td>
       </tr>`,
     )
     .join("");
@@ -957,6 +961,20 @@ function addClipToTimeline(
   renderTrack();
   scheduleValidation();
   return `已把 ${fileNameOf(src)} 加到时间线（第 ${timeline.clips.length} 个片段，${duration.toFixed(1)} 秒），可在片段表里改时长。`;
+}
+
+/** 从时间线移除第 index（0 起）个片段：先停预览（预览按
+ *  序号推进，删片段会错位），再刷新片段表、总时长、轨道并
+ *  触发重校验。序号非法时不做任何事。 */
+function removeClipFromTimeline(index: number): void {
+  if (!timeline) return;
+  if (!Number.isInteger(index) || !timeline.clips[index]) return;
+  stopPreview();
+  timeline.clips.splice(index, 1);
+  renderClips();
+  renderMeta();
+  renderTrack();
+  scheduleValidation();
 }
 
 function renderMedia(): void {
@@ -1468,6 +1486,15 @@ function wireEvents(): void {
       timeline.clips[idx].caption = input.value;
     }
     scheduleValidation();
+  });
+
+  // 片段移除（事件委托）：点行内「移除」删该片段，刷新片段表、
+  // 总时长、轨道并触发重校验；与字幕删除同一模式。
+  el("clip-rows").addEventListener("click", (e) => {
+    if (!timeline) return;
+    const btn = (e.target as HTMLElement).closest("[data-del-clip]") as HTMLElement | null;
+    if (!btn) return;
+    removeClipFromTimeline(Number(btn.dataset.delClip));
   });
 
   el("subtitle-rows").addEventListener("input", (e) => {

@@ -15,6 +15,8 @@
 //  3. 点「播放预览」，预览状态先后推进到第 2/4 片段、播完。
 //  4. 点「检查更新」，浏览器预览下只显示“需在 Tauri 应用内运行”
 //     的提示，不联网；「下载并安装」按钮保持禁用。
+//  5. 点第 2 个片段的「移除」，片段数 4 → 3，总时长减去该片段
+//     时长，信息区同步更新（放最后：前面的预览测试假定 4 个片段）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -199,6 +201,31 @@ async function main() {
         updateResult.includes("需在 Tauri 应用内运行") &&
         installDisabled,
       `当前版本栏：${versionLabel}；检查结果：${updateResult}；安装按钮禁用：${installDisabled}`,
+    );
+
+    // 5. 从时间线移除：点第 2 个片段的「移除」，片段数 4 → 3，
+    //    总时长减去该片段时长，信息区同步更新。
+    const rowsBefore = await page.$$eval("#clip-rows tr", (rows) => rows.length);
+    const removedDur = await page.$eval('input[data-clip="1"][data-field="duration"]', (e) =>
+      Number(e.value),
+    );
+    const totalBeforeRemove = await page.$eval("#total-duration", (e) => e.textContent);
+    const removeBtn = await page.$('[data-del-clip="1"]');
+    await removeBtn.scrollIntoView();
+    await page.click('[data-del-clip="1"]');
+    await page.waitForFunction(() => document.querySelectorAll("#clip-rows tr").length === 3, {
+      timeout: 5000,
+    });
+    const totalAfterRemove = await page.$eval("#total-duration", (e) => e.textContent);
+    const metaAfterRemove = await page.$eval("#meta-summary", (e) => e.textContent);
+    // 总时长 = 片段之和 − 前 n−1 个转场重叠：删 1 个片段后只计
+    // 前 2 个转场，第 3 个 0.5 秒转场不再计入，所以总时长只减
+    // 3.0 − 0.5 = 2.5 秒（11.5 → 9.0），不是 3.0 秒。
+    const expectedTotal = `${(parseFloat(totalBeforeRemove) - removedDur + 0.5).toFixed(1)} 秒`;
+    record(
+      "从时间线移除片段",
+      rowsBefore === 4 && totalAfterRemove === expectedTotal && metaAfterRemove.includes("3 个片段"),
+      `片段行 ${rowsBefore} → 3，总时长 ${totalBeforeRemove} → ${totalAfterRemove}（期望 ${expectedTotal}，移除了 ${removedDur} 秒的片段）`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});
