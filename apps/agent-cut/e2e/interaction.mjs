@@ -17,6 +17,8 @@
 //     的提示，不联网；「下载并安装」按钮保持禁用。
 //  5. 点第 2 个片段的「移除」，片段数 4 → 3，总时长减去该片段
 //     时长，信息区同步更新（放最后：前面的预览测试假定 4 个片段）。
+//  6. 点第 2 个片段的「上移」，第 1、2 行素材互换，片段数与总
+//     时长不变；首行 ↑ 与末行 ↓ 置灰（放在移除测试之前）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -201,6 +203,40 @@ async function main() {
         updateResult.includes("需在 Tauri 应用内运行") &&
         installDisabled,
       `当前版本栏：${versionLabel}；检查结果：${updateResult}；安装按钮禁用：${installDisabled}`,
+    );
+
+    // 6. 片段上移：点第 2 个片段的「上移」，第 1、2 行素材互换，
+    //    片段数与总时长不变；首行 ↑ 与末行 ↓ 置灰（放移除测试之前）。
+    const firstSrcBefore = await page.$eval("#clip-rows tr:nth-child(1) .src", (e) => e.textContent);
+    const secondSrcBefore = await page.$eval(
+      "#clip-rows tr:nth-child(2) .src",
+      (e) => e.textContent,
+    );
+    const totalBeforeMove = await page.$eval("#total-duration", (e) => e.textContent);
+    const upDisabledFirst = await page.$eval('[data-move-clip="0"][data-dir="-1"]', (e) => e.disabled);
+    const downDisabledLast = await page.$eval('[data-move-clip="3"][data-dir="1"]', (e) => e.disabled);
+    const upBtn = await page.$('[data-move-clip="1"][data-dir="-1"]');
+    await upBtn.scrollIntoView();
+    await page.click('[data-move-clip="1"][data-dir="-1"]');
+    await page.waitForFunction(
+      (expected) =>
+        document.querySelector("#clip-rows tr:nth-child(1) .src")?.textContent === expected,
+      { timeout: 5000 },
+      secondSrcBefore,
+    );
+    const firstSrcAfter = await page.$eval("#clip-rows tr:nth-child(1) .src", (e) => e.textContent);
+    const secondSrcAfter = await page.$eval("#clip-rows tr:nth-child(2) .src", (e) => e.textContent);
+    const totalAfterMove = await page.$eval("#total-duration", (e) => e.textContent);
+    const metaAfterMove = await page.$eval("#meta-summary", (e) => e.textContent);
+    record(
+      "片段上移换位",
+      firstSrcAfter === secondSrcBefore &&
+        secondSrcAfter === firstSrcBefore &&
+        totalAfterMove === totalBeforeMove &&
+        metaAfterMove.includes("4 个片段") &&
+        upDisabledFirst &&
+        downDisabledLast,
+      `第 1 行 ${firstSrcBefore} ↔ 第 2 行 ${secondSrcBefore} 互换，总时长 ${totalBeforeMove} → ${totalAfterMove}；首行 ↑ 与末行 ↓ 置灰：${upDisabledFirst}/${downDisabledLast}`,
     );
 
     // 5. 从时间线移除：点第 2 个片段的「移除」，片段数 4 → 3，

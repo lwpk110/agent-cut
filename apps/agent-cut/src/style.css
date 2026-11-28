@@ -254,6 +254,8 @@ tr:last-child td { border-bottom: none; }
 .sub-row input[type="number"] { width: 76px; }
 .sub-row input[type="text"] { flex: 1; min-width: 140px; }
 .sub-row .del { padding: 4px 10px; }
+button.mini { padding: 4px 8px; font-size: 12px; }
+#clip-rows td:last-child { white-space: nowrap; }
 
 .status-ok, .status-bad {
   padding: 10px 12px;

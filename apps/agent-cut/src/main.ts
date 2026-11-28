@@ -1,6 +1,6 @@
 // agent-cut 时间轴前端（深色编辑器布局）。
 //
-// 做八件事：
+// 做九件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
@@ -20,6 +20,9 @@
 //  8. 从时间线移除：片段表每行有「移除」按钮，点后删该片段（先停
 //     预览，预览按序号推进，删片段会错位），刷新片段表、总时长、
 //     轨道并触发重校验；与字幕删除同一模式。
+//  9. 片段上下移动：片段表每行有 ↑ / ↓ 按钮，点后与相邻片段换位
+//     （先停预览，换位会让预览序号错位），刷新片段表、总时长、
+//     轨道并触发重校验；首行 ↑ 与末行 ↓ 置灰不可点。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -376,7 +379,7 @@ function renderShell(): void {
             <div class="table-wrap">
               <table>
                 <thead>
-                  <tr><th style="width:44px">序号</th><th>素材</th><th style="width:100px">时长（秒）</th><th>字幕 caption</th><th style="width:64px">操作</th></tr>
+                  <tr><th style="width:44px">序号</th><th>素材</th><th style="width:100px">时长（秒）</th><th>字幕 caption</th><th style="width:132px">操作</th></tr>
                 </thead>
                 <tbody id="clip-rows"></tbody>
               </table>
@@ -484,11 +487,12 @@ function updateTotal(): void {
 function renderClips(): void {
   if (!timeline) return;
   const body = el("clip-rows");
-  if (timeline.clips.length === 0) {
+  const clips = timeline.clips;
+  if (clips.length === 0) {
     body.innerHTML = `<tr><td colspan="5" class="empty">暂无片段</td></tr>`;
     return;
   }
-  body.innerHTML = timeline.clips
+  body.innerHTML = clips
     .map(
       (c, i) => `<tr>
         <td>${i + 1}</td>
@@ -498,7 +502,7 @@ function renderClips(): void {
         <td><input type="text" value="${esc(c.caption ?? "")}"
              data-clip="${i}" data-field="caption" placeholder="无字幕"
              aria-label="片段 ${i + 1} 字幕" /></td>
-        <td><button type="button" class="del" data-del-clip="${i}" aria-label="移除片段 ${i + 1}">移除</button></td>
+        <td><button type="button" class="mini" data-move-clip="${i}" data-dir="-1" ${i === 0 ? "disabled" : ""} aria-label="片段 ${i + 1} 上移">↑</button> <button type="button" class="mini" data-move-clip="${i}" data-dir="1" ${i === clips.length - 1 ? "disabled" : ""} aria-label="片段 ${i + 1} 下移">↓</button> <button type="button" class="del" data-del-clip="${i}" aria-label="移除片段 ${i + 1}">移除</button></td>
       </tr>`,
     )
     .join("");
@@ -971,6 +975,22 @@ function removeClipFromTimeline(index: number): void {
   if (!Number.isInteger(index) || !timeline.clips[index]) return;
   stopPreview();
   timeline.clips.splice(index, 1);
+  renderClips();
+  renderMeta();
+  renderTrack();
+  scheduleValidation();
+}
+
+/** 把第 index（0 起）个片段上移（dir=-1）或下移（dir=+1）：先停
+ *  预览（预览按序号推进，换位会错位），再与相邻片段交换位置，
+ *  刷新片段表、总时长、轨道并触发重校验。已到边界或序号非法时
+ *  不做任何事（边界按钮在渲染时已置灰）。 */
+function moveClipInTimeline(index: number, dir: -1 | 1): void {
+  if (!timeline) return;
+  const target = index + dir;
+  if (!Number.isInteger(index) || !timeline.clips[index] || !timeline.clips[target]) return;
+  stopPreview();
+  [timeline.clips[index], timeline.clips[target]] = [timeline.clips[target], timeline.clips[index]];
   renderClips();
   renderMeta();
   renderTrack();
@@ -1488,10 +1508,19 @@ function wireEvents(): void {
     scheduleValidation();
   });
 
-  // 片段移除（事件委托）：点行内「移除」删该片段，刷新片段表、
-  // 总时长、轨道并触发重校验；与字幕删除同一模式。
+  // 片段移动 / 移除（事件委托）：点行内 ↑ / ↓ 与相邻片段换位，
+  // 点「移除」删该片段，刷新片段表、总时长、轨道并触发重校验；
+  // 与字幕删除同一模式。
   el("clip-rows").addEventListener("click", (e) => {
     if (!timeline) return;
+    const moveBtn = (e.target as HTMLElement).closest("[data-move-clip]") as HTMLElement | null;
+    if (moveBtn) {
+      moveClipInTimeline(
+        Number(moveBtn.dataset.moveClip),
+        Number(moveBtn.dataset.dir) === -1 ? -1 : 1,
+      );
+      return;
+    }
     const btn = (e.target as HTMLElement).closest("[data-del-clip]") as HTMLElement | null;
     if (!btn) return;
     removeClipFromTimeline(Number(btn.dataset.delClip));
