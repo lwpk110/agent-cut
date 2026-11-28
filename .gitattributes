@@ -1,0 +1,20 @@
+# Normalize line endings to LF on checkout.
+* text=auto eol=lf
+
+# Keep these as LF even on Windows.
+*.rs text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.sh text eol=lf
+
+# Binary assets (when added) must not be normalized.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.mp4 binary
+*.mp3 binary
+*.wav binary

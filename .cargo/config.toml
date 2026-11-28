@@ -1,0 +1,16 @@
+# Cargo local config for agent-cut.
+#
+# Purpose: keep builds reproducible on this machine and in CI.
+# - `build.jobs` is intentionally NOT set: let Cargo pick the
+#   parallelism for the host.
+# - No custom registries, no vendored sources, no link overrides.
+# - If a target needs a linker override later (for example
+#   cross-compiling for Android), add it here with a comment
+#   explaining why, and mirror it in docs/ARCHITECTURE.md.
+#
+# This file is checked in. Do not put secrets, tokens, or local
+# absolute paths in it.
+
+[build]
+# Keep the default target directory (./target). Do not point it
+# at a shared or network location: build artifacts are local only.
