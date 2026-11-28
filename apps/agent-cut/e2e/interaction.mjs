@@ -1,0 +1,197 @@
+// agent-cut 前端交互测试（无头浏览器真实点按）。
+//
+// 跑法：先 `npm run build`，再 `npm run test:e2e`。
+// 用 puppeteer-core + 系统 Firefox（WebDriver BiDi 协议）驱动
+// `vite preview` 的构建产物，不用 Playwright 下载的浏览器
+// （本机出口代理拦 cdn.playwright.dev，见 e2e/README.md）。
+// Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
+// 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
+//
+// 三件事：
+//  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
+//     表格里的时长输入框同步变成 4；
+//  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
+//     后波形画布画出真实波形（非占位条）；
+//  3. 点「播放预览」，预览状态先后推进到第 2/4 片段、播完。
+//
+// 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
+// 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
+
+import { spawn, execSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import puppeteer from "puppeteer-core";
+
+const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
+const PREVIEW_PORT = 4173;
+// 注意：vite preview 默认只绑 [::1]（见 e2e/README.md），所以用
+// localhost 而不是 127.0.0.1，否则连不上。
+const PREVIEW_URL = `http://localhost:${PREVIEW_PORT}/`;
+
+const results = [];
+function record(name, pass, detail) {
+  results.push({ name, pass, detail });
+  console.log(`${pass ? "PASS" : "FAIL"}  ${name} — ${detail}`);
+}
+
+function findFirefox() {
+  if (process.env.AGENT_CUT_FIREFOX_BIN) return process.env.AGENT_CUT_FIREFOX_BIN;
+  const cached = join(homedir(), ".cache", "e2e", "firefox", "firefox");
+  if (existsSync(cached)) return cached;
+  try {
+    const found = execSync("which firefox", { encoding: "utf8" }).trim();
+    if (found) return found;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+async function waitForPreviewReady(timeoutMs = 20000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(PREVIEW_URL);
+      if (res.ok) return true;
+    } catch {
+      // not up yet
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return false;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function main() {
+  const firefoxBin = findFirefox();
+  if (!firefoxBin) {
+    console.log("FAIL  未找到 Firefox：设置 AGENT_CUT_FIREFOX_BIN，或把 Firefox 放到 ~/.cache/e2e/firefox/firefox");
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`Firefox: ${firefoxBin}`);
+
+  const preview = spawn("npx", ["vite", "preview", "--port", String(PREVIEW_PORT), "--strictPort"], {
+    cwd: APP_DIR,
+    stdio: "ignore",
+  });
+  let browser = null;
+  try {
+    if (!(await waitForPreviewReady())) {
+      record("preview 启动", false, "vite preview 20 秒内未就绪");
+      process.exitCode = 1;
+      return;
+    }
+    record("preview 启动", true, `构建产物在 ${PREVIEW_URL} 返回 200`);
+
+    browser = await puppeteer.launch({
+      browser: "firefox",
+      executablePath: firefoxBin,
+      protocol: "webDriverBiDi",
+      headless: true,
+      args: ["--no-sandbox"],
+    });
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 900 });
+    page.on("pageerror", (err) => console.log("页面错误：", String(err).slice(0, 200)));
+    await page.goto(PREVIEW_URL, { waitUntil: "networkidle0", timeout: 30000 });
+
+    // 加载示例时间线。
+    await page.click("#sample-btn");
+    await page.waitForSelector("#track-card:not([hidden])", { timeout: 5000 });
+    const totalBefore = await page.$eval("#total-duration", (e) => e.textContent);
+    record("加载示例时间线", totalBefore === "10.5 秒", `总时长初始值：${totalBefore}`);
+
+    // 1. 拖拽改时长：第一个片段手柄右移 48px（= +1 秒）。
+    // 手柄在折叠线以下，先滚进视口再取坐标，否则 BiDi 拒绝视口外坐标。
+    const handle = await page.$('[data-handle="0"]');
+    await handle.scrollIntoView();
+    const box = await handle.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 48, box.y + box.height / 2, { steps: 12 });
+    await page.mouse.up();
+    await sleep(700); // 等 400ms 防抖校验跑完
+    const totalAfter = await page.$eval("#total-duration", (e) => e.textContent);
+    const durInput = await page.$eval('input[data-clip="0"][data-field="duration"]', (e) => e.value);
+    record(
+      "拖拽改时长",
+      totalAfter === "11.5 秒" && durInput === "4",
+      `总时长 ${totalBefore} → ${totalAfter}，表格时长输入框 = ${durInput}（期望 11.5 秒 / 4）`,
+    );
+
+    // 2. BGM 选择 + 波形：点 CC BY 曲目，署名行出现；解码后画布有真实波形。
+    await page.click('[data-bgm-track="monkeys-spinning-monkeys.mp3"]');
+    await page.waitForFunction(
+      () => document.querySelector("#bgm-attribution")?.textContent?.includes("署名"),
+      { timeout: 5000 },
+    );
+    const attribution = await page.$eval("#bgm-attribution", (e) => e.textContent);
+    const metaSummary = await page.$eval("#meta-summary", (e) => e.textContent);
+    record(
+      "BGM 选择与署名",
+      attribution.includes("Kevin MacLeod") && metaSummary.includes("monkeys-spinning-monkeys.mp3"),
+      `署名行：${attribution}；信息区：${metaSummary}`,
+    );
+    await page.click("#wave-bgm-btn");
+    await page.waitForFunction(
+      () => {
+        const s = document.querySelector("#wave-status")?.textContent ?? "";
+        return s.includes("秒") && !s.includes("占位");
+      },
+      { timeout: 15000 },
+    );
+    const waveStatus = await page.$eval("#wave-status", (e) => e.textContent);
+    const nonWhite = await page.evaluate(() => {
+      const c = document.querySelector("#wave-canvas");
+      const ctx = c.getContext("2d");
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i] < 250 || d[i + 1] < 250 || d[i + 2] < 250) n++;
+      }
+      return n;
+    });
+    record(
+      "BGM 波形解码",
+      nonWhite > 100,
+      `波形状态：${waveStatus}；画布非白像素 ${nonWhite} 个（>100 为真波形）`,
+    );
+
+    // 3. 预览播放：状态先后推进到第 2/4 片段、播完。
+    // 注意：前面拖拽已把第 1 个片段改成 4.0 秒，所以不等固定 3.6 秒，
+    // 而是等状态文字本身推进到第 2 个片段。
+    await page.click("#preview-play-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#preview-status")?.textContent?.includes("第 2/4 片段"),
+      { timeout: 15000 },
+    );
+    const statusMid = await page.$eval("#preview-status", (e) => e.textContent);
+    const midOk = statusMid.includes("第 2/4 片段");
+    await page.waitForFunction(
+      () => document.querySelector("#preview-status")?.textContent?.includes("预览播放完毕"),
+      { timeout: 15000 },
+    );
+    const statusEnd = await page.$eval("#preview-status", (e) => e.textContent);
+    record(
+      "预览播放推进",
+      midOk && statusEnd.includes("预览播放完毕"),
+      `推进到第 2 个片段时：${statusMid}；播完时：${statusEnd}`,
+    );
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    preview.kill("SIGTERM");
+  }
+
+  const failed = results.filter((r) => !r.pass).length;
+  console.log(`\n${results.length - failed}/${results.length} 通过`);
+  if (failed > 0) process.exitCode = 1;
+}
+
+main().catch((err) => {
+  console.error("测试脚本异常：", err);
+  process.exitCode = 1;
+});
