@@ -19,6 +19,7 @@
 - rea 逆向 skill（`skills/rea/SKILL.md`）：clean-room 格式分析，只解析用户自己的草稿。
 - 手机素材本地搜索方案（`skills/media-search/SKILL.md`）：MediaStore / PhotoKit，只读用户选中的文件。
 - Matt Pocock 式小 skill：grill、tdd、video-edit。
+- 音乐库第一批 4 首无版权曲目（`assets/music/`）：Kevin MacLeod 的 Monkeys Spinning Monkeys、Industrial Revolution（CC BY 3.0，需署名），Handel《和谐的铁匠》、Bizet《卡门》前奏曲（CC0）；均为原曲前 30 秒截取 + 尾部 2 秒淡出，ffprobe 校验通过，来源与署名见 `assets/music/SOURCES.md`。
 - 生产级文档：SECURITY.md、CONTRIBUTING.md、docs/RELEASE.md、docs/ARCHITECTURE.md。
 - CI：fmt / clippy `-D warnings` / `cargo test --workspace` / `cargo audit`；release 工作流占位；Dependabot 每周检查 cargo 与 npm。
 
@@ -32,4 +33,4 @@
 
 - 前端是最小可用版：无拖拽、无波形、无预览播放。
 - 移动端（Android / iOS）未验证；签名未跑；release 工作流仍是占位。
-- 音乐库尚未收集真实无版权曲目；`assets/music/` 为空。
+- 音乐库只有 4 首示例曲目，尚未接入时间轴 BGM 选择界面。

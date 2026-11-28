@@ -90,8 +90,16 @@
 - 文档：CHANGELOG.md 更新为当前状态（Tauri 六命令、MCP 五工具、渲染执行、时间轴前端、真实索引；测试总数 51；已知未完成改为前端无拖拽/波形/预览播放、移动端未验证、签名未跑、音乐库为空）；ARCHITECTURE.md 新增 MCP 一节、「手机素材」一节更新为已落地实现；本文件修正已过时的 Tauri 依赖段落。
 - 门禁（终态）：`cargo fmt --all -- --check`、`cargo test --workspace`（core 32、MCP 12 单元 + 1 stdio 集成、Tauri 6，共 51）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build` 均通过。
 
-## 下一步最优先（2026-11-28，PUSH-21 之后）
+## 音乐库第一批入库（PUSH-22，2026-11-28）
 
-1. 按 PUSH-18 → PUSH-21 的顺序，用 GitHub API 把本轮文件推到 `lwpk110/agent-cut`，一个清单一个 commit；PUSH 清单本身、`target/`、`node_modules/`、`dist/`、`out/` 不进仓库。
+- 4 首无版权曲目已收集进 `assets/music/`（13:11–13:12 CST 下载截取，13:26 本轮推送）：Monkeys Spinning Monkeys、Industrial Revolution（Kevin MacLeod，CC BY 3.0，需署名）、Handel《和谐的铁匠》、Bizet《卡门》前奏曲（CC0）；均为前 30 秒截取 + 尾部 2 秒淡出，MP3 128k、44.1kHz。
+- 验证：4 个文件 md5 各不相同（大小同为 481115 字节系巧合，已核对 md5 与时长）；ffprobe 校验时长 30.0 / 30.0 / 29.99（Ogg 帧对齐所致）/ 30.0 秒，与 `SOURCES.md` 所述一致。
+- `.gitignore` 早已放行这 4 首曲目与 `SOURCES.md`，用户自传音乐仍不进仓库；`SOURCES.md` 含许可链接、来源页、下载直链与 CC-BY 署名行。
+- 文档同步：CHANGELOG.md 新增音乐库条目，「已知未完成」改为“只有 4 首示例曲目，尚未接入时间轴 BGM 选择界面”；本文件「下一步」去掉已完成的音乐收集项。
+- 门禁：无代码改动，无需 cargo 测试；ffprobe 校验 4 首全部通过。
+
+## 下一步最优先（2026-11-28，PUSH-22 之后）
+
+1. ~~按 PUSH-18 → PUSH-21 的顺序，用 GitHub API 把本轮文件推到 `lwpk110/agent-cut`，一个清单一个 commit；PUSH 清单本身、`target/`、`node_modules/`、`dist/`、`out/` 不进仓库。~~ —— 已完成，远程最新提交 7abcfbc2；本轮另推 PUSH-22（音乐库）。
 2. 桌面端发布流程：跑 `npm run tauri build` 产出安装包并冒烟安装验证；再接签名与自动更新（release 工作流目前是占位）。
-3. 前端体验升级：时间轴拖拽改时长、波形显示、渲染前预览播放；移动端 MediaStore / PhotoKit 真机验证；收集第一批无版权音乐进 `assets/music/`。
+3. 前端体验升级：时间轴拖拽改时长、波形显示、渲染前预览播放、音乐库接入 BGM 选择；移动端 MediaStore / PhotoKit 真机验证。
