@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version = "1.85"
-description = "MCP server skeleton for agent-cut: tool definitions for validate_timeline, plan_render and search_media. No MCP protocol yet; see src/lib.rs."
+description = "MCP server for agent-cut (rmcp, stdio): validate_timeline, plan_render and search_media backed by agent-cut-core."
 
 [[bin]]
 name = "agent-cut-mcp"
@@ -13,6 +13,8 @@ path = "src/main.rs"
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+rmcp.workspace = true
+tokio.workspace = true
 agent-cut-core = { path = "../agent-cut-core" }
 
 [dev-dependencies]

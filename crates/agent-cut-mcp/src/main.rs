@@ -1,14 +1,24 @@
-//! agent-cut-mcp binary (skeleton).
+//! agent-cut-mcp binary: the real MCP server over stdio.
 //!
-//! For now this binary only prints the tool list as JSON, so a
-//! client or a test can inspect what the server will expose.
-//! It does not open a socket, does not speak MCP yet, and does
-//! not execute anything. Wire it to an MCP SDK over stdio next.
+//! Spoken protocol is MCP (JSON-RPC 2.0) via rmcp. Nothing is
+//! printed to stdout except MCP messages; diagnostics go to
+//! stderr. No socket, no network, no rendering: the tools only
+//! validate, plan, or search locally.
 
-fn main() {
-    let tools = agent_cut_mcp::list_tools();
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&tools).expect("tool list is serializable")
-    );
+use agent_cut_mcp::server::AgentCutServer;
+use rmcp::{transport::stdio, ServiceExt};
+
+#[tokio::main]
+async fn main() {
+    let service = match AgentCutServer::new().serve(stdio()).await {
+        Ok(service) => service,
+        Err(error) => {
+            eprintln!("agent-cut-mcp: 无法启动 MCP 服务: {error}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(error) = service.waiting().await {
+        eprintln!("agent-cut-mcp: MCP 服务异常结束: {error}");
+        std::process::exit(1);
+    }
 }
