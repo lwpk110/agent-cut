@@ -3,6 +3,7 @@ name = "agent-cut-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version = "1.85"
 description = "Core timeline, render planning and local media index for agent-cut. Pure logic, no network, no publishing."
 
 [dependencies]

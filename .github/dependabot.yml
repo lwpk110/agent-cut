@@ -1,0 +1,14 @@
+# Dependabot: weekly dependency checks for cargo and npm.
+# Security updates are reviewed in PRs; do not auto-merge.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: npm
+    directory: /apps/agent-cut
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
