@@ -19,6 +19,8 @@
 //     时长，信息区同步更新（放最后：前面的预览测试假定 4 个片段）。
 //  6. 点第 2 个片段的「上移」，第 1、2 行素材互换，片段数与总
 //     时长不变；首行 ↑ 与末行 ↓ 置灰（放在移除测试之前）。
+//  7. 点第 2 个片段的「复制」，克隆一份插在它之后，片段数 3 → 4，
+//     第 2、3 行素材相同，总时长按复制片段时长增加（放最后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -262,6 +264,36 @@ async function main() {
       "从时间线移除片段",
       rowsBefore === 4 && totalAfterRemove === expectedTotal && metaAfterRemove.includes("3 个片段"),
       `片段行 ${rowsBefore} → 3，总时长 ${totalBeforeRemove} → ${totalAfterRemove}（期望 ${expectedTotal}，移除了 ${removedDur} 秒的片段）`,
+    );
+
+    // 7. 复制片段：点第 2 个片段的「复制」，克隆一份插在它之后，
+    //    片段数 3 → 4，第 2、3 行素材相同，总时长按复制片段时长增加。
+    const rowsBeforeDup = await page.$$eval("#clip-rows tr", (rows) => rows.length);
+    const dupDur = await page.$eval('input[data-clip="1"][data-field="duration"]', (e) =>
+      Number(e.value),
+    );
+    const dupSrc = await page.$eval("#clip-rows tr:nth-child(2) .src", (e) => e.textContent);
+    const totalBeforeDup = await page.$eval("#total-duration", (e) => e.textContent);
+    const dupBtn = await page.$('[data-dup-clip="1"]');
+    await dupBtn.scrollIntoView();
+    await page.click('[data-dup-clip="1"]');
+    await page.waitForFunction(() => document.querySelectorAll("#clip-rows tr").length === 4, {
+      timeout: 5000,
+    });
+    const totalAfterDup = await page.$eval("#total-duration", (e) => e.textContent);
+    const metaAfterDup = await page.$eval("#meta-summary", (e) => e.textContent);
+    const secondSrcAfterDup = await page.$eval("#clip-rows tr:nth-child(2) .src", (e) => e.textContent);
+    const thirdSrcAfterDup = await page.$eval("#clip-rows tr:nth-child(3) .src", (e) => e.textContent);
+    // 插 1 个片段后多计 1 个转场重叠：总时长只加 dupDur − 0.5 秒。
+    const expectedDupTotal = `${(parseFloat(totalBeforeDup) + dupDur - 0.5).toFixed(1)} 秒`;
+    record(
+      "复制片段",
+      rowsBeforeDup === 3 &&
+        totalAfterDup === expectedDupTotal &&
+        metaAfterDup.includes("4 个片段") &&
+        secondSrcAfterDup === dupSrc &&
+        thirdSrcAfterDup === dupSrc,
+      `片段行 ${rowsBeforeDup} → 4，总时长 ${totalBeforeDup} → ${totalAfterDup}（期望 ${expectedDupTotal}，复制了 ${dupDur} 秒的 ${dupSrc}）`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});
