@@ -225,4 +225,24 @@ mod tests {
         let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
         assert!(cmd.join(" ").contains("-an"));
     }
+
+    #[test]
+    fn transition_overlap_calculation_is_correct() {
+        // 3 + 3 - 0.5 = 5.5 total; xfade offset is 3 - 0.5 = 2.5;
+        // fade-out starts at 5.5 - 0.5 = 5.0.
+        let t = sample();
+        assert!((t.total_duration() - 5.5).abs() < 1e-9);
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(joined.contains("offset=2.500"));
+        assert!(joined.contains("fade=t=out:st=5.000"));
+    }
+
+    #[test]
+    fn subtitle_time_is_correct() {
+        let ass = build_ass(&sample());
+        assert!(ass.contains("PlayResX: 1080"));
+        assert!(ass.contains("PlayResY: 1920"));
+        assert!(ass.contains("Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,雪夜青溪"));
+    }
 }
