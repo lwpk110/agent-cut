@@ -2,7 +2,10 @@
 //!
 //! Spoken protocol is MCP (JSON-RPC 2.0) via rmcp. Nothing is
 //! printed to stdout except MCP messages; diagnostics go to
-//! stderr. No socket, no network, no rendering: the tools only
+//! stderr. No socket, no network. The `render` tool does run
+//! ffmpeg, but only when the caller passes `confirm=true`
+//! after the user approved the plan; `add_media_root` only
+//! indexes folders the user names. The other tools only
 //! validate, plan, or search locally.
 
 use agent_cut_mcp::server::AgentCutServer;

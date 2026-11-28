@@ -1,10 +1,13 @@
 //! End-to-end test of the MCP server over stdio: spawn the real
-//! binary, speak JSON-RPC 2.0, and check the three tools.
+//! binary, speak JSON-RPC 2.0, and check the four tools.
 //!
 //! Covers: initialize handshake, tools/list, and tools/call for
 //! validate_timeline (valid + invalid), plan_render (argv starts
-//! with ffmpeg), and search_media (empty index returns an empty
-//! list, with and without a kind filter).
+//! with ffmpeg), render (unconfirmed refuses, confirmed 0.5 s
+//! timeline really renders), search_media (empty index returns
+//! an empty list, with and without a kind filter), and
+//! add_media_root (missing path refused, real folder indexed
+//! and then searchable).
 
 use serde_json::{json, Value};
 use std::{
@@ -149,7 +152,7 @@ fn stdio_initialize_list_and_call_all_three_tools() {
     assert!(init_result["capabilities"]["tools"].is_object());
     client.notify("notifications/initialized", json!({}));
 
-    // tools/list: the three tools, in stable order
+    // tools/list: the five tools, in stable order
     let list = client.call(2, "tools/list", json!({}));
     let tools = tool_result(&list)["tools"]
         .as_array()
@@ -160,7 +163,13 @@ fn stdio_initialize_list_and_call_all_three_tools() {
         .collect();
     assert_eq!(
         names,
-        vec!["validate_timeline", "plan_render", "search_media"]
+        vec![
+            "validate_timeline",
+            "plan_render",
+            "render",
+            "search_media",
+            "add_media_root"
+        ]
     );
     for tool in tools {
         assert!(
@@ -213,23 +222,127 @@ fn stdio_initialize_list_and_call_all_three_tools() {
     assert!(argv.iter().any(|a| a == &json!("out.mp4")));
     assert_eq!(structured(&plan)["output"], json!("out.mp4"));
 
+    // render: unconfirmed refuses and executes nothing
+    let no_confirm = call_tool(
+        &mut client,
+        6,
+        "render",
+        json!({"timeline_json": VALID_TIMELINE, "output": "out.mp4", "confirm": false}),
+    );
+    assert_eq!(tool_result(&no_confirm)["isError"], json!(true));
+    assert_eq!(structured(&no_confirm)["ok"], json!(false));
+
+    // render: invalid timeline is refused even with confirm=true
+    let bad_render = call_tool(
+        &mut client,
+        7,
+        "render",
+        json!({"timeline_json": INVALID_TIMELINE, "output": "out.mp4", "confirm": true}),
+    );
+    assert_eq!(tool_result(&bad_render)["isError"], json!(true));
+    assert_eq!(structured(&bad_render)["ok"], json!(false));
+
+    // render: confirmed 0.5 s timeline really renders end to end.
+    // Skipped where ffmpeg/ffprobe are unavailable.
+    let render_dir =
+        std::env::temp_dir().join(format!("agent-cut-mcp-stdio-render-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&render_dir);
+    std::fs::create_dir_all(&render_dir).expect("create render temp dir");
+    let src = render_dir.join("red.png");
+    let made = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=320x240:d=1",
+            "-frames:v",
+            "1",
+        ])
+        .arg(&src)
+        .output();
+    if matches!(made, Ok(o) if o.status.success()) && src.exists() {
+        let out = render_dir.join("mini.mp4");
+        let timeline = json!({
+            "title": "minimal",
+            "aspect": "9:16",
+            "fps": 30,
+            "clips": [{"src": src.to_string_lossy(), "duration": 0.5}],
+            "transitions": [],
+            "bgm": null,
+            "subtitles": [],
+        })
+        .to_string();
+        let rendered = call_tool(
+            &mut client,
+            8,
+            "render",
+            json!({"timeline_json": timeline, "output": out.to_string_lossy(), "confirm": true}),
+        );
+        assert_eq!(tool_result(&rendered)["isError"], json!(false));
+        assert_eq!(structured(&rendered)["ok"], json!(true));
+        assert_eq!(structured(&rendered)["success"], json!(true));
+        assert_eq!(structured(&rendered)["width"], json!(1080));
+        assert_eq!(structured(&rendered)["height"], json!(1920));
+        assert_eq!(structured(&rendered)["has_audio"], json!(false));
+        assert!(out.exists());
+    }
+    let _ = std::fs::remove_dir_all(&render_dir);
+
     // search_media: empty index returns an empty list, no error
-    let search = call_tool(&mut client, 6, "search_media", json!({"query": "青溪"}));
+    let search = call_tool(&mut client, 9, "search_media", json!({"query": "青溪"}));
     assert_eq!(tool_result(&search)["isError"], json!(false));
     assert_eq!(structured(&search)["items"], json!([]));
 
     // search_media with a kind filter on the empty index
     let search_kind = call_tool(
         &mut client,
-        7,
+        10,
         "search_media",
         json!({"query": "", "kind": "video"}),
     );
     assert_eq!(tool_result(&search_kind)["isError"], json!(false));
     assert_eq!(structured(&search_kind)["items"], json!([]));
 
+    // add_media_root: missing path is refused, nothing indexed
+    let missing_root = call_tool(
+        &mut client,
+        11,
+        "add_media_root",
+        json!({"path": "/does/not/exist/agent-cut-test"}),
+    );
+    assert_eq!(tool_result(&missing_root)["isError"], json!(true));
+    assert_eq!(structured(&missing_root)["ok"], json!(false));
+
+    // add_media_root: a real folder is indexed and searchable
+    let media_dir =
+        std::env::temp_dir().join(format!("agent-cut-mcp-stdio-media-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&media_dir);
+    std::fs::create_dir_all(&media_dir).expect("create media temp dir");
+    for name in ["clip.mp4", "still.webp", "notes.txt"] {
+        std::fs::write(media_dir.join(name), b"").expect("write media fixture");
+    }
+    let added = call_tool(
+        &mut client,
+        12,
+        "add_media_root",
+        json!({"path": media_dir.to_string_lossy()}),
+    );
+    assert_eq!(tool_result(&added)["isError"], json!(false));
+    assert_eq!(structured(&added)["ok"], json!(true));
+    assert_eq!(structured(&added)["indexed"], json!(2));
+    assert_eq!(structured(&added)["total_items"], json!(2));
+    let found = call_tool(&mut client, 13, "search_media", json!({"query": ""}));
+    assert_eq!(tool_result(&found)["isError"], json!(false));
+    assert_eq!(
+        structured(&found)["items"].as_array().unwrap().len(),
+        2,
+        "indexed files must be searchable: {found}"
+    );
+    let _ = std::fs::remove_dir_all(&media_dir);
+
     // unknown tool: protocol error, not a tool result
-    let unknown = call_tool(&mut client, 8, "no_such_tool", json!({}));
+    let unknown = call_tool(&mut client, 14, "no_such_tool", json!({}));
     assert_eq!(unknown["error"]["code"], json!(-32601));
 
     client.shutdown();

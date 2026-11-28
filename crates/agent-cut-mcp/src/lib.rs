@@ -1,20 +1,26 @@
 //! agent-cut-mcp: MCP server for agent-cut (rmcp, stdio transport).
 //!
-//! This crate defines the three tools agent-cut exposes to an
+//! This crate defines the five tools agent-cut exposes to an
 //! MCP client, with their JSON Schemas, and implements them by
 //! calling into `agent-cut-core`:
 //! - `validate_timeline` -> `Timeline::from_json` + `validate`
 //! - `plan_render` -> `render::plan_ffmpeg` (planning only)
+//! - `render` -> `render_exec::render` (executes, confirm-gated)
 //! - `search_media` -> `MediaLibrary::search` (local only)
+//! - `add_media_root` -> `MediaLibrary::add_root_and_index`
+//!   (indexes one user-chosen folder, local only)
 //!
 //! The wire protocol lives in [`server::AgentCutServer`]:
 //! an rmcp `ServerHandler` served over stdio by the binary in
 //! `src/main.rs`. No socket, no network.
 //!
-//! User control still applies: tools only validate, plan, or
-//! search locally. Nothing here executes ffmpeg, touches the
-//! network, uploads, or publishes. Rendering only happens after
-//! the user approves the shot list, in a separate explicit step.
+//! User control still applies: `validate_timeline`,
+//! `plan_render` and `search_media` only validate, plan, or
+//! search locally. `render` runs ffmpeg, but only when the
+//! caller passes `confirm = true` after the user has seen the
+//! plan (shot list, ffmpeg argv, output path) and said yes
+//! explicitly. Nothing here touches the network, uploads, or
+//! publishes.
 
 pub mod server;
 
@@ -40,7 +46,8 @@ fn object_schema(properties: Value, required: &[&str]) -> Value {
     })
 }
 
-/// The three tools agent-cut exposes. Order is stable.
+/// The five tools agent-cut exposes. Order is stable:
+/// validate, plan, render (confirm-gated), search, add root.
 pub fn list_tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -74,8 +81,29 @@ pub fn list_tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "render",
+            description: "执行渲染：按 plan_render 规划的 ffmpeg 参数跑本地 ffmpeg，跑完用 ffprobe 校验并返回结果。必须先调 plan_render 把分镜、参数与输出路径展示给用户并得到明确确认，再调本工具且 confirm=true；confirm=false 或缺失时不执行任何操作。只跑本地 ffmpeg/ffprobe，不联网、不上传、不发布。",
+            input_schema: object_schema(
+                json!({
+                    "timeline_json": {
+                        "type": "string",
+                        "description": "时间线 JSON，格式与 validate_timeline 相同。"
+                    },
+                    "output": {
+                        "type": "string",
+                        "description": "本地输出路径，例如 \"out.mp4\"。"
+                    },
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "必须为 true 才执行。调用方须先展示 plan_render 的结果并得到用户明确确认。"
+                    }
+                }),
+                &["timeline_json", "output", "confirm"],
+            ),
+        },
+        Tool {
             name: "search_media",
-            description: "在本地媒体索引中按文件名子串搜索，可按类型过滤。只查本地，不联网、不上传；空索引返回空列表。",
+            description: "在本地媒体索引中按文件名子串搜索，可按类型过滤。只查本地，不联网、不上传；空索引返回空列表。索引只含用户用 add_media_root 明确添加过的文件夹。",
             input_schema: object_schema(
                 json!({
                     "query": {
@@ -89,6 +117,19 @@ pub fn list_tools() -> Vec<Tool> {
                     }
                 }),
                 &["query"],
+            ),
+        },
+        Tool {
+            name: "add_media_root",
+            description: "把一个本地文件夹加入媒体索引：递归扫描其中的视频 / 图片 / 音频文件（按扩展名识别），重复添加不重复索引。只扫用户明确给出的文件夹，不扫描其他目录，不联网、不上传。",
+            input_schema: object_schema(
+                json!({
+                    "path": {
+                        "type": "string",
+                        "description": "本地文件夹路径，必须存在且为目录。"
+                    }
+                }),
+                &["path"],
             ),
         },
     ]
@@ -151,6 +192,46 @@ pub fn plan_render_json(timeline_json: &str, output: &str) -> Result<Value, Stri
     }))
 }
 
+/// Execute a render with `agent-cut-core`.
+///
+/// The confirm gate is checked first, before the timeline is
+/// even parsed: `confirm = false` returns `Err` and performs
+/// no side effect at all (no ffmpeg, no output file, no ASS
+/// file). With `confirm = true`, core validates the timeline,
+/// runs the planned ffmpeg command as a local subprocess, and
+/// verifies the output with ffprobe, returning the structured
+/// [`RenderResult`](agent_cut_core::render_exec::RenderResult)
+/// as JSON: `{"ok": true, "success": …, "output": …,
+/// "duration_secs": …, "width": …, "height": …,
+/// "has_audio": …, "ffmpeg_exit_code": …, "error": …}`.
+/// A non-zero ffmpeg exit is still `Ok` with `success: false`
+/// (the exit code and stderr travel in the result); `Err` is
+/// reserved for pre-execution failures: not confirmed, invalid
+/// timeline, or the ffmpeg/ffprobe process could not start.
+pub fn render_json(timeline_json: &str, output: &str, confirm: bool) -> Result<Value, String> {
+    use agent_cut_core::{render_exec::render, timeline::Timeline};
+    use std::path::Path;
+    if !confirm {
+        return Err(
+            "render not confirmed: call plan_render first, show the shot list, argv and output path to the user, and only call render with confirm=true after the user approves"
+                .to_string(),
+        );
+    }
+    let timeline = Timeline::from_json(timeline_json).map_err(|e| e.to_string())?;
+    let result = render(&timeline, Path::new(output), true).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "ok": true,
+        "success": result.success,
+        "output": result.output.to_string_lossy(),
+        "duration_secs": result.duration_secs,
+        "width": result.width,
+        "height": result.height,
+        "has_audio": result.has_audio,
+        "ffmpeg_exit_code": result.ffmpeg_exit_code,
+        "error": result.error,
+    }))
+}
+
 /// Search a local media library by file-name substring.
 ///
 /// `kind` is one of `"video"`, `"image"`, `"audio"`, or `None`
@@ -164,12 +245,10 @@ pub fn search_media_json(
 ) -> Result<Value, String> {
     let kind_filter = match kind {
         None => None,
-        Some("video") => Some(MediaKind::Video),
-        Some("image") => Some(MediaKind::Image),
-        Some("audio") => Some(MediaKind::Audio),
-        Some(other) => {
-            return Err(format!("未知的 kind: {other}，可用 video / image / audio"));
-        }
+        Some(name) => Some(
+            MediaKind::from_name(name)
+                .ok_or_else(|| format!("未知的 kind: {name}，可用 video / image / audio"))?,
+        ),
     };
     let items: Vec<Value> = library
         .search(query)
@@ -189,15 +268,44 @@ pub fn search_media_json(
     }))
 }
 
+/// Add one user-chosen folder to the media index.
+///
+/// The folder must exist and be a directory, otherwise this
+/// returns `Err`. Indexing is recursive but stays inside the
+/// given folder; nothing else on disk is read. Returns
+/// `{"ok": true, "root": …, "indexed": …, "total_items": …,
+/// "skipped_roots": […]}`. Local only, no network.
+pub fn add_media_root_json(library: &mut MediaLibrary, path: &str) -> Result<Value, String> {
+    use std::path::Path;
+    let root = Path::new(path);
+    if !root.is_dir() {
+        return Err(format!("不是已存在的文件夹，无法索引: {path}"));
+    }
+    let report = library.add_root_and_index(root.to_path_buf());
+    Ok(json!({
+        "ok": true,
+        "root": path,
+        "indexed": report.indexed,
+        "total_items": report.total_items,
+        "skipped_roots": report.skipped_roots,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn lists_three_tools_in_stable_order() {
+    fn lists_five_tools_in_stable_order() {
         assert_eq!(
             tool_names(),
-            vec!["validate_timeline", "plan_render", "search_media"]
+            vec![
+                "validate_timeline",
+                "plan_render",
+                "render",
+                "search_media",
+                "add_media_root"
+            ]
         );
     }
 
@@ -207,8 +315,15 @@ mod tests {
         assert_eq!(validate["required"], json!(["timeline_json"]));
         let plan = tool_schema("plan_render").unwrap();
         assert_eq!(plan["required"], json!(["timeline_json", "output"]));
+        let render = tool_schema("render").unwrap();
+        assert_eq!(
+            render["required"],
+            json!(["timeline_json", "output", "confirm"])
+        );
         let search = tool_schema("search_media").unwrap();
         assert_eq!(search["required"], json!(["query"]));
+        let add_root = tool_schema("add_media_root").unwrap();
+        assert_eq!(add_root["required"], json!(["path"]));
         assert!(tool_schema("no_such_tool").is_none());
     }
 
@@ -277,6 +392,142 @@ mod tests {
         assert_eq!(out["argv"][0], json!("ffmpeg"));
         assert_eq!(out["output"], json!("out.mp4"));
         assert!(plan_render_json("not json", "out.mp4").is_err());
+    }
+
+    #[test]
+    fn render_json_refuses_without_confirm() {
+        use std::path::PathBuf;
+        let timeline = r#"{
+            "title": "test",
+            "aspect": "9:16",
+            "fps": 30,
+            "clips": [{"src": "a.webp", "duration": 3}],
+            "transitions": [],
+            "bgm": null,
+            "subtitles": []
+        }"#;
+        let dir = std::env::temp_dir().join(format!(
+            "agent-cut-mcp-render-noconfirm-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out: PathBuf = dir.join("out.mp4");
+        // Unconfirmed: error, and no side effect at all.
+        let err = render_json(timeline, &out.to_string_lossy(), false).unwrap_err();
+        assert!(err.contains("not confirmed"), "error was: {err}");
+        assert!(!out.exists());
+        assert!(!dir.join("out.ass").exists());
+        // Unconfirmed with an invalid timeline still refuses
+        // at the gate, before any validation error surfaces.
+        let bad = r#"{"title": "t", "aspect": "9:16", "fps": 30, "clips": [], "transitions": [], "bgm": null, "subtitles": []}"#;
+        assert!(render_json(bad, &out.to_string_lossy(), false).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_json_rejects_invalid_timeline_with_confirm() {
+        let bad = r#"{"title": "t", "aspect": "9:16", "fps": 30, "clips": [], "transitions": [], "bgm": null, "subtitles": []}"#;
+        let err = render_json(bad, "out.mp4", true).unwrap_err();
+        assert!(!err.is_empty(), "invalid timeline must report an error");
+        assert!(render_json("not json", "out.mp4", true).is_err());
+    }
+
+    #[test]
+    fn render_json_renders_minimal_timeline_with_confirm() {
+        // Real end-to-end render through the MCP handler: one
+        // 0.5 s colour clip. Skipped where ffmpeg is missing.
+        use std::process::Command;
+        let has_tool = |name: &str| {
+            Command::new(name)
+                .arg("-version")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        if !has_tool("ffmpeg") || !has_tool("ffprobe") {
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("agent-cut-mcp-render-ok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("red.png");
+        let made = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=320x240:d=1",
+                "-frames:v",
+                "1",
+            ])
+            .arg(&src)
+            .output();
+        if !matches!(made, Ok(o) if o.status.success()) || !src.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let timeline = format!(
+            r#"{{"title": "minimal", "aspect": "9:16", "fps": 30, "clips": [{{"src": "{}", "duration": 0.5}}], "transitions": [], "bgm": null, "subtitles": []}}"#,
+            src.to_string_lossy()
+        );
+        let out = dir.join("mini.mp4");
+        let result = render_json(&timeline, &out.to_string_lossy(), true).unwrap();
+        assert_eq!(result["ok"], json!(true));
+        assert_eq!(result["success"], json!(true));
+        assert_eq!(result["ffmpeg_exit_code"], json!(0));
+        assert_eq!(result["width"], json!(1080));
+        assert_eq!(result["height"], json!(1920));
+        assert_eq!(result["has_audio"], json!(false));
+        let duration = result["duration_secs"].as_f64().expect("duration");
+        assert!((duration - 0.5).abs() < 0.15, "duration {duration}");
+        assert!(out.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn add_media_root_json_indexes_real_folder() {
+        use agent_cut_core::media::MediaLibrary;
+
+        let dir =
+            std::env::temp_dir().join(format!("agent-cut-mcp-add-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for rel in ["a.mp4", "sub/b.webp", "notes.txt"] {
+            std::fs::write(dir.join(rel), b"").unwrap();
+        }
+        let mut lib = MediaLibrary::new();
+        let out = add_media_root_json(&mut lib, &dir.to_string_lossy()).unwrap();
+        assert_eq!(out["ok"], json!(true));
+        assert_eq!(out["indexed"], json!(2), "only mp4/webp are media");
+        assert_eq!(out["total_items"], json!(2));
+        // The new files are searchable right away.
+        let found = search_media_json(&lib, "", None).unwrap();
+        assert_eq!(found["items"].as_array().unwrap().len(), 2);
+        // Adding the same folder again dedups: nothing new.
+        let again = add_media_root_json(&mut lib, &dir.to_string_lossy()).unwrap();
+        assert_eq!(again["indexed"], json!(0));
+        assert_eq!(again["total_items"], json!(2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn add_media_root_json_rejects_missing_path() {
+        use agent_cut_core::media::MediaLibrary;
+        let mut lib = MediaLibrary::new();
+        let err = add_media_root_json(&mut lib, "/does/not/exist/agent-cut-test").unwrap_err();
+        assert!(err.contains("无法索引"), "error was: {err}");
+        assert_eq!(lib.roots.len(), 0);
+        // A file (not a folder) is rejected too.
+        let file = std::env::temp_dir().join(format!(
+            "agent-cut-mcp-add-root-file-{}",
+            std::process::id()
+        ));
+        std::fs::write(&file, b"").unwrap();
+        assert!(add_media_root_json(&mut lib, &file.to_string_lossy()).is_err());
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

@@ -1,11 +1,15 @@
 //! rmcp `ServerHandler` implementation for agent-cut.
 //!
 //! Served over stdio by the binary (`src/main.rs`). No socket,
-//! no network. The three tools delegate to the handlers in
+//! no network. The five tools delegate to the handlers in
 //! `crate` (`validate_timeline_report`, `plan_render_json`,
-//! `search_media_json`), which call into `agent-cut-core`.
+//! `render_json`, `search_media_json`, `add_media_root_json`),
+//! which call into `agent-cut-core`. The intended call order
+//! for a render is `plan_render` first (show the plan to the
+//! user), then `render` with `confirm=true` only after the
+//! user approves.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use agent_cut_core::media::MediaLibrary;
 use rmcp::{
@@ -18,14 +22,19 @@ use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
 };
 
-use crate::{list_tools, plan_render_json, search_media_json, validate_timeline_report};
+use crate::{
+    add_media_root_json, list_tools, plan_render_json, render_json, search_media_json,
+    validate_timeline_report,
+};
 
 /// The agent-cut MCP server. Holds the local media library
-/// `search_media` queries. The default library is empty: no
-/// folder is indexed until the user adds one, so `search_media`
-/// returns an empty list until a library is wired in.
+/// `search_media` queries and `add_media_root` indexes, behind
+/// a mutex because tool calls are async. The default library
+/// is empty: no folder is indexed until the user adds one, so
+/// `search_media` returns an empty list until a library is
+/// wired in.
 pub struct AgentCutServer {
-    library: MediaLibrary,
+    library: Arc<Mutex<MediaLibrary>>,
 }
 
 impl Default for AgentCutServer {
@@ -37,17 +46,19 @@ impl Default for AgentCutServer {
 impl AgentCutServer {
     pub fn new() -> Self {
         Self {
-            library: MediaLibrary::new(),
+            library: Arc::new(Mutex::new(MediaLibrary::new())),
         }
     }
 
     /// Build a server backed by an already-indexed library
     /// (used by tests and by embedders that own the index).
     pub fn with_library(library: MediaLibrary) -> Self {
-        Self { library }
+        Self {
+            library: Arc::new(Mutex::new(library)),
+        }
     }
 
-    /// The three tools, converted to rmcp's model type.
+    /// The five tools, converted to rmcp's model type.
     fn rmcp_tools() -> Vec<RmcpTool> {
         list_tools()
             .into_iter()
@@ -80,7 +91,7 @@ impl ServerHandler for AgentCutServer {
         let mut config =
             ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
                 .with_instructions(
-                    "agent-cut 的三个本地工具：校验时间线、规划渲染（只出 ffmpeg 参数，不执行）、搜索本地媒体。全部离线，不联网、不上传。",
+                    "agent-cut 的五个本地工具：校验时间线、规划渲染（只出 ffmpeg 参数，不执行）、执行渲染（必须先用 plan_render 展示计划并得到用户确认，再调 render 且 confirm=true）、搜索本地媒体、添加媒体文件夹（只索引用户明确给出的文件夹）。全部离线，不联网、不上传。",
                 );
         config.server_info = Implementation::new("agent-cut", env!("CARGO_PKG_VERSION"));
         config
@@ -126,12 +137,40 @@ impl ServerHandler for AgentCutServer {
                     ),
                 }
             }
+            "render" => {
+                // Confirm gate: missing or false means no
+                // execution. The caller must show the plan and
+                // get the user's explicit approval first.
+                let timeline_json = required_str(&args, "timeline_json")?;
+                let output = required_str(&args, "output")?;
+                let confirm = args
+                    .get("confirm")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                match render_json(timeline_json, output, confirm) {
+                    Ok(report) => CallToolResult::structured(report),
+                    Err(error) => CallToolResult::structured_error(
+                        serde_json::json!({ "ok": false, "errors": [error] }),
+                    ),
+                }
+            }
             "search_media" => {
                 let query = required_str(&args, "query")?;
                 let kind = optional_str(&args, "kind");
-                match search_media_json(&self.library, query, kind) {
+                let library = self.library.lock().expect("media library lock");
+                match search_media_json(&library, query, kind) {
                     Ok(report) => CallToolResult::structured(report),
                     Err(error) => return Err(invalid_arg(error)),
+                }
+            }
+            "add_media_root" => {
+                let path = required_str(&args, "path")?;
+                let mut library = self.library.lock().expect("media library lock");
+                match add_media_root_json(&mut library, path) {
+                    Ok(report) => CallToolResult::structured(report),
+                    Err(error) => CallToolResult::structured_error(
+                        serde_json::json!({ "ok": false, "errors": [error] }),
+                    ),
                 }
             }
             _ => {
