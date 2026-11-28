@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust:
+    name: Rust fmt / test / clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: fmt check
+        run: cargo fmt --all -- --check
+      - name: test core
+        run: cargo test -p agent-cut-core
+      - name: clippy
+        run: cargo clippy -p agent-cut-core -- -D warnings
