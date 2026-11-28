@@ -166,9 +166,10 @@
 - 修法（只改工作流，不动证书 Secret）：macOS 任务新增 `Validate Apple certificate` 步（id `apple-cert`），base64 解码 + `openssl pkcs12 -info -nokeys` 校验，缺证书、非 base64、非 PKCS#12、密码错、未配签名身份时都输出 `signing=false`；`tauri-action` 拆成 signed / unsigned 两步按 `signing` 条件执行，无签名步不传任何 Apple 环境变量。证书修好后下次打 tag 自动恢复签名，无需再改工作流。另 docs/RELEASE.md 写明：证书内容放错时工作流打印 warning 并继续出未签名产物，修好 Secret 下次打 tag 即恢复。
 - 验证：工作流 YAML 解析通过；校验脚本逻辑本地实测 6/6（空证书、无效 base64、有效 base64 但非 p12、真自签 p12+正确密码+身份、真 p12+错密码、真 p12+正确密码但无身份），输出与预期一致；本轮无 Rust/前端代码改动，CI verify 门禁随重发 tag 一起跑。
 - 另：dev 预发布按覆盖重发流程重打（删 Release、删 tag、重打 tag 到含 PUSH-31 的新 main），使 dev 预发布同时包含 PUSH-30 的 2 首新曲目与本次修复。
+- 重发验证（2026-11-28 16:45 CST）：新 Release run 46126581718 结论 success，4 个 job 全过（verify、Linux、Windows、macOS）。Release `v0.1.0-dev` 为 Pre-release，共 7 个产物：Linux `.deb` / `.rpm` / AppImage、Windows `.msi` / `.exe`、macOS `agent-cut_0.1.0_aarch64.dmg` + `agent-cut_aarch64.app.tar.gz`——macOS 产物齐全，兜底生效。CI run 46126552198（同提交）也在跑。
 
-## 下一步最优先（2026-11-28，PUSH-31 之后）
+## 下一步最优先（2026-11-28，PUSH-31 之后，dev 预发布已验证成功）
 
-1. dev 预发布重发后核对：新 run 全部成功、Release 为 Pre-release、三平台产物齐全（Linux 3 件、Windows 2 件、macOS `.dmg` + `.app`），且 macOS 日志里出现证书校验 warning（未签名）或签名成功其一。
-2. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器。
-3. 签名证书仍需用户决定：`APPLE_CERTIFICATE` Secret 当前是无效数据——要么替换为真实 Developer ID `.p12` 的 base64（+ 密码与 `APPLE_SIGNING_IDENTITY` 一起核对），要么删掉该 Secret（工作流已兜底，未签名也可发版）；正式版 `v0.1.0` 的发版时机由用户决定。
+1. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择（可从 dev 预发布下载对应平台产物）；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器。
+2. 签名证书仍需用户决定：`APPLE_CERTIFICATE` Secret 当前是无效数据——要么替换为真实 Developer ID `.p12` 的 base64（+ 密码与 `APPLE_SIGNING_IDENTITY` 一起核对），要么删掉该 Secret（工作流已兜底，未签名也可发版）；正式版 `v0.1.0` 的发版时机由用户决定。
+3. 音乐库可继续扩到 8–10 首，或接更新器插件（密钥对 + `includeUpdaterJson`）再发正式版。
