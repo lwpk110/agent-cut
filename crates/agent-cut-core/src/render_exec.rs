@@ -1,0 +1,568 @@
+//! Render execution: run a planned ffmpeg command, then verify
+//! the output with ffprobe.
+//!
+//! ## Placement: inside `agent-cut-core`, not a new crate
+//!
+//! A new crate would buy nothing here and cost a second package,
+//! a second copy of the error types, and a new workspace boundary
+//! for a ~250-line module that only needs what core already has:
+//! [`Timeline::validate`](crate::timeline::Timeline::validate),
+//! [`plan_ffmpeg`](crate::render::plan_ffmpeg) and
+//! [`build_ass`](crate::render::build_ass). The execution layer is
+//! pure `std::process` plus `serde_json` parsing, so it adds no
+//! new dependency. Callers that already depend on core (the Tauri
+//! app, the MCP server) get it for free, with no new version to
+//! track. If execution ever grows a second backend (e.g. a
+//! hardware encoder or a remote renderer), that is the point to
+//! split it out; until then a module keeps the seam in one place.
+//!
+//! ## User control (the important part)
+//!
+//! Nothing in this module runs ffmpeg unless the caller passes
+//! `confirm = true`. The default entry point is planning only:
+//! [`plan_ffmpeg`](crate::render::plan_ffmpeg) builds the argv as
+//! data and returns it without touching a file or a process. The
+//! UI / MCP layer must show the user the shot list and the planned
+//! output path and get an explicit yes before calling
+//! [`render`] with `confirm = true`. With `confirm = false`,
+//! [`render`] returns [`RenderError::NotConfirmed`] and performs
+//! no side effect at all: no ffmpeg process, no output file, no
+//! ASS file, not even a timeline validation error (the gate is
+//! checked first, so a dry run can never accidentally execute).
+//!
+//! ## What runs, and what does not
+//!
+//! Only local `ffmpeg` / `ffprobe` binaries are invoked, via
+//! [`std::process::Command`], with the exact argv from
+//! [`plan_ffmpeg`](crate::render::plan_ffmpeg). No network, no
+//! upload, no publishing. After ffmpeg exits, the output is
+//! verified with `ffprobe -show_format -show_streams -of json`
+//! and the result is returned as structured data
+//! ([`RenderResult`]): success or not, duration, resolution,
+//! whether an audio track exists, ffmpeg's exit code, and an
+//! error message when something went wrong. A non-zero ffmpeg
+//! exit is reported as `Ok(RenderResult { success: false, .. })`,
+//! not as an `Err`, so the caller always gets the exit code and
+//! the captured stderr; `Err` is reserved for failures before
+//! execution (not confirmed, invalid timeline, cannot start the
+//! process) and for I/O failures such as writing the ASS file.
+
+use crate::render::{build_ass, plan_ffmpeg};
+use crate::timeline::{Timeline, TimelineError};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use thiserror::Error;
+
+/// Structured result of one render attempt.
+///
+/// `success` is true only when ffmpeg exited 0, the output file
+/// exists, and ffprobe could read it. When `success` is false,
+/// `error` explains why and `ffmpeg_exit_code` holds ffmpeg's
+/// code when ffmpeg actually ran (`None` when it never started).
+#[derive(Debug, Clone, Serialize)]
+pub struct RenderResult {
+    pub output: PathBuf,
+    pub success: bool,
+    pub duration_secs: Option<f64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub has_audio: bool,
+    pub ffmpeg_exit_code: Option<i32>,
+    pub error: Option<String>,
+}
+
+/// Parsed ffprobe output for one media file.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProbeResult {
+    pub duration_secs: Option<f64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub video_codec: Option<String>,
+    pub has_audio: bool,
+}
+
+#[derive(Debug, Error)]
+pub enum RenderError {
+    /// The caller did not pass `confirm = true`. Nothing ran.
+    #[error("render not confirmed: pass confirm=true only after the user approves the shot list and output path")]
+    NotConfirmed,
+    /// Timeline failed core validation; nothing was executed.
+    #[error("invalid timeline: {0}")]
+    InvalidTimeline(#[from] TimelineError),
+    /// The ffmpeg/ffprobe process could not be started, or the
+    /// ASS sidecar file could not be written.
+    #[error("render I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    /// ffprobe ran but its output could not be understood.
+    #[error("ffprobe output could not be parsed: {0}")]
+    ProbeParse(String),
+    /// ffprobe exited non-zero or produced no usable output.
+    #[error("ffprobe failed for {path}: {detail}")]
+    ProbeFailed { path: PathBuf, detail: String },
+}
+
+/// Render `timeline` to `output`.
+///
+/// See the module docs: `confirm` must be `true` or this returns
+/// [`RenderError::NotConfirmed`] with no side effect. With
+/// confirmation, the timeline is validated with core validation,
+/// the ffmpeg argv is planned, the ASS sidecar is written next
+/// to the output when the timeline has subtitles, ffmpeg is run
+/// as a local subprocess, and the output is verified with
+/// ffprobe. Uses `ffmpeg` / `ffprobe` from `PATH`.
+pub fn render(
+    timeline: &Timeline,
+    output: &Path,
+    confirm: bool,
+) -> Result<RenderResult, RenderError> {
+    render_with_tools(
+        timeline,
+        output,
+        confirm,
+        Path::new("ffmpeg"),
+        Path::new("ffprobe"),
+    )
+}
+
+/// Same as [`render`], but with explicit ffmpeg/ffprobe paths.
+///
+/// Tests use this to point at a failing binary (e.g. `/bin/false`)
+/// or a missing one without touching the real tools.
+pub fn render_with_tools(
+    timeline: &Timeline,
+    output: &Path,
+    confirm: bool,
+    ffmpeg: &Path,
+    ffprobe: &Path,
+) -> Result<RenderResult, RenderError> {
+    // Gate first: no side effect of any kind without confirmation.
+    if !confirm {
+        return Err(RenderError::NotConfirmed);
+    }
+    timeline.validate()?;
+
+    let argv = plan_ffmpeg(timeline, &output.to_string_lossy())?;
+
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    // The subtitles filter in the planned argv references the ASS
+    // file next to the output (same stem, .ass extension), so it
+    // must exist before ffmpeg starts. `with_extension` matches
+    // `plan_ffmpeg`'s `.mp4` -> `.ass` mapping for .mp4 outputs.
+    if !timeline.subtitles.is_empty() {
+        let ass_path = output.with_extension("ass");
+        std::fs::write(&ass_path, build_ass(timeline))?;
+    }
+
+    let program = argv.first().map(String::as_str).unwrap_or("ffmpeg");
+    debug_assert_eq!(program, "ffmpeg");
+    let spawned = Command::new(ffmpeg).args(&argv[1..]).output();
+    let out = match spawned {
+        Ok(out) => out,
+        Err(e) => {
+            return Err(RenderError::Io(e));
+        }
+    };
+    let exit_code = out.status.code();
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Ok(RenderResult {
+            output: output.to_path_buf(),
+            success: false,
+            duration_secs: None,
+            width: None,
+            height: None,
+            has_audio: false,
+            ffmpeg_exit_code: exit_code,
+            error: Some(format!(
+                "ffmpeg exited with code {:?}: {}",
+                exit_code,
+                truncate(&stderr, 2000)
+            )),
+        });
+    }
+    if !output.exists() {
+        return Ok(RenderResult {
+            output: output.to_path_buf(),
+            success: false,
+            duration_secs: None,
+            width: None,
+            height: None,
+            has_audio: false,
+            ffmpeg_exit_code: exit_code,
+            error: Some("ffmpeg exited 0 but the output file does not exist".to_string()),
+        });
+    }
+    match probe_file(output, ffprobe) {
+        Ok(probe) => Ok(RenderResult {
+            output: output.to_path_buf(),
+            success: true,
+            duration_secs: probe.duration_secs,
+            width: probe.width,
+            height: probe.height,
+            has_audio: probe.has_audio,
+            ffmpeg_exit_code: exit_code,
+            error: None,
+        }),
+        Err(e) => Ok(RenderResult {
+            output: output.to_path_buf(),
+            success: false,
+            duration_secs: None,
+            width: None,
+            height: None,
+            has_audio: false,
+            ffmpeg_exit_code: exit_code,
+            error: Some(format!(
+                "output written but ffprobe verification failed: {e}"
+            )),
+        }),
+    }
+}
+
+/// Run ffprobe on `path` and parse the result.
+///
+/// Uses `ffprobe -v error -show_format -show_streams -of json`.
+pub fn probe_file(path: &Path, ffprobe: &Path) -> Result<ProbeResult, RenderError> {
+    let out = Command::new(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-show_format",
+            "-show_streams",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()?;
+    if !out.status.success() {
+        return Err(RenderError::ProbeFailed {
+            path: path.to_path_buf(),
+            detail: truncate(&String::from_utf8_lossy(&out.stderr), 500),
+        });
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_ffprobe_json(&text).map_err(RenderError::ProbeParse)
+}
+
+/// Parse the JSON produced by `ffprobe -of json`.
+///
+/// Kept separate from [`probe_file`] so tests can check the
+/// parsing against a fixture without running ffprobe.
+pub fn parse_ffprobe_json(text: &str) -> Result<ProbeResult, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("invalid ffprobe JSON: {e}"))?;
+    let mut result = ProbeResult {
+        duration_secs: None,
+        width: None,
+        height: None,
+        video_codec: None,
+        has_audio: false,
+    };
+    if let Some(format) = value.get("format") {
+        if let Some(duration) = format.get("duration") {
+            result.duration_secs = parse_number(duration);
+        }
+    }
+    if let Some(streams) = value.get("streams").and_then(|s| s.as_array()) {
+        for stream in streams {
+            let codec_type = stream.get("codec_type").and_then(|v| v.as_str());
+            match codec_type {
+                Some("video") if result.width.is_none() => {
+                    result.width = stream
+                        .get("width")
+                        .and_then(|v| v.as_u64())
+                        .map(|v| v as u32);
+                    result.height = stream
+                        .get("height")
+                        .and_then(|v| v.as_u64())
+                        .map(|v| v as u32);
+                    result.video_codec = stream
+                        .get("codec_name")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                }
+                Some("audio") => {
+                    result.has_audio = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// ffprobe JSON numbers may be JSON numbers or strings
+/// (duration is a string in ffprobe's JSON output).
+fn parse_number(value: &serde_json::Value) -> Option<f64> {
+    match value {
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(s) => s.parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+fn truncate(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        let kept: String = text.chars().take(max_chars).collect();
+        format!("{kept}…[truncated]")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::timeline::{Aspect, Clip, Subtitle, Transition, TransitionKind};
+
+    fn sample_timeline() -> Timeline {
+        Timeline {
+            title: "test".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            clips: vec![
+                Clip {
+                    src: "a.webp".into(),
+                    duration: 3.0,
+                    caption: Some("青溪雪夜".into()),
+                },
+                Clip {
+                    src: "b.webp".into(),
+                    duration: 3.0,
+                    caption: None,
+                },
+            ],
+            transitions: vec![Transition {
+                kind: TransitionKind::Fade,
+                duration: 0.5,
+            }],
+            bgm: None,
+            subtitles: vec![Subtitle {
+                start: 0.0,
+                end: 3.0,
+                text: "雪夜青溪".into(),
+            }],
+        }
+    }
+
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "agent-cut-render-exec-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test temp dir");
+        dir
+    }
+
+    fn tool_available(name: &str) -> bool {
+        Command::new(name)
+            .arg("-version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn confirm_false_runs_nothing() {
+        let dir = test_dir("no-confirm");
+        let out = dir.join("out.mp4");
+        let err = render(&sample_timeline(), &out, false).unwrap_err();
+        assert!(matches!(err, RenderError::NotConfirmed));
+        // No side effect at all: no output, no ASS sidecar.
+        assert!(!out.exists());
+        assert!(!dir.join("out.ass").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn confirm_false_with_invalid_timeline_still_refuses_first() {
+        // The confirm gate is checked before validation, so a dry
+        // run can never execute even for a bad timeline.
+        let mut bad = sample_timeline();
+        bad.clips.clear();
+        let err = render(&bad, Path::new("out.mp4"), false).unwrap_err();
+        assert!(matches!(err, RenderError::NotConfirmed));
+    }
+
+    #[test]
+    fn invalid_timeline_refused_with_confirm() {
+        let dir = test_dir("invalid");
+        let out = dir.join("out.mp4");
+        let mut bad = sample_timeline();
+        bad.clips[0].duration = 0.0;
+        let err = render(&bad, &out, true).unwrap_err();
+        assert!(matches!(err, RenderError::InvalidTimeline(_)));
+        assert!(!out.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_clips_refused_with_confirm() {
+        let mut bad = sample_timeline();
+        bad.clips.clear();
+        let err = render(&bad, Path::new("out.mp4"), true).unwrap_err();
+        assert!(matches!(
+            err,
+            RenderError::InvalidTimeline(TimelineError::EmptyClips)
+        ));
+    }
+
+    #[test]
+    fn probe_json_parses_video_without_audio() {
+        let json = r#"{
+            "streams": [
+                {"codec_type": "video", "codec_name": "h264", "width": 1080, "height": 1920}
+            ],
+            "format": {"duration": "10.500000", "size": "2605663"}
+        }"#;
+        let probe = parse_ffprobe_json(json).unwrap();
+        assert_eq!(
+            probe,
+            ProbeResult {
+                duration_secs: Some(10.5),
+                width: Some(1080),
+                height: Some(1920),
+                video_codec: Some("h264".into()),
+                has_audio: false,
+            }
+        );
+    }
+
+    #[test]
+    fn probe_json_parses_audio_and_numeric_duration() {
+        let json = r#"{
+            "streams": [
+                {"codec_type": "video", "codec_name": "h264", "width": 1920, "height": 1080},
+                {"codec_type": "audio", "codec_name": "aac"}
+            ],
+            "format": {"duration": 5.25}
+        }"#;
+        let probe = parse_ffprobe_json(json).unwrap();
+        assert_eq!(probe.duration_secs, Some(5.25));
+        assert_eq!(probe.width, Some(1920));
+        assert!(probe.has_audio);
+    }
+
+    #[test]
+    fn probe_json_rejects_garbage() {
+        assert!(parse_ffprobe_json("not json").is_err());
+        // Empty streams/format still parses: no video, no audio.
+        let probe = parse_ffprobe_json(r#"{"streams": [], "format": {}}"#).unwrap();
+        assert_eq!(probe.width, None);
+        assert!(!probe.has_audio);
+    }
+
+    #[test]
+    fn ffmpeg_failure_is_structured_not_panic() {
+        // /bin/false exits 1 immediately: exercises the non-zero
+        // exit path without a real render. Skip where it is absent.
+        if !Path::new("/bin/false").exists() {
+            return;
+        }
+        let dir = test_dir("ffmpeg-fails");
+        let out = dir.join("out.mp4");
+        let result = render_with_tools(
+            &sample_timeline(),
+            &out,
+            true,
+            Path::new("/bin/false"),
+            Path::new("ffprobe"),
+        )
+        .unwrap();
+        assert!(!result.success);
+        assert_eq!(result.ffmpeg_exit_code, Some(1));
+        assert!(result.error.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_ffmpeg_binary_is_io_error() {
+        let dir = test_dir("ffmpeg-missing");
+        let out = dir.join("out.mp4");
+        let err = render_with_tools(
+            &sample_timeline(),
+            &out,
+            true,
+            Path::new("/nonexistent/ffmpeg-agent-cut-test"),
+            Path::new("ffprobe"),
+        )
+        .unwrap_err();
+        assert!(matches!(err, RenderError::Io(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn probe_parses_python_sample_clip() {
+        // Fixture from the earlier Python render; skip if the
+        // sample is not present on this machine.
+        let sample = Path::new("/home/hatch/workspace/video-edit-v1/out/csjn-test-12s.mp4");
+        if !sample.exists() || !tool_available("ffprobe") {
+            return;
+        }
+        let probe = probe_file(sample, Path::new("ffprobe")).unwrap();
+        assert_eq!(probe.width, Some(1080));
+        assert_eq!(probe.height, Some(1920));
+        assert_eq!(probe.video_codec.as_deref(), Some("h264"));
+        assert!(!probe.has_audio);
+        let duration = probe.duration_secs.expect("duration");
+        assert!((duration - 10.5).abs() < 0.05);
+    }
+
+    #[test]
+    fn renders_minimal_timeline_under_one_second() {
+        // Real end-to-end render, kept tiny: one 0.5 s colour
+        // clip, no subtitles, no bgm. Skipped where ffmpeg is
+        // unavailable (e.g. CI without ffmpeg installed).
+        if !tool_available("ffmpeg") || !tool_available("ffprobe") {
+            return;
+        }
+        let dir = test_dir("minimal-render");
+        // Build a 1-frame source image with ffmpeg itself.
+        let src = dir.join("red.png");
+        let made = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=320x240:d=1",
+                "-frames:v",
+                "1",
+            ])
+            .arg(&src)
+            .output();
+        if !matches!(made, Ok(o) if o.status.success()) || !src.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let timeline = Timeline {
+            title: "minimal".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            clips: vec![Clip {
+                src: src.to_string_lossy().into_owned(),
+                duration: 0.5,
+                caption: None,
+            }],
+            transitions: vec![],
+            bgm: None,
+            subtitles: vec![],
+        };
+        let out = dir.join("mini.mp4");
+        let result = render(&timeline, &out, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        assert_eq!(result.ffmpeg_exit_code, Some(0));
+        assert_eq!(result.width, Some(1080));
+        assert_eq!(result.height, Some(1920));
+        assert!(!result.has_audio);
+        let duration = result.duration_secs.expect("duration");
+        assert!((duration - 0.5).abs() < 0.15, "duration {duration}");
+        assert!(out.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

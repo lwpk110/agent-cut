@@ -10,6 +10,8 @@ use thiserror::Error;
 /// Field names are kept byte-for-byte the same so an old timeline
 /// still parses here and a Rust timeline still renders with the
 /// Python `render.py`.
+///
+/// 字幕策略：字幕起止必须在总时长内，越界直接报错，由调用方修数据，不静默钳制。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Timeline {
     pub title: String,

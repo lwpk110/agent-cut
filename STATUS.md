@@ -46,3 +46,25 @@
 1. 按 PUSH-08 → PUSH-14 的顺序，用 GitHub API 把本轮文件推到 `lwpk110/agent-cut`，一个清单一个 commit；注意 PUSH 清单本身不进仓库，`target/`（510M）不进仓库。
 2. 装 Tauri Linux 开发依赖（上面列的 5 个 dev 包），再跑 `cargo test --workspace` 与 Tauri 构建验证。
 3. 接通 MCP 协议：用 rmcp 等 Rust MCP SDK 把三个工具接到 stdio 传输上，再接渲染执行（用户确认后跑 ffmpeg 并用 ffprobe 校验）。
+
+## 渲染执行层（PUSH-16，2026-11-28 12:35–12:50 CST）
+
+- 选型：放在 core 内新增模块 `crates/agent-cut-core/src/render_exec.rs`，不新建 crate。理由：复用 core 已有的 timeline 校验、`plan_ffmpeg`、`build_ass`，只用 `std::process` + `serde_json`，零新依赖；Tauri / MCP 调用方已依赖 core，无需新包边界与版本管理；若日后接第二种渲染后端再拆 crate。
+- 功能：`render(timeline, output, confirm)`；`confirm=false` 时返回 `NotConfirmed` 且零副作用（不跑 ffmpeg、不写输出、不写 ASS，连校验错误都不返回，确认门先于校验）；`confirm=true` 时先校验 timeline，再规划 argv、写 ASS sidecar（输出同名 `.ass`）、子进程跑本地 ffmpeg，跑完用 ffprobe 校验，返回结构化 `RenderResult`（成功与否、时长、分辨率、是否有音频轨、ffmpeg 返回码、错误信息）。ffmpeg 非零退出返回 `Ok(success=false)` 而非 `Err`，以便调用方拿到返回码与 stderr；`Err` 只用于执行前失败（未确认、非法 timeline、进程无法启动、ASS 写失败）。只调本地 ffmpeg/ffprobe，不联网、不发布。`render_with_tools` 允许测试注入 ffmpeg/ffprobe 路径；`parse_ffprobe_json` 独立可测。
+- 测试：core 从 16 个增至 27 个，全部通过（新增 11 个：确认缺省不执行、未确认时非法 timeline 也先拒、非法 timeline 拒绝执行×2、ffprobe JSON 解析×3、ffmpeg 失败结构化返回、缺失 ffmpeg 二进制报 IO 错、Python 样片 ffprobe 实测解析、0.5 秒最小时间线真实渲染）。真实渲染测试只用 0.5 秒单色块，无长渲染。
+- 门禁（core 范围）：`cargo fmt -p agent-cut-core -- --check` 通过；`cargo test -p agent-cut-core` 27 passed；`cargo clippy -p agent-cut-core --all-targets -- -D warnings` 通过。注意：`cargo fmt --all --check` 在本轮末尾对 mcp 包失败，原因是同期另一路工作新增/改了 `crates/agent-cut-mcp/src/server.rs` 等文件且未格式化，与本轮改动无关；不要用 `cargo fmt --all` 去改那些文件。
+- 真实渲染验证：用《长生纪年》测试时间线 `timeline-csjn-test.json` 重渲染，4 张原素材路径均存在，直接使用，未用色块替代。字幕策略已定为严格拒绝 + 修数据：源 JSON 最后一条字幕已由 `end=12` 改为 `end=10.5`（与真实总时长 10.5 秒一致），前端内置示例同步改了，验证时的内存钳制适配已去掉，直接用 `render_exec::render` 重渲染。输出 `out/csjn-rust-12s.mp4`（+ 同名 `.ass`），`out/` 不进仓库；重渲染后 md5 仍与 Python 版一致。
+- ffprobe 对比（Rust 版 vs Python 版 `~/workspace/video-edit-v1/out/csjn-test-12s.mp4`）：
+
+  | 指标 | Python 版 | Rust 版 |
+  |---|---|---|
+  | 时长 | 10.500000 s | 10.500000 s |
+  | 分辨率 | 1080×1920 | 1080×1920 |
+  | 编码 | h264，30 fps | h264，30 fps |
+  | 音频轨 | 无 | 无 |
+  | 文件大小 | 2,605,663 字节 | 2,605,663 字节 |
+  | 码率 | 1,985,267 | 1,985,267 |
+  | md5 | c40c580321030f6f2083417cd541153f | c40c580321030f6f2083417cd541153f |
+
+  两版字节完全相同（md5 一致），不只是指标一致。注：文件名虽叫 12s，实际时长一直是 10.5 秒（标题里也写了 10.5 秒），两版皆然。
+- 遗留问题：字幕越界问题已解决（策略：严格拒绝 + 修数据，见 timeline.rs 文档与 ARCHITECTURE.md）。下一步：把 `render` 接到 MCP `plan_render` 之后（需用户确认的工具调用）与 Tauri 界面。

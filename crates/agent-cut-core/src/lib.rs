@@ -1,11 +1,14 @@
 //! agent-cut-core: pure timeline / render-planning / media-index logic.
 //!
-//! No network, no publishing, no execution of ffmpeg here.
 //! `render` only builds the ffmpeg command line as data.
-//! The caller decides whether to run it, after the user approves.
+//! `render_exec` runs that plan as a local subprocess, but only
+//! when the caller passes `confirm = true` after the user
+//! approves; by default nothing executes. No network, no
+//! publishing, ever.
 
 pub mod media;
 pub mod render;
+pub mod render_exec;
 pub mod timeline;
 
 pub use timeline::{Bgm, Clip, Subtitle, Timeline, Transition};
