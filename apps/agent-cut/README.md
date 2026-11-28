@@ -2,6 +2,25 @@
 
 桌面 + 移动端同一套代码：Rust 后端 + React / TypeScript 前端。
 
+## 前端（时间轴界面，最小可用版）
+
+原生 HTML / CSS / TypeScript，不引入框架，不联网、不加载外部资源。
+入口 `src/main.ts`，样式 `src/style.css`，时间线类型与本地校验在 `src/timeline.ts`。
+
+- 加载：选择本地 `timeline.json`，或点「加载《长生纪年》测试时间线」用内置示例。
+- 编辑：标题 / 画幅 / 帧率、片段的时长与字幕 caption、字幕的起止时间与文本；改完总时长即时更新。
+- 校验：调 Tauri 命令 `validate_timeline`，显示通过 / 失败、错误列表与分镜清单。
+- 规划：调 Tauri 命令 `plan_render`，只读显示 ffmpeg 参数预览，不执行渲染。
+- 浏览器里直接打开（无 Tauri）时：界面提示「浏览器预览」，校验改用本地同规则实现，
+  ffmpeg 预览需在 Tauri 应用内查看；编辑与下载 timeline.json 不受影响。
+
+```bash
+cd apps/agent-cut
+npm install
+npm run build   # tsc + vite build，产物在 dist/
+npm run dev     # http://localhost:1420
+```
+
 ## 本地跑起来
 
 先装 Rust 工具链，再装 Node：

@@ -1,0 +1,227 @@
+// Timeline JSON 格式（与后端 Rust 结构、Python 原型保持一致，字段名不改）：
+// { title, aspect, fps, clips[{src, duration, caption}],
+//   transitions[{type, duration}], bgm{src, volume} | null,
+//   subtitles[{start, end, text}] }
+//
+// 注意：后端 bgm 是单个对象或 null，不是数组。加载时若遇到数组形式
+// （旧版写法），取第一项并在序列化时写回对象形式。
+
+export interface Clip {
+  src: string;
+  duration: number;
+  caption?: string | null;
+}
+
+export interface Transition {
+  type: string;
+  duration: number;
+}
+
+export interface Bgm {
+  src: string;
+  volume: number;
+}
+
+export interface Subtitle {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface Timeline {
+  title: string;
+  aspect: "9:16" | "16:9";
+  fps: number;
+  clips: Clip[];
+  transitions: Transition[];
+  bgm: Bgm | null;
+  subtitles: Subtitle[];
+}
+
+export interface ValidationResult {
+  ok: boolean;
+  errors: string[];
+  total_duration_secs: number | null;
+  shot_list: string[];
+}
+
+/** 总时长（秒），与后端 Rust 的 total_duration() 公式一致：
+ *  clips 之和减去转场重叠（每个转场最多计 1.0 秒，只计前 n-1 个）。 */
+export function totalDuration(t: Timeline): number {
+  const sum = t.clips.reduce((acc, c) => acc + (Number(c.duration) || 0), 0);
+  const overlap = t.transitions
+    .slice(0, Math.max(0, t.clips.length - 1))
+    .reduce((acc, tr) => acc + Math.min(Number(tr.duration) || 0, 1.0), 0);
+  return Math.max(0, sum - overlap);
+}
+
+export function formatSecs(secs: number | null | undefined): string {
+  if (secs === null || secs === undefined || !Number.isFinite(secs)) return "—";
+  return `${secs.toFixed(1)} 秒`;
+}
+
+/** 浏览器预览模式下的本地校验（与后端 Rust validate() 同规则）。
+ *  在 Tauri 里优先调 validate_timeline 命令；只有调不到命令时才用它。 */
+export function validateLocally(t: Timeline): ValidationResult {
+  const errors: string[] = [];
+  if (!t.fps || t.fps <= 0) errors.push(`fps 必须大于 0，当前 ${t.fps}`);
+  if (t.clips.length === 0) errors.push("timeline 没有片段（clips 为空）");
+  t.clips.forEach((c, i) => {
+    if (!c.src || !c.src.trim()) errors.push(`片段 ${i + 1} 的 src 为空`);
+    if (!Number.isFinite(c.duration) || c.duration <= 0) {
+      errors.push(`片段 ${i + 1} 的时长必须大于 0，当前 ${c.duration}`);
+    }
+  });
+  t.transitions.forEach((tr, i) => {
+    if (!Number.isFinite(tr.duration) || tr.duration <= 0) {
+      errors.push(`转场 ${i + 1} 的时长必须大于 0，当前 ${tr.duration}`);
+    } else if (i + 1 < t.clips.length) {
+      const limit = Math.min(t.clips[i].duration, t.clips[i + 1].duration);
+      if (tr.duration >= limit) {
+        errors.push(`转场 ${i + 1} 的时长 ${tr.duration} 必须小于相邻片段时长（${limit}）`);
+      }
+    }
+  });
+  if (t.bgm) {
+    if (!Number.isFinite(t.bgm.volume) || t.bgm.volume < 0 || t.bgm.volume > 1) {
+      errors.push(`bgm 音量必须在 0 到 1 之间，当前 ${t.bgm.volume}`);
+    }
+    if (!t.bgm.src || !t.bgm.src.trim()) errors.push("bgm 的 src 为空");
+  }
+  const total = totalDuration(t);
+  t.subtitles.forEach((s, i) => {
+    if (
+      !Number.isFinite(s.start) ||
+      !Number.isFinite(s.end) ||
+      s.start < 0 ||
+      s.start >= s.end ||
+      s.end > total
+    ) {
+      errors.push(`字幕 ${i + 1} 的时间范围无效（${s.start}..${s.end}，总时长 ${total.toFixed(1)} 秒）`);
+    }
+  });
+  return {
+    ok: errors.length === 0,
+    errors,
+    total_duration_secs: errors.length === 0 ? total : null,
+    shot_list:
+      errors.length === 0
+        ? t.clips.map((c, i) => {
+            const cap = (c.caption ?? "").trim();
+            return cap
+              ? `${i + 1}: ${c.src} (${c.duration.toFixed(1)}s) — ${cap}`
+              : `${i + 1}: ${c.src} (${c.duration.toFixed(1)}s)`;
+          })
+        : [],
+  };
+}
+
+/** 宽容解析：bgm 数组取第一项；缺失的可选字段补默认值；不改字段名。 */
+export function parseTimeline(raw: unknown): Timeline {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("timeline.json 顶层必须是一个对象");
+  }
+  const obj = raw as Record<string, unknown>;
+  const clips = Array.isArray(obj.clips) ? obj.clips : [];
+  const transitions = Array.isArray(obj.transitions) ? obj.transitions : [];
+  const subtitles = Array.isArray(obj.subtitles) ? obj.subtitles : [];
+
+  let bgm: Bgm | null = null;
+  if (Array.isArray(obj.bgm)) {
+    bgm = (obj.bgm[0] as Bgm | undefined) ?? null;
+  } else if (obj.bgm && typeof obj.bgm === "object") {
+    bgm = obj.bgm as Bgm;
+  }
+
+  return {
+    title: typeof obj.title === "string" ? obj.title : "未命名时间线",
+    aspect: obj.aspect === "16:9" ? "16:9" : "9:16",
+    fps: typeof obj.fps === "number" ? obj.fps : 30,
+    clips: clips.map((c) => {
+      const clip = c as Record<string, unknown>;
+      return {
+        src: typeof clip.src === "string" ? clip.src : "",
+        duration: typeof clip.duration === "number" ? clip.duration : 0,
+        caption:
+          typeof clip.caption === "string" ? clip.caption : undefined,
+      };
+    }),
+    transitions: transitions.map((tr) => {
+      const t = tr as Record<string, unknown>;
+      return {
+        type: typeof t.type === "string" ? t.type : "fade",
+        duration: typeof t.duration === "number" ? t.duration : 0.5,
+      };
+    }),
+    bgm,
+    subtitles: subtitles.map((s) => {
+      const sub = s as Record<string, unknown>;
+      return {
+        start: typeof sub.start === "number" ? sub.start : 0,
+        end: typeof sub.end === "number" ? sub.end : 0,
+        text: typeof sub.text === "string" ? sub.text : "",
+      };
+    }),
+  };
+}
+
+/** 序列化回 JSON：字段名与后端一致，bgm 写回对象或 null。 */
+export function serializeTimeline(t: Timeline): string {
+  const out: Record<string, unknown> = {
+    title: t.title,
+    aspect: t.aspect,
+    fps: t.fps,
+    clips: t.clips.map((c) => ({
+      src: c.src,
+      duration: c.duration,
+      ...(c.caption !== undefined && c.caption !== null ? { caption: c.caption } : {}),
+    })),
+    transitions: t.transitions,
+    bgm: t.bgm,
+    subtitles: t.subtitles,
+  };
+  return JSON.stringify(out, null, 2);
+}
+
+/** 内置示例：与 ~/workspace/custom-skills/video-edit/examples/timeline-csjn-test.json
+ *  同内容（《长生纪年》第一卷推书视频测试版），src 为示例图片的本地路径，
+ *  仅用于界面演示，不联网、不改原文件。 */
+export const SAMPLE_TIMELINE: Timeline = {
+  title: "《长生纪年》第一卷推书视频（测试版，10.5 秒）",
+  aspect: "9:16",
+  fps: 30,
+  clips: [
+    {
+      src: "/home/hatch/workspace/imagine_media/media-generation-qingxi-town-vol1-0-72368ec6-b2cd-4805-9754-394568e627ac.webp",
+      duration: 3,
+      caption: "青溪雪夜",
+    },
+    {
+      src: "/home/hatch/workspace/imagine_media/media-generation-shen-qingya-vol1-0-694693cc-8b91-4d4b-b3ed-ed52572c70f0.webp",
+      duration: 3,
+      caption: "沈青崖，25 岁木匠",
+    },
+    {
+      src: "/home/hatch/workspace/imagine_media/media-generation-su-wanqing-vol1-0-b607a15d-c809-4d4b-b3ed-ed52572c70f0.webp",
+      duration: 3,
+      caption: "苏晚晴，掌心写字",
+    },
+    {
+      src: "/home/hatch/workspace/imagine_media/media-generation-oil-lamp-scene-vol1-0-be57980b-1d33-4992-bea2-f443146d2662.webp",
+      duration: 3,
+      caption: "油灯下补衣",
+    },
+  ],
+  transitions: [
+    { type: "fade", duration: 0.5 },
+    { type: "fade", duration: 0.5 },
+    { type: "fade", duration: 0.5 },
+  ],
+  bgm: null,
+  subtitles: [
+    { start: 0, end: 3, text: "雪夜青溪，一饭收留" },
+    { start: 3, end: 6, text: "沈青崖给自己打了一口无钉棺" },
+    { start: 6, end: 9, text: "哑妻苏晚晴，掌心写字" },
+    { start: 9, end: 10.5, text: "陪故人走完一世" },
+  ],
+};
