@@ -90,7 +90,7 @@ async function callTauriChecked<T>(
   }
 }
 
-// ---------- 音乐库（已入库的 4 首无版权曲目） ----------
+// ---------- 音乐库（已入库的 6 首无版权曲目） ----------
 
 /** 与 assets/music/SOURCES.md 一致：曲名、作者、许可、时长、署名行。
  *  CC BY 曲目的 attribution 是 SOURCES.md 里的署名行原文，选曲后
@@ -135,6 +135,23 @@ const BUNDLED_TRACKS: BundledTrack[] = [
     file: "carmen-prelude.mp3",
     title: "Carmen — Prelude to Act 1",
     artist: "Georges Bizet（Musopen 录音）",
+    license: "CC0",
+    durationLabel: "30 秒",
+    attribution: null,
+  },
+  {
+    file: "sneaky-snitch.mp3",
+    title: "Sneaky Snitch",
+    artist: "Kevin MacLeod（incompetech.com）",
+    license: "CC BY",
+    durationLabel: "30 秒",
+    attribution:
+      "Music: Sneaky Snitch by Kevin MacLeod (incompetech.com) — CC BY",
+  },
+  {
+    file: "fur-elise.mp3",
+    title: "Für Elise",
+    artist: "Ludwig van Beethoven（Gaodifan 演奏录音）",
     license: "CC0",
     durationLabel: "30 秒",
     attribution: null,
@@ -270,7 +287,7 @@ function renderShell(): void {
 
       <section class="card" id="bgm-card" hidden>
         <h2>背景音乐（音乐库）</h2>
-        <p class="note">从已入库的 4 首无版权曲目里选一首作 BGM（均为原曲前 30 秒截取）。点选后设为时间线的 bgm 并自动重校验；CC BY 曲目用在视频里时必须保留署名行。</p>
+        <p class="note">从已入库的 6 首无版权曲目里选一首作 BGM（均为原曲前 30 秒截取）。点选后设为时间线的 bgm 并自动重校验；CC BY 曲目用在视频里时必须保留署名行。</p>
         <div id="bgm-tracks"></div>
         <div class="row" id="bgm-controls" hidden>
           <label for="bgm-volume-input">音量（0–1）</label>

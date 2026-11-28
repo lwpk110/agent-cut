@@ -147,14 +147,21 @@
 - 门禁终态：`cargo fmt --all -- --check`、`cargo test --workspace`（55 个：core 32、MCP 12 单元 + 1 stdio 集成、Tauri 10）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build` 均通过。
 - 仍未验证：真机/模拟器点按（无 Android SDK / Xcode，`gen/android/` 与 `gen/ios/` 均未生成）；`content://` 复制步骤未做；详见 docs/MOBILE.md。
 
+## 音乐库第二批（PUSH-30，2026-11-28）
+
+- 新增 2 首：Kevin MacLeod《Sneaky Snitch》（CC BY，需署名；来源页只显示 CC BY 署名条件、未标版本号，SOURCES.md 与前端署名行均只写 CC BY，不写版本号）、Beethoven《Für Elise》（Gaodifan 演奏，CC0）。同样前 30 秒截取 + 尾部 2 秒淡出，MP3 128k、44.1kHz，ffprobe 均为 30.0 秒；6 个文件 md5 各不相同。
+- 接线同步：后端白名单 `BUNDLED_MUSIC_FILES` 4→6、`tauri.conf.json` resources 加 2 条、前端曲目表加 2 条、“4 首”字样全部改为“6 首”；`.gitignore` 放行 2 个新文件；CHANGELOG.md 顺手修正 Tauri 命令数“六个”→“八个”（PUSH-20/25/28 之后一直没改）。
+- 环境修复：本轮初次 `cargo test --workspace` 时 Tauri 包链接失败（缺 libgtk-3、libsoup-3.0、libjavascriptcoregtk-4.1、libgdk-3、libgdk_pixbuf-2.0 的 .so），系环境重启后 5 个 dev 包丢失；已重装 libgtk-3-dev、libwebkit2gtk-4.1-dev、libsoup-3.0-dev、librsvg2-dev、libayatana-appindicator3-dev，libzstd-dev 仍需重打包放宽 libzstd1 版本依赖（系统 `+hatch2` 版未降级），临时解包目录已删。注意：环境重启会丢这些 dev 包，每次大版本验证前先确认链接环境。
+- 门禁终态：`cargo fmt --all -- --check`、`cargo test --workspace`（55 个全过）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build`、`npm run test:e2e`（6/6）均通过。新曲目未单独在 e2e 里点按（既有断言仍走 Monkeys Spinning Monkeys），解码路径与已验证曲目相同（同编解码参数）。
+
 ## dev 预发布（PUSH-29，2026-11-28）
 
 - 用户要求发一个可覆盖的 devrelease 看效果。做法：浮动 tag `v0.1.0-dev`，工作流按 tag 名含 `-dev` 自动标为 Pre-release（三个 tauri-action 步骤都加了 `prerelease: ${{ contains(github.ref_name, '-dev') }}`，正式版 tag 不受影响）；docs/RELEASE.md 新增「dev 预发布（可覆盖）」一节，写清首次发布与覆盖重发的两步（先删 Release 再删 tag，缺一步旧 Release 会残留）。
 - github.py 新增 `api`（通用 GET/POST/DELETE/PATCH，路径如 `/repos/lwpk110/agent-cut/releases/tags/v0.1.0-dev`）与 `create-tag`（建 tag，默认指 main 最新提交）两个命令，供打 tag 与覆盖重发时用。
 - 流程顺序：先把工作流改动推上 main，再建 tag（tag 指到的提交树里必须已含新工作流，否则跑的是旧工作流，不会标 Pre-release）。
 
-## 下一步最优先（2026-11-28，PUSH-29 之后）
+## 下一步最优先（2026-11-28，PUSH-30 之后）
 
-1. 把 PUSH-29 推上 main，然后建 tag `v0.1.0-dev`，等工作流跑完，核对 Release 页是 Pre-release、三平台产物是否齐全。
+1. dev 预发布进行中：tag `v0.1.0-dev`（9515b69b）已建，release 工作流 run 46116642262 在跑（14:26 CST 触发，verify 任务进行中）；跑完后核对 Release 页是 Pre-release、三平台产物是否齐全。PUSH-30（音乐库第二批）已推上 main（新提交），但 dev tag 仍指 9515b69b——如需把新曲目打进 dev 预发布，等当前 run 跑完后再按 docs/RELEASE.md 覆盖重发流程删 Release、删 tag、重打 tag。
 2. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器。
 3. 签名证书与更新器密钥对仍需用户准备；正式版 `v0.1.0` 的发版时机由用户决定。

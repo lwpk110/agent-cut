@@ -162,11 +162,13 @@ fn search_media(
 /// (see `assets/music/SOURCES.md`). Only these may be resolved:
 /// the frontend must never turn an arbitrary user string into a
 /// filesystem path, and `..` never matches the allowlist.
-pub const BUNDLED_MUSIC_FILES: [&str; 4] = [
+pub const BUNDLED_MUSIC_FILES: [&str; 6] = [
     "monkeys-spinning-monkeys.mp3",
     "industrial-revolution.mp3",
     "handel-harmonious-blacksmith.mp3",
     "carmen-prelude.mp3",
+    "sneaky-snitch.mp3",
+    "fur-elise.mp3",
 ];
 
 /// Resolve one bundled track to an absolute filesystem path.
