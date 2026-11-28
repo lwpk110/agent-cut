@@ -30,22 +30,15 @@
 - YAML 校验（ci.yml、release.yml、dependabot.yml）：通过
 - 密钥扫描（`ghp_` / `sk-` / `AKIA`，不含占位注释）：无命中
 
-## 本地未通过、原因明确（不是代码问题）
+## Tauri Linux 依赖（已装好，2026-11-28）
 
-- `cargo test --workspace` 本地失败：Tauri 构建要 `gdk-3.0`（`libgtk-3-dev`），本机未装。CI 的 ci.yml 已先 `apt install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`，所以 CI 里的全工作区测试是权威门禁，本地以 core + mcp 两个纯 Rust 包的测试为准。
-- 同上，`cargo clippy --workspace` 本地也会因缺 Tauri 系统依赖而失败，原因相同。
+之前缺失的 5 个 dev 包已装好：libwebkit2gtk-4.1-dev（含 libjavascriptcoregtk-4.1-dev）、libappindicator3-dev、libsoup-3.0-dev、librsvg2-dev、libgtk-3-dev。`cargo test --workspace` 与 `cargo clippy --workspace -- -D warnings` 本地均已通过，不再以 core + mcp 为准。上面“本地未通过”一段已过时，留作历史，勿再引用。
 
-## Tauri Linux 依赖（只检查，未安装）
-
-已装：librsvg2-2、libssl-dev、libgtk-3-0t64（runtime）、build-essential、pkg-config、libglib2.0-dev。
-
-缺失：libwebkit2gtk-4.1-dev（含 libjavascriptcoregtk-4.1-dev）、libappindicator3-dev / libayatana-appindicator3-dev、libsoup-3.0-dev、librsvg2-dev、libgtk-3-dev。
-
-## 下一步最优先
+## 下一步最优先（2026-11-28 12:50 之后，已完成项见下）
 
 1. 按 PUSH-08 → PUSH-14 的顺序，用 GitHub API 把本轮文件推到 `lwpk110/agent-cut`，一个清单一个 commit；注意 PUSH 清单本身不进仓库，`target/`（510M）不进仓库。
-2. 装 Tauri Linux 开发依赖（上面列的 5 个 dev 包），再跑 `cargo test --workspace` 与 Tauri 构建验证。
-3. 接通 MCP 协议：用 rmcp 等 Rust MCP SDK 把三个工具接到 stdio 传输上，再接渲染执行（用户确认后跑 ffmpeg 并用 ffprobe 校验）。
+2. ~~装 Tauri Linux 开发依赖，再跑 `cargo test --workspace` 与 Tauri 构建验证~~ —— 已完成，见“Tauri Linux 依赖（已装好）”。
+3. ~~接通 MCP 协议~~ —— 已完成（PUSH-15，rmcp stdio 三工具真实可调）；渲染执行也已接通（PUSH-16 core、PUSH-18 MCP、PUSH-19 Tauri 界面）。
 
 ## 渲染执行层（PUSH-16，2026-11-28 12:35–12:50 CST）
 
@@ -68,3 +61,37 @@
 
   两版字节完全相同（md5 一致），不只是指标一致。注：文件名虽叫 12s，实际时长一直是 10.5 秒（标题里也写了 10.5 秒），两版皆然。
 - 遗留问题：字幕越界问题已解决（策略：严格拒绝 + 修数据，见 timeline.rs 文档与 ARCHITECTURE.md）。下一步：把 `render` 接到 MCP `plan_render` 之后（需用户确认的工具调用）与 Tauri 界面。
+
+## MCP render 工具（PUSH-18，2026-11-28）
+
+- MCP 新增第 4 个工具 `render`（`timeline_json` / `output` / `confirm` 均必填）。流程：调用方先调 `plan_render` 拿到分镜、ffmpeg 参数与输出路径并展示给用户，用户明确确认后才调 `render` 且 `confirm=true`；确认门先于解析与校验，`confirm=false` 或缺失时零副作用。执行层复用 core `render_exec::render`，返回结构化 `RenderResult`（成功与否、时长、分辨率、有无音频轨、返回码、错误）。
+- 测试：MCP 单元由 7 个增至 10 个（未确认拒绝执行且无文件、非法 timeline 拒绝、0.5 秒最小时间线真实渲染成功）；stdio 集成测试新增 `render` 三次调用（未确认拒、非法拒、0.5 秒真实渲染成功，1080×1920、无音频轨）。
+- 门禁：`cargo fmt -p agent-cut-mcp -- --check`、`cargo test -p agent-cut-mcp`（10 单元 + 1 集成）、`cargo clippy -p agent-cut-mcp --all-targets -- -D warnings` 均通过。
+
+## Tauri 渲染接入界面（PUSH-19，2026-11-28）
+
+- Tauri 新增 `render_timeline(json, output, confirm: Option<bool>)` 命令，`confirm` 缺省 `false`，只在用户点「确认渲染」后传 `true`；ffmpeg 失败仍返回 `Ok(RenderResult{success:false})` 以便前端显示返回码与错误。命令数由 3 个增至 4 个（后在 PUSH-20 增至 6 个）。
+- 前端新增「渲染执行」卡片：确认按钮只在“校验通过 + 已生成参数预览 + Tauri 可用”时启用；执行中显示状态；执行完显示 ffprobe 校验结果（输出路径、时长、分辨率、有无音频轨、返回码）。浏览器预览模式下按钮禁用并说明。
+- 测试：Tauri 命令测试 4 个（校验/规划往返、未确认拒绝、`None` 与 `Some(false)` 均拒且无文件、非法 timeline 拒绝、0.5 秒真实渲染成功）。
+- 门禁：`cargo fmt --all -- --check`、`cargo test --workspace`（Tauri 4 + core 27 + MCP 10 + 1 集成）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build` 均通过。
+
+## 媒体搜索接真实索引（PUSH-20，2026-11-28）
+
+- core 新增 `MediaLibrary::index_roots` / `add_root_and_index` 与 `IndexReport`（`indexed` / `total_items` / `skipped_roots`）：递归扫描已添加的文件夹，只索引视频/图片/音频（按扩展名识别），重复扫描不重复，不存在的目录跳过并上报，绝不读 `roots` 之外的路径；`MediaKind::from_name` 集中解析 kind 名，MCP 与 Tauri 共用。
+- MCP 新增第 5 个工具 `add_media_root`，server 的 library 改为 `Arc<Mutex<MediaLibrary>>`；stdio 集成测试覆盖缺失路径拒绝、真实文件夹索引成功且随后可搜到。
+- Tauri 新增 `add_media_root` / `search_media` 命令（managed state + 锁，逻辑在可直接测试的 `*_impl` 函数里）；前端新增「本地素材」卡片（输入路径添加并索引、按文件名与类型搜索）。
+- 测试：core 27 → 32（索引 4 个 + `from_name` 1 个）、MCP 10 → 12 单元、Tauri 4 → 6。
+- 门禁：`cargo fmt --all -- --check`、`cargo test --workspace` 全过、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build` 均通过。
+
+## Tauri dev 实测（PUSH-21，2026-11-28）
+
+- `tauri dev` 实测：首次 `cargo` 不在 PATH 报错一次（`failed to run 'cargo metadata'`），属环境变量问题，补上 `~/.cargo/bin` 后正常。随后在 `xvfb-run -a` 下跑 `npm run tauri dev`，426 个 crate 编译通过（2 分 16 秒），应用二进制正常启动运行（`Running …/target/debug/agent-cut`），仅两条无害的 libEGL DRI3 警告（虚拟显示无 GPU，可预期）；240 秒超时后正常结束，未见崩溃或 webview 报错。
+- 局限：本次实测只验证到“dev 模式能跑起来”，未在界面里实际点按校验/渲染按钮——无头环境下无法点按。命令层面的真实往返由 Tauri 命令单元测试覆盖（validate / plan / render 三命令，含 0.5 秒真实渲染）；前端当前构建另做 `npm run preview` 冒烟验证：index 与 JS 均返回 200。
+- 文档：CHANGELOG.md 更新为当前状态（Tauri 六命令、MCP 五工具、渲染执行、时间轴前端、真实索引；测试总数 51；已知未完成改为前端无拖拽/波形/预览播放、移动端未验证、签名未跑、音乐库为空）；ARCHITECTURE.md 新增 MCP 一节、「手机素材」一节更新为已落地实现；本文件修正已过时的 Tauri 依赖段落。
+- 门禁（终态）：`cargo fmt --all -- --check`、`cargo test --workspace`（core 32、MCP 12 单元 + 1 stdio 集成、Tauri 6，共 51）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build` 均通过。
+
+## 下一步最优先（2026-11-28，PUSH-21 之后）
+
+1. 按 PUSH-18 → PUSH-21 的顺序，用 GitHub API 把本轮文件推到 `lwpk110/agent-cut`，一个清单一个 commit；PUSH 清单本身、`target/`、`node_modules/`、`dist/`、`out/` 不进仓库。
+2. 桌面端发布流程：跑 `npm run tauri build` 产出安装包并冒烟安装验证；再接签名与自动更新（release 工作流目前是占位）。
+3. 前端体验升级：时间轴拖拽改时长、波形显示、渲染前预览播放；移动端 MediaStore / PhotoKit 真机验证；收集第一批无版权音乐进 `assets/music/`。
