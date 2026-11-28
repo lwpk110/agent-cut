@@ -1,6 +1,6 @@
 // agent-cut 时间轴前端（深色编辑器布局）。
 //
-// 做十一件事：
+// 做十二件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
@@ -29,6 +29,12 @@
 // 11. 转场时长编辑：转场列表里每个转场可直接改时长（0.1 秒步进），
 //     改完总时长、轨道转场标记与校验即时更新；转场时长须小于
 //     相邻两片段的时长，否则校验不通过（与后端同规则，不静默截断）。
+// 12. 批量设置片段时长：片段表上方输入一个时长，点「全部设为
+//     此时长」把全部片段的 duration 都改成该值（先停预览，改
+//     时长会让预览序号错位），刷新片段表、总时长、轨道并触发
+//     重校验；输入 ≤ 0 或非数字时不做任何事，只给一句提示，
+//     不静默截断、不自动修正（新时长若不大于转场时长，校验会
+//     按后端同规则报错，由用户自己改转场）。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -382,6 +388,12 @@ function renderShell(): void {
             <p id="meta-summary" class="note"></p>
 
             <h3>片段（点击时长 / 字幕可直接编辑）</h3>
+            <div class="row" id="batch-bar">
+              <label for="batch-duration-input">批量改时长</label>
+              <input id="batch-duration-input" type="number" min="0.1" step="0.1" value="3" aria-label="批量设置片段时长（秒）" /> 秒
+              <button id="batch-all-btn" type="button" class="mini">全部设为此时长</button>
+              <span id="batch-msg" class="hint"></span>
+            </div>
             <div class="table-wrap">
               <table>
                 <thead>
@@ -1048,6 +1060,29 @@ function duplicateClipInTimeline(index: number): void {
   scheduleValidation();
 }
 
+/** 批量设置片段时长：把全部片段的 duration 都改成批量输入框
+ *  里的值。先停预览（预览按序号推进，改时长会错位），再刷新
+ *  片段表、总时长、轨道并触发重校验。输入 ≤ 0 或非数字时不做
+ *  任何事，只在批量条上给一句提示，不静默截断、不自动修正；
+ *  新时长若不大于转场时长，本地校验会按后端同规则报错，由
+ *  用户自己去改转场时长，这里不自动改转场。 */
+function setAllClipDurations(): void {
+  if (!timeline) return;
+  const msg = el("batch-msg");
+  const v = Number(el<HTMLInputElement>("batch-duration-input").value);
+  if (!Number.isFinite(v) || v <= 0) {
+    msg.textContent = "请输入大于 0 的时长（秒）。";
+    return;
+  }
+  msg.textContent = "";
+  stopPreview();
+  for (const clip of timeline.clips) clip.duration = v;
+  renderClips();
+  renderMeta();
+  renderTrack();
+  scheduleValidation();
+}
+
 function renderMedia(): void {
   el("media-roots").textContent =
     mediaRoots.length === 0
@@ -1596,6 +1631,9 @@ function wireEvents(): void {
     if (!btn) return;
     removeClipFromTimeline(Number(btn.dataset.delClip));
   });
+
+  // 批量设置片段时长：点「全部设为此时长」把全部片段改成输入值。
+  el("batch-all-btn").addEventListener("click", () => setAllClipDurations());
 
   el("subtitle-rows").addEventListener("input", (e) => {
     if (!timeline) return;

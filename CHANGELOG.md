@@ -24,7 +24,7 @@
 - BGM 选择界面（`apps/agent-cut/src`）：音乐库 8 首曲目可点选设为时间线 bgm，Tauri 内调新命令 `resolve_bundled_music` 解析打包资源的绝对路径（后端白名单只认 8 个文件名，任意路径拒绝）；CC BY 曲目显示 SOURCES.md 署名行原文，CC0 / 公有领域显示无需署名；音量可改、选完自动重校验；浏览器预览下写相对路径仅作演示。`tauri.conf.json` 用 map 写法把 8 首曲目打包为资源 `music/<file>`。
 - 音乐库第二批 2 首（`assets/music/`）：Kevin MacLeod 的 Sneaky Snitch（CC BY，需署名；来源页未标版本号，署名行只写 CC BY）、Beethoven《致爱丽丝》（Gaodifan 演奏，CC0）；同样前 30 秒截取 + 尾部 2 秒淡出，ffprobe 校验 30.0 秒、md5 与前 4 首均不同。
 - 音乐库第三批 2 首（`assets/music/`）：Kevin MacLeod 的 Carefree（CC BY，需署名；来源页未标版本号，署名行只写 CC BY）、Vivaldi《四季·春》RV 269 第一乐章 Allegro（The Modena Chamber Orchestra 演奏，Musopen 录音，Public Domain Mark 1.0）；同样前 30 秒截取 + 尾部 2 秒淡出，ffprobe 校验 30.0 秒、md5 与前 6 首均不同；前端无署名曲目提示按许可显示（CC0 / 公有领域），不再统一写 CC0。
-- 无头交互测试（`apps/agent-cut/e2e/`）：puppeteer-core + 系统 Firefox（WebDriver BiDi）驱动 `vite preview` 构建产物，真实点按验证拖拽改时长、选 BGM 与署名、波形真实解码、预览播放推进、检查更新浏览器预览、从时间线移除片段、片段上下移动换位、复制片段、转场时长编辑，11/11 通过；脚本为 `npm run test:e2e`。
+- 无头交互测试（`apps/agent-cut/e2e/`）：puppeteer-core + 系统 Firefox（WebDriver BiDi）驱动 `vite preview` 构建产物，真实点按验证拖拽改时长、选 BGM 与署名、波形真实解码、预览播放推进、检查更新浏览器预览、从时间线移除片段、片段上下移动换位、复制片段、转场时长编辑、批量设置片段时长，12/12 通过；脚本为 `npm run test:e2e`。
 - release 工作流改为真打包：tag 触发，先过 fmt / clippy / test / 前端构建门禁，再由 `tauri-action` 在 Linux（.deb / .rpm / AppImage）、Windows（.msi / NSIS .exe）、macOS（.dmg / .app）三平台打包并发布到 GitHub Release；签名走 GitHub Secrets，未配时产物不签名，日志只打印配置状态不打印值；macOS 任务先校验 `APPLE_CERTIFICATE`（缺失、非 base64、非 PKCS#12、密码不匹配、未配签名身份时自动改走无签名构建，不再让无效证书拖垮整个发版）。
 - 自动更新器插件已接入（`tauri-plugin-updater` 2.14.1）：密钥对已生成（私钥 `~/.tauri/agent-cut-updater.key`，不进仓库；公钥写入 `tauri.conf.json` 的 `plugins.updater.pubkey`，endpoints 指 GitHub Release 的 `latest.json`），插件在 `lib.rs` 注册；前端「检查更新」卡片已做好（`@tauri-apps/plugin-updater` 2.14.1，显示当前版本，检查出新版本才启用「下载并安装」，带下载进度，安装完重启生效；浏览器预览下只提示不可用、不联网；e2e 覆盖浏览器预览点按，10/10 通过）。`TAURI_SIGNING_PRIVATE_KEY` Secret 还没加（需用户把私钥贴进仓库 Secrets），所以工作流 `includeUpdaterJson` 仍保持 `false`。
 - 移动端媒体选择接线：新命令 `pick_mobile_media`，移动端打开系统选择器（Android `ACTION_GET_CONTENT`，MediaStore 支撑；iOS `PHPickerViewController`，PhotoKit 支撑），只返回用户选中的文件；`capabilities/mobile.json` 只放行 `dialog:allow-open`；前端媒体卡片加「从手机相册选择」按钮；桌面端返回中文错误。真机未验证，见 `docs/MOBILE.md`。
@@ -39,6 +39,7 @@
 - 片段上下移动（前端）：片段表「操作」列每行新增 ↑ / ↓ 按钮（`data-move-clip` + `data-dir`，与移除同一事件委托），点后先停预览再与相邻片段换位，刷新片段表、总时长、轨道并触发重校验；首行 ↑ 与末行 ↓ 置灰不可点；换位不改变片段集合，总时长不变。e2e 新增第 9 项断言（放在移除之前）：点第 2 个片段上移后第 1、2 行素材互换，总时长 11.5 秒不变，信息区仍为“4 个片段”，首行 ↑ 与末行 ↓ 均置灰。
 - 复制片段（前端）：片段表「操作」列每行新增「复制」按钮（`data-dup-clip`，与移除/换位同一事件委托），点后先停预览再把该片段原样克隆一份插在它之后（caption 为字符串或 null，浅拷贝即可），刷新片段表、总时长、轨道并触发重校验；「操作」列宽 132px→180px。e2e 新增第 10 项断言（放最后）：示例时间线经移除剩 3 个片段后，点第 2 个片段复制，片段数 3 → 4，第 2、3 行素材相同，总时长 8.0 → 10.5 秒（多计一个 0.5 秒转场重叠），信息区同步为“4 个片段”。
 - 转场时长编辑（前端）：「转场 / 背景音乐」区新增转场列表（`data-transition`，复用字幕行的 `.sub-row` 样式），每个转场一行：类型只读、时长可直接改（0.1 秒步进），改完总时长、轨道转场标记、转场摘要与校验即时更新；改时长只更新摘要文字、不重建输入行，避免打字中途丢焦点。转场时长须小于相邻两片段的时长，否则校验不通过（与后端 Rust `validate()` 同规则，不静默截断）；无转场时显示“无转场（片段之间直接硬切）”。e2e 新增第 11 项断言（放最后）：示例时间线转场 0.5 → 1 秒后总时长少 0.5 秒（动态读数断言），摘要与轨道标记同步为 1 秒；改成 3 秒（不小于相邻片段最短时长）时本地校验报“必须小于相邻片段时长”，改回 0.5 秒后总时长与校验都恢复。
+- 批量设置片段时长（前端）：片段表上方新增批量操作条（number 输入，0.1 秒步进，默认 3 秒 + 「全部设为此时长」按钮，复用现有 `.row` / 输入 / `.mini` 样式），点后先停预览（预览按序号推进，改时长会错位），再把全部片段的 duration 一次改成输入值，刷新片段表、总时长、轨道并触发重校验；输入 ≤ 0 或非数字时不做任何事，只在批量条上提示“请输入大于 0 的时长（秒）。”，不静默截断、不自动修正；新时长若不大于转场时长，本地校验按后端同规则报错，由用户自己去改转场。e2e 新增第 12 项断言（放最后）：示例时间线批量设 4 秒后行数不变、每行时长都变成 4 秒，总时长 10.5 → 14.5 秒（动态读数断言）；再填 0 与空值点按钮，总时长不变。
 
 ### 变更
 
