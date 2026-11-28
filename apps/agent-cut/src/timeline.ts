@@ -65,6 +65,12 @@ export interface MediaItem {
   probe: unknown;
 }
 
+/** Tauri 命令 pick_mobile_media 返回的已选文件。 */
+export interface PickedMedia {
+  display: string;
+  is_path: boolean;
+}
+
 /** Tauri 命令 add_media_root 返回的索引报告。 */
 export interface IndexReport {
   indexed: number;
