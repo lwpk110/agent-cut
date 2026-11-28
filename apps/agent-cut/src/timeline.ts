@@ -99,6 +99,25 @@ export function formatSecs(secs: number | null | undefined): string {
   return `${secs.toFixed(1)} 秒`;
 }
 
+/** “加到时间线”时新片段的时长（秒）。
+ *  probe 带 ffprobe 时长（duration_secs）就用它（须 > 0，
+ *  保留 1 位小数）；否则按类型给默认值：视频 5 秒、图片 3 秒。
+ *  音频不作视频片段（请用作 BGM），unknown 无法判断类型，
+ *  两者都返回 null，由调用方提示而不是猜一个时长。 */
+export function defaultClipDuration(
+  kind: "video" | "image" | "audio" | "unknown",
+  probe: unknown,
+): number | null {
+  if (kind === "audio" || kind === "unknown") return null;
+  if (probe !== null && typeof probe === "object") {
+    const d = (probe as Record<string, unknown>).duration_secs;
+    if (typeof d === "number" && Number.isFinite(d) && d > 0) {
+      return Math.round(d * 10) / 10;
+    }
+  }
+  return kind === "video" ? 5 : 3;
+}
+
 /** 浏览器预览模式下的本地校验（与后端 Rust validate() 同规则）。
  *  在 Tauri 里优先调 validate_timeline 命令；只有调不到命令时才用它。 */
 export function validateLocally(t: Timeline): ValidationResult {

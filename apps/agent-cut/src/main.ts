@@ -13,6 +13,10 @@
 //     不是路径的链接（Android 的 content:// 等）自动复制到应用
 //     私有目录，成功后就地换成本地路径并自动加入媒体索引供搜索，
 //     失败的保留原样并汇总提示。
+//  7. 一键加到时间线：媒体搜索结果与手机选择结果里的视频 / 图片
+//     可点“加到时间线”，追加为当前时间线的最后一个片段（时长取
+//     probe，没有就按类型默认：视频 5 秒、图片 3 秒；音频请用作 BGM）。
+//     未加载时间线时提示先加载，不静默失败。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -20,6 +24,7 @@
 import "./style.css";
 import {
   SAMPLE_TIMELINE,
+  defaultClipDuration,
   formatSecs,
   parseTimeline,
   serializeTimeline,
@@ -195,6 +200,7 @@ let renderRunning = false;
 let mediaRoots: string[] = [];
 let mediaItems: MediaItem[] | null = null;
 let mediaMsg: string | null = null;
+let mediaNote: string | null = null;
 let mediaIndexNote: string | null = null;
 let outputName = "agent-cut-output.mp4";
 let validateTimer: number | undefined;
@@ -896,6 +902,41 @@ function renderRenderResult(): void {
   }
 }
 
+/** 按扩展名判断本地路径的媒体类型，与后端
+ *  `MediaKind::from_path` 用同一份扩展名表；对不上时
+ *  返回 unknown，调用方不给“加到时间线”按钮。 */
+function kindOfPath(path: string): "video" | "image" | "audio" | "unknown" {
+  const lower = path.toLowerCase();
+  if (/\.(mp4|mov|mkv|webm)$/.test(lower)) return "video";
+  if (/\.(png|jpg|jpeg|webp|gif)$/.test(lower)) return "image";
+  if (/\.(mp3|wav|aac|flac|ogg|m4a)$/.test(lower)) return "audio";
+  return "unknown";
+}
+
+/** 把一个素材追加为当前时间线的最后一个片段，返回给用户
+ *  看的提示。未加载时间线时不静默失败；音频与 unknown 类型
+ *  不给片段（音频请用作 BGM），同样返回提示而不是猜时长。
+ *  成功后刷新片段表、总时长与轨道，并触发重校验。 */
+function addClipToTimeline(
+  src: string,
+  kind: "video" | "image" | "audio" | "unknown",
+  probe: unknown,
+): string {
+  if (!timeline) return "请先加载或新建一个时间线，再把素材加进来。";
+  const duration = defaultClipDuration(kind, probe);
+  if (duration === null) {
+    return kind === "audio"
+      ? "音频素材请用作 BGM，不能直接加为视频片段。"
+      : "无法识别该文件类型，暂不能加到时间线（可手动写进 timeline.json 再加载）。";
+  }
+  timeline.clips.push({ src, duration, caption: null });
+  renderClips();
+  renderMeta();
+  renderTrack();
+  scheduleValidation();
+  return `已把 ${fileNameOf(src)} 加到时间线（第 ${timeline.clips.length} 个片段，${duration.toFixed(1)} 秒），可在片段表里改时长。`;
+}
+
 function renderMedia(): void {
   el("media-roots").textContent =
     mediaRoots.length === 0
@@ -915,12 +956,19 @@ function renderMedia(): void {
     box.innerHTML = `<p class="empty">没有匹配的素材（索引为空或无匹配项）。</p>`;
     return;
   }
-  box.innerHTML = `<ul class="shots">${mediaItems
-    .map(
-      (m) =>
-        `<li>[${esc(m.kind)}] ${esc(fileNameOf(m.path))} <span class="hint">${esc(m.path)}</span></li>`,
-    )
-    .join("")}</ul>`;
+  const note = mediaNote ? `<p class="note">${esc(mediaNote)}</p>` : "";
+  box.innerHTML =
+    note +
+    `<ul class="shots">${mediaItems
+      .map(
+        (m, i) =>
+          `<li>[${esc(m.kind)}] ${esc(fileNameOf(m.path))} <span class="hint">${esc(m.path)}</span>` +
+          (m.kind === "video" || m.kind === "image"
+            ? ` <button type="button" data-add-clip="${i}">加到时间线</button>`
+            : ` <span class="hint">音频请用作 BGM</span>`) +
+          `</li>`,
+      )
+      .join("")}</ul>`;
 }
 
 async function runAddRoot(): Promise<void> {
@@ -954,6 +1002,7 @@ async function runMediaSearch(): Promise<void> {
   const kind = el<HTMLSelectElement>("media-kind-select").value || null;
   const items = await callTauri<MediaItem[]>("search_media", { query, kind });
   updateTauriBadge();
+  mediaNote = null;
   if (items === null) {
     mediaMsg = "当前为浏览器预览模式，媒体搜索需在 Tauri 应用内运行。";
     mediaItems = null;
@@ -982,10 +1031,19 @@ function renderPickResult(): void {
   box.innerHTML =
     note +
     `<ul class="shots">${pickedMedia
-      .map(
-        (m) =>
-          `<li>${esc(m.display)}${m.is_path ? "" : "（链接，复制到本地失败，暂无法用于渲染）"}</li>`,
-      )
+      .map((m, i) => {
+        if (!m.is_path) {
+          return `<li>${esc(m.display)}（链接，复制到本地失败，暂无法用于渲染）</li>`;
+        }
+        const kind = kindOfPath(m.display);
+        const action =
+          kind === "video" || kind === "image"
+            ? ` <button type="button" data-add-pick="${i}">加到时间线</button>`
+            : kind === "audio"
+              ? ` <span class="hint">音频请用作 BGM</span>`
+              : ` <span class="hint">未识别类型，暂不能一键加到时间线</span>`;
+        return `<li>${esc(m.display)}${action}</li>`;
+      })
       .join("")}</ul>`;
 }
 
@@ -1488,6 +1546,25 @@ function wireEvents(): void {
   el("add-root-btn").addEventListener("click", () => void runAddRoot());
   el("media-search-btn").addEventListener("click", () => void runMediaSearch());
   el("pick-mobile-btn").addEventListener("click", () => void runPickMobileMedia());
+
+  // 一键加到时间线：媒体搜索结果与手机选择结果里的按钮（事件委托，
+  // 列表由 innerHTML 重绘）。点后把对应文件追加为最后一个片段。
+  el("media-result").addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest("[data-add-clip]") as HTMLElement | null;
+    if (!btn || !mediaItems) return;
+    const m = mediaItems[Number(btn.dataset.addClip)];
+    if (!m) return;
+    mediaNote = addClipToTimeline(m.path, m.kind, m.probe);
+    renderMedia();
+  });
+  el("pick-result").addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest("[data-add-pick]") as HTMLElement | null;
+    if (!btn || !pickedMedia) return;
+    const m = pickedMedia[Number(btn.dataset.addPick)];
+    if (!m || !m.is_path) return;
+    pickCopyNote = addClipToTimeline(m.display, kindOfPath(m.display), null);
+    renderPickResult();
+  });
 
   el("check-update-btn").addEventListener("click", () => void runCheckUpdate());
   el("install-update-btn").addEventListener("click", () => void runInstallUpdate());

@@ -210,9 +210,17 @@
 - 门禁终态：`cargo fmt --all -- --check`、`cargo test --workspace`（64 个全过：core 34、MCP 14 单元 + 1 stdio 集成、Tauri 15，新增 6 个）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build`、`npm run test:e2e`（7/7）均通过；`cargo check -p agent-cut --target aarch64-linux-android` 通过，退出码 0。Tauri dev 链接库这次没丢，不用重装。
 - 未做：真机验证——Android 真机上从云端（Google 相册）选一个项目，看返回的是路径还是 `content://`、复制与自动入索引是否成功；`TAURI_SIGNING_PRIVATE_KEY` Secret 仍需用户贴进仓库 Secrets，之后把工作流三处 `includeUpdaterJson` 改 `true`，打 tag 验证 `latest.json` 与 `.sig`；`APPLE_CERTIFICATE` Secret 仍是无效数据，待用户决定替换或删除。
 
-## 下一步最优先（2026-11-28，PUSH-36 之后，音乐库 8 首）
+## 一键加到时间线（PUSH-37，2026-11-28）
+
+- 新功能：媒体搜索结果与手机选择结果里的视频 / 图片各带「加到时间线」按钮（事件委托，列表由 `innerHTML` 重绘时依然有效），点后把文件追加为当前时间线的最后一个片段，片段表、总时长与轨道即时刷新并触发重校验，加完在列表上方提示“已把 xxx 加到时间线（第 N 个片段，X.X 秒），可在片段表里改时长。”
+- 时长规则：`timeline.ts` 新增纯函数 `defaultClipDuration(kind, probe)`——probe 带 ffprobe 时长（`duration_secs` > 0）就用它（保留 1 位小数），否则按类型默认视频 5 秒、图片 3 秒；音频与 unknown 返回 null，调用方给提示而不猜时长。前端 `kindOfPath` 按扩展名判断类型，与后端 `MediaKind::from_path` 用同一份扩展名表。
+- 边界都不静默失败：未加载时间线时提示“请先加载或新建一个时间线”；音频行显示“音频请用作 BGM”不给按钮；未识别类型的手机复制件（`.bin`）显示“未识别类型，暂不能一键加到时间线”；搜索后重新搜索会清掉上一次的加片提示。
+- 门禁终态：本轮无 Rust 改动，Rust 门禁未重跑；`defaultClipDuration` 用 `tsc` 单编后 node 断言 10/10 通过；`npm run build`（tsc + vite build）通过；`npm run test:e2e`（7/7）通过。本轮未新增 e2e 断言：浏览器预览下媒体搜索与手机选择本身不可用，按钮点按需在真机 Tauri 应用内验证（与 PUSH-35/36 同类路径一样，见下一步第 2 条）。
+- 未做：真机验证——桌面端打开打包好的应用实际点按“加到时间线”（搜索结果与手机选择结果两处），看片段是否追加、时长是否按 probe/默认值填对；`TAURI_SIGNING_PRIVATE_KEY` Secret 仍需用户贴进仓库 Secrets，之后把工作流三处 `includeUpdaterJson` 改 `true`，打 tag 验证 `latest.json` 与 `.sig`；`APPLE_CERTIFICATE` Secret 仍是无效数据，待用户决定替换或删除。
+
+## 下一步最优先（2026-11-28，PUSH-37 之后，音乐库 8 首）
 
 1. 等用户把 `TAURI_SIGNING_PRIVATE_KEY` 贴进仓库 Secrets 后，`includeUpdaterJson` 改 `true`，打 tag 验证 `latest.json` 与 `.sig`，并在真机 Tauri 应用内点按验证检查更新全流程。
-2. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择（可从 dev 预发布下载对应平台产物）；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器与 content:// 复制 + 自动入索引（含云端选取）。
+2. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择与“加到时间线”（可从 dev 预发布下载对应平台产物）；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器与 content:// 复制 + 自动入索引 + 一键加到时间线（含云端选取）。
 3. 签名证书仍需用户决定：`APPLE_CERTIFICATE` Secret 当前是无效数据——要么替换为真实 Developer ID `.p12` 的 base64（+ 密码与 `APPLE_SIGNING_IDENTITY` 一起核对），要么删掉该 Secret（工作流已兜底，未签名也可发版）；正式版 `v0.1.0` 的发版时机由用户决定。
-4. 移动端下一步可选：前端把已复制并入索引的文件直接挂到时间线片段上（一键“加到时间线”），或处理 Dependabot 的两个依赖大版本升级（vite 6.4.1→8.3.8、typescript 5.9.3→7.0.2，Issue #4、#5）。
+4. 可选下一步：处理 Dependabot 的三个依赖升级（vite 6.4.1→8.3.8、typescript 5.9.3→7.0.2、puppeteer-core 24.43.1→25.18.1，Issue #4、#5、#6），均为大版本升级，需逐个验证构建与 e2e；或给已加到时间线的片段加“从时间线移除”按钮。
