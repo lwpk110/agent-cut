@@ -153,9 +153,47 @@ mod tests {
     #[test]
     fn search_is_local_and_case_insensitive() {
         let mut lib = MediaLibrary::new();
-        lib.items.push(MediaItem::new(PathBuf::from("/x/青溪雪夜.webp")));
-        lib.items.push(MediaItem::new(PathBuf::from("/x/other.mp4")));
+        lib.items
+            .push(MediaItem::new(PathBuf::from("/x/青溪雪夜.webp")));
+        lib.items
+            .push(MediaItem::new(PathBuf::from("/x/other.mp4")));
         assert_eq!(lib.search("青溪").len(), 1);
         assert_eq!(lib.search("OTHER").len(), 1);
+    }
+
+    #[test]
+    fn kind_by_extension_is_case_insensitive() {
+        assert_eq!(MediaKind::from_path("A.MP4"), MediaKind::Video);
+        assert_eq!(MediaKind::from_path("B.WEBP"), MediaKind::Image);
+        assert_eq!(MediaKind::from_path("C.MP3"), MediaKind::Audio);
+        assert_eq!(MediaKind::from_path("D.JPG"), MediaKind::Image);
+    }
+
+    #[test]
+    fn search_empty_query_returns_all() {
+        let mut lib = MediaLibrary::new();
+        lib.items.push(MediaItem::new(PathBuf::from("/x/a.mp4")));
+        lib.items.push(MediaItem::new(PathBuf::from("/x/b.webp")));
+        assert_eq!(lib.search("").len(), 2);
+        let empty = MediaLibrary::new();
+        assert_eq!(empty.search("a").len(), 0);
+    }
+
+    #[test]
+    fn missing_path_does_not_panic_and_stays_unprobed() {
+        // MediaItem::new never touches the filesystem: it only
+        // classifies by extension, so a missing path is safe.
+        let item = MediaItem::new(PathBuf::from("/does/not/exist/clip.MP4"));
+        assert_eq!(item.kind, MediaKind::Video);
+        assert_eq!(item.size_bytes, None);
+        assert!(item.probe.is_none());
+    }
+
+    #[test]
+    fn add_root_dedups() {
+        let mut lib = MediaLibrary::new();
+        lib.add_root(PathBuf::from("/x"));
+        lib.add_root(PathBuf::from("/x"));
+        assert_eq!(lib.roots.len(), 1);
     }
 }

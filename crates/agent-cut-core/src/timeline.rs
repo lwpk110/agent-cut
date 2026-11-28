@@ -148,12 +148,12 @@ impl Timeline {
             if c.src.trim().is_empty() {
                 return Err(TimelineError::EmptyClipSrc(i));
             }
-            if !(c.duration > 0.0) || !c.duration.is_finite() {
+            if c.duration <= 0.0 || !c.duration.is_finite() {
                 return Err(TimelineError::BadClipDuration(i, c.duration));
             }
         }
         for (i, t) in self.transitions.iter().enumerate() {
-            if !(t.duration > 0.0) || !t.duration.is_finite() {
+            if t.duration <= 0.0 || !t.duration.is_finite() {
                 return Err(TimelineError::BadTransition(i, t.duration));
             }
             // A transition joins clip i and clip i+1; it must be
@@ -174,7 +174,12 @@ impl Timeline {
             }
         }
         for (i, s) in self.subtitles.iter().enumerate() {
-            if !(s.start < s.end) {
+            if s.start >= s.end
+                || !s.start.is_finite()
+                || !s.end.is_finite()
+                || s.start < 0.0
+                || s.end > self.total_duration()
+            {
                 return Err(TimelineError::BadSubtitle(i, s.start, s.end));
             }
         }
@@ -202,11 +207,7 @@ impl Timeline {
             .iter()
             .enumerate()
             .map(|(i, c)| {
-                let cap = c
-                    .caption
-                    .as_deref()
-                    .unwrap_or("")
-                    .trim();
+                let cap = c.caption.as_deref().unwrap_or("").trim();
                 if cap.is_empty() {
                     format!("{}: {} ({:.1}s)", i + 1, c.src, c.duration)
                 } else {
@@ -256,5 +257,90 @@ mod tests {
             subtitles: vec![],
         };
         assert!(t.validate().is_err());
+    }
+
+    fn base_timeline() -> Timeline {
+        Timeline {
+            title: "x".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            clips: vec![
+                Clip {
+                    src: "a.webp".into(),
+                    duration: 3.0,
+                    caption: None,
+                },
+                Clip {
+                    src: "b.webp".into(),
+                    duration: 3.0,
+                    caption: None,
+                },
+            ],
+            transitions: vec![Transition {
+                kind: TransitionKind::Fade,
+                duration: 0.5,
+            }],
+            bgm: None,
+            subtitles: vec![],
+        }
+    }
+
+    #[test]
+    fn rejects_zero_duration_clip() {
+        let mut t = base_timeline();
+        t.clips[0].duration = 0.0;
+        assert!(matches!(
+            t.validate(),
+            Err(TimelineError::BadClipDuration(0, _))
+        ));
+    }
+
+    #[test]
+    fn rejects_subtitle_out_of_bounds() {
+        // Total is 3 + 3 - 0.5 = 5.5, so end 6.0 is out of bounds.
+        let mut t = base_timeline();
+        t.subtitles = vec![Subtitle {
+            start: 0.0,
+            end: 6.0,
+            text: "越界".into(),
+        }];
+        assert!(t.validate().is_err());
+        // Negative start is also out of bounds.
+        let mut t2 = base_timeline();
+        t2.subtitles = vec![Subtitle {
+            start: -1.0,
+            end: 1.0,
+            text: "负数".into(),
+        }];
+        assert!(t2.validate().is_err());
+        // Start after end is rejected too.
+        let mut t3 = base_timeline();
+        t3.subtitles = vec![Subtitle {
+            start: 3.0,
+            end: 2.0,
+            text: "倒序".into(),
+        }];
+        assert!(t3.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_transition_longer_than_clip() {
+        let mut t = base_timeline();
+        t.transitions[0].duration = 3.0;
+        assert!(matches!(
+            t.validate(),
+            Err(TimelineError::BadTransition(0, _))
+        ));
+    }
+
+    #[test]
+    fn rejects_illegal_aspect() {
+        let json = r#"{
+            "title": "x",
+            "aspect": "4:3",
+            "fps": 30,
+            "clips": [{"src": "a.webp", "duration": 3}]
+        }"#;
+        assert!(Timeline::from_json(json).is_err());
     }
 }

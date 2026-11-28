@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/agent-cut-core",
+    "crates/agent-cut-mcp",
     "apps/agent-cut/src-tauri",
 ]
 resolver = "2"
@@ -9,8 +10,6 @@ resolver = "2"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-authors = ["lwpk110"]
-description = "Agent-native video editor: user-configurable LLM, local-first, user controls the timeline."
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
