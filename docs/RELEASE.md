@@ -28,10 +28,33 @@
 - 移动端：Android（`cargo tauri android build`）、iOS（`cargo tauri ios build`，仅 macOS 机器）。
 - 打包前必须先装好对应平台的系统依赖和 SDK，Linux 依赖见 `STATUS.md`，移动端目前走 CI，不在本地装全套 SDK。
 
+## Linux 首次打包实录（2026-11-28，v0.1.0）
+
+命令：`cd apps/agent-cut && npm run tauri build`（先跑 `npm run build`，再编 Rust release，最后打包）。
+
+产物（`target/release/bundle/`，产物本身不进仓库）：
+
+| 产物 | 大小 | SHA256 |
+| --- | --- | --- |
+| `agent-cut_0.1.0_amd64.deb` | 2,995,818 字节 | `c5772a1473d65d22fbfe79819354805a2dc6641015c27ed61d9dcf287ed1de55` |
+| `agent-cut-0.1.0-1.x86_64.rpm` | 3,000,731 字节 | `b0708549073c0b60acfe0ac1da0aa5d36b94cf20878119e70b3d3db3dd3f4174` |
+| `agent-cut_0.1.0_amd64.AppImage` | 81,644,024 字节 | `79e4fa8ce08056e9136e763dbc32a7579c0c0cb4637c7b1b4553fd20a356359e` |
+
+冒烟：.deb 解包后 `ldd` 无缺失依赖，`xvfb-run` 下启动 25 秒不退出，仅两条可预期的 libEGL DRI3 警告（无头无 GPU）；AppImage 解包后 AppRun 同样 25 秒稳定运行，AppDir 内含 agent-cut.png 与 .desktop。`.deb` 依赖：`libwebkit2gtk-4.1-0, libgtk-3-0`。
+
+构建中修掉的三处问题（再遇到按此处理，不要反复试同一种失败）：
+
+1. Tauri 版本不一致：Rust crate 2.12.7 与 npm `@tauri-apps/api` 2.9.0 主次版本不同，`tauri build` 直接拒绝。修法：npm 侧升到 api 2.12.5 / cli 2.12.6，与 crate 同属 2.12。
+2. 缺系统 dev 包：先是 `libdbus-sys` 构建脚本 panic（缺 `libdbus-1-dev`），随后链接找不到 `-lgtk-3` 等（5 个 dev 包的 `.so` 都缺）。修法：装 `libdbus-1-dev` 与 `libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`libsoup-3.0-dev`、`librsvg2-dev`、`libayatana-appindicator3-dev`。其中 `libzstd-dev` 依赖的 `libzstd1 (= 1.5.5+dfsg2-2build1.1)` 与系统 `+hatch2` 版冲突：把 `libzstd-dev` 的 .deb 下载后重打包，把依赖放宽为 `>=` 再安装，系统 lib 不降级。另注意：构建中途 dpkg 锁可能被系统自身的 os-intent 回放进程占用，等它结束再装。
+3. AppImage 打包 panic `couldn't find a square icon`：原因是 `tauri.conf.json` 未声明 `bundle.icon`，打包器根本没发现 `src-tauri/icons/`（.deb 数据目录里一个图标都没有）。修法：跑 `npx tauri icon src-tauri/icons/icon.png` 生成完整图标集（52 个文件），并在 `tauri.conf.json` 的 `bundle.icon` 里显式列出 6 个主图标。
+
 ## 签名说明（目前是占位，未实际跑）
 
-- macOS：需要 Apple Developer ID 证书，应用要签名并 notarize，否则 Gatekeeper 会拦。证书和密码只放 CI secrets，不进仓库。
-- Windows：需要 Authenticode 签名，否则 SmartScreen 会警告。证书只放 CI secrets。
-- Linux：AppImage / `.deb` / `.rpm` 没有统一签名机构，发版时附校验和（SHA256）。
+发版前按平台准备证书，证书与密码只放 CI secrets，不进仓库、不写进日志。
+
+- Linux：AppImage / `.deb` / `.rpm` 没有统一签名机构，发版时附 SHA256 校验和（见上表）。
+- macOS：需要 Apple Developer 账号的 Developer ID Application 证书（在钥匙串里），`tauri.conf.json` 的 `bundle.macos.signingIdentity` 填证书名；随后用 `xcrun notarytool` 做 notarize，CI secrets 放 `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID`。否则 Gatekeeper 会拦。
+- Windows：需要 Authenticode 证书（OV / EV，向 CA 购买），证书导入构建机证书库后，在 `tauri.conf.json` 的 `bundle.windows` 里配 `certificateThumbprint`（证书指纹）、`digestAlgorithm` 与 `timestampUrl`；或把 pfx 与密码放 CI secrets 交给构建步骤签名。否则 SmartScreen 会警告。
+- 自动更新器：接 Tauri updater 之前先跑 `tauri signer generate` 生成密钥对，私钥放 CI secret `TAURI_SIGNING_PRIVATE_KEY`（另加 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），公钥写进 `tauri.conf.json` 的 `bundle.plugins.updater.pubkey`，发版时附 `.sig` 签名文件。密钥对一旦生成不要换，换了旧版就认不出新版。
 - Android / iOS：需要应用商店的签名证书和 provisioning，同样只放 CI secrets。
 - 在签名接通之前，release 工作流只做校验和打包说明，不产出已签名的安装包。不要为了赶发版把证书或密码写进仓库或日志。
