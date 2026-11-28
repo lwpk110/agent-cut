@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 十件事：
+// 十一件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -32,6 +32,10 @@
 //     切成两段（各为原时长一半），片段数 4 → 5，第 2、3 行
 //     素材相同、时长各为原时长一半，总时长不变（片段时长
 //     之和不变，转场列表不新增；放在批量测试之后）。
+// 11. 批量缩放片段时长：在批量条里填倍数 0.5 点「按比例缩放」，
+//     每行时长都变成原来的一半（四舍五入到 0.1 秒），行数不
+//     变，总时长按“各片段时长之和 − 转场重叠”同步变化；再
+//     填 0 点按钮，总时长不变并给出提示（放在分割测试之后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -469,6 +473,71 @@ async function main() {
         secondDurAfterSplit === splitDur / 2 &&
         thirdDurAfterSplit === splitDur / 2,
       `片段行 ${rowsBeforeSplit} → ${rowsAfterSplit}，第 2、3 行同为 ${splitSrc}、时长 ${secondDurAfterSplit}/${thirdDurAfterSplit} 秒（原 ${splitDur} 秒一半），总时长 ${totalBeforeSplit} → ${totalAfterSplit}（不变）`,
+    );
+
+    // 11. 批量缩放片段时长：填倍数 0.5 点「按比例缩放」，每行
+    //     时长都变成原来的一半（四舍五入到 0.1 秒），行数不变，
+    //     总时长按“各片段时长之和 − 转场重叠”同步变化；再填 0
+    //     点按钮，总时长不变并给出提示。期望值按改前各行时长
+    //     与转场重叠动态算，不写死。
+    const setScale = (value) =>
+      page.$eval(
+        "#batch-scale-input",
+        (input, v) => {
+          const setter = Object.getOwnPropertyDescriptor(
+            window.HTMLInputElement.prototype,
+            "value",
+          ).set;
+          setter.call(input, v);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        },
+        value,
+      );
+    const scaleBtn = await page.$("#batch-scale-btn");
+    await scaleBtn.scrollIntoView();
+    const rowsBeforeScale = await page.$$eval("#clip-rows tr", (rows) => rows.length);
+    const dursBeforeScale = await page.$$eval(
+      'input[data-field="duration"]',
+      (inputs) => inputs.map((input) => Number(input.value)),
+    );
+    const totalBeforeScale = await page.$eval("#total-duration", (e) => e.textContent);
+    const overlapBeforeScale = await page.$$eval('input[data-transition]', (inputs) =>
+      inputs.reduce((sum, input) => sum + Number(input.value), 0),
+    );
+    await setScale("0.5");
+    await page.click("#batch-scale-btn");
+    // 每行时长 × 0.5（四舍五入到 0.1 秒）：总时长 = 缩放后各行
+    // 时长之和 − 转场重叠。
+    const scaledDurs = dursBeforeScale.map((d) => Math.round(d * 0.5 * 10) / 10);
+    const expectedScaleTotal = `${(scaledDurs.reduce((a, b) => a + b, 0) - overlapBeforeScale).toFixed(1)} 秒`;
+    await page.waitForFunction(
+      (expected) => document.querySelector("#total-duration")?.textContent === expected,
+      { timeout: 5000 },
+      expectedScaleTotal,
+    );
+    const rowsAfterScale = await page.$$eval("#clip-rows tr", (rows) => rows.length);
+    const totalAfterScale = await page.$eval("#total-duration", (e) => e.textContent);
+    const dursAfterScale = await page.$$eval(
+      'input[data-field="duration"]',
+      (inputs) => inputs.map((input) => Number(input.value)),
+    );
+    const metaAfterScale = await page.$eval("#meta-summary", (e) => e.textContent);
+    // 非法输入：填 0 点按钮后总时长不变，并给出提示。
+    await setScale("0");
+    await page.click("#batch-scale-btn");
+    await sleep(700);
+    const totalAfterScaleZero = await page.$eval("#total-duration", (e) => e.textContent);
+    const scaleMsgZero = await page.$eval("#batch-msg", (e) => e.textContent);
+    record(
+      "批量缩放片段时长",
+      rowsAfterScale === rowsBeforeScale &&
+        totalAfterScale === expectedScaleTotal &&
+        dursAfterScale.length === dursBeforeScale.length &&
+        dursAfterScale.every((v, i) => v === scaledDurs[i]) &&
+        metaAfterScale.includes(`${rowsBeforeScale} 个片段`) &&
+        totalAfterScaleZero === totalAfterScale &&
+        scaleMsgZero.includes("大于 0"),
+      `倍数 0.5：片段行 ${rowsBeforeScale} → ${rowsAfterScale}，每行时长 ${dursBeforeScale.join("/")} → ${dursAfterScale.join("/")}，总时长 ${totalBeforeScale} → ${totalAfterScale}（期望 ${expectedScaleTotal}，转场重叠 ${overlapBeforeScale} 秒）；填 0 后总时长 ${totalAfterScaleZero}、提示“${scaleMsgZero}”`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});

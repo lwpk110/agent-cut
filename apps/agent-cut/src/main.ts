@@ -1,6 +1,6 @@
 // agent-cut 时间轴前端（深色编辑器布局）。
 //
-// 做十三件事：
+// 做十四件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
@@ -42,6 +42,14 @@
 //     （片段时长之和不变，转场列表不新增，只计前 n−1 个重叠）；
 //     切后两段若不大于相邻转场时长，校验会按后端同规则报错，
 //     由用户自己改转场，这里不自动改转场。
+// 14. 批量缩放片段时长：片段表上方输入一个倍数，点「按比例
+//     缩放」把全部片段的 duration 都乘以该倍数（先停预览，改
+//     时长会让预览序号错位），刷新片段表、总时长、轨道并触发
+//     重校验；倍数 ≤ 0 或非数字时不做任何事，只给一句提示，
+//     不静默截断、不自动修正；缩放后四舍五入到 0.1 秒（避免
+//     浮点尾巴），若有片段被缩到 0 秒则整批拒绝并提示换更大
+//     倍数；新时长若不大于转场时长，校验会按后端同规则报错，
+//     由用户自己改转场。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -399,6 +407,9 @@ function renderShell(): void {
               <label for="batch-duration-input">批量改时长</label>
               <input id="batch-duration-input" type="number" min="0.1" step="0.1" value="3" aria-label="批量设置片段时长（秒）" /> 秒
               <button id="batch-all-btn" type="button" class="mini">全部设为此时长</button>
+              <label for="batch-scale-input">按比例缩放</label>
+              <input id="batch-scale-input" type="number" min="0.1" step="0.1" value="1" aria-label="批量缩放片段时长倍数" /> 倍
+              <button id="batch-scale-btn" type="button" class="mini">按比例缩放</button>
               <span id="batch-msg" class="hint"></span>
             </div>
             <div class="table-wrap">
@@ -1109,6 +1120,41 @@ function setAllClipDurations(): void {
   scheduleValidation();
 }
 
+/** 批量缩放片段时长：把全部片段的 duration 都乘以批量缩放
+ *  输入框里的倍数，四舍五入到 0.1 秒（避免浮点尾巴）。先停
+ *  预览（预览按序号推进，改时长会错位），再刷新片段表、总
+ *  时长、轨道并触发重校验。倍数 ≤ 0 或非数字时不做任何事，
+ *  只在批量条上给一句提示，不静默截断、不自动修正；若有片
+ *  段按该倍数缩放后会变成 0 秒，整批拒绝并提示换更大的倍数
+ *  （不写 0 秒片段进时间线）；新时长若不大于转场时长，本地
+ *  校验会按后端同规则报错，由用户自己去改转场时长，这里不
+ *  自动改转场。 */
+function scaleAllClipDurations(): void {
+  if (!timeline) return;
+  const msg = el("batch-msg");
+  const factor = Number(el<HTMLInputElement>("batch-scale-input").value);
+  if (!Number.isFinite(factor) || factor <= 0) {
+    msg.textContent = "请输入大于 0 的缩放倍数。";
+    return;
+  }
+  const scaled = timeline.clips.map(
+    (clip) => Math.round(clip.duration * factor * 10) / 10,
+  );
+  if (scaled.some((d) => d <= 0)) {
+    msg.textContent = "缩放后有片段时长会变成 0 秒，请用更大的倍数。";
+    return;
+  }
+  msg.textContent = "";
+  stopPreview();
+  timeline.clips.forEach((clip, i) => {
+    clip.duration = scaled[i];
+  });
+  renderClips();
+  renderMeta();
+  renderTrack();
+  scheduleValidation();
+}
+
 function renderMedia(): void {
   el("media-roots").textContent =
     mediaRoots.length === 0
@@ -1666,6 +1712,9 @@ function wireEvents(): void {
 
   // 批量设置片段时长：点「全部设为此时长」把全部片段改成输入值。
   el("batch-all-btn").addEventListener("click", () => setAllClipDurations());
+
+  // 批量缩放片段时长：点「按比例缩放」把全部片段时长乘以输入倍数。
+  el("batch-scale-btn").addEventListener("click", () => scaleAllClipDurations());
 
   el("subtitle-rows").addEventListener("input", (e) => {
     if (!timeline) return;
