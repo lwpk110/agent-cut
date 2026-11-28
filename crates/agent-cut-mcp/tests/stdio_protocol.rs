@@ -1,13 +1,15 @@
 //! End-to-end test of the MCP server over stdio: spawn the real
-//! binary, speak JSON-RPC 2.0, and check the four tools.
+//! binary, speak JSON-RPC 2.0, and check the six tools.
 //!
 //! Covers: initialize handshake, tools/list, and tools/call for
 //! validate_timeline (valid + invalid), plan_render (argv starts
 //! with ffmpeg), render (unconfirmed refuses, confirmed 0.5 s
 //! timeline really renders), search_media (empty index returns
-//! an empty list, with and without a kind filter), and
+//! an empty list, with and without a kind filter),
 //! add_media_root (missing path refused, real folder indexed
-//! and then searchable).
+//! and then searchable), and add_media_file (missing path
+//! refused, one real file indexed, searchable, and re-adding
+//! reports already_indexed).
 
 use serde_json::{json, Value};
 use std::{
@@ -152,7 +154,7 @@ fn stdio_initialize_list_and_call_all_three_tools() {
     assert!(init_result["capabilities"]["tools"].is_object());
     client.notify("notifications/initialized", json!({}));
 
-    // tools/list: the five tools, in stable order
+    // tools/list: the six tools, in stable order
     let list = client.call(2, "tools/list", json!({}));
     let tools = tool_result(&list)["tools"]
         .as_array()
@@ -168,7 +170,8 @@ fn stdio_initialize_list_and_call_all_three_tools() {
             "plan_render",
             "render",
             "search_media",
-            "add_media_root"
+            "add_media_root",
+            "add_media_file"
         ]
     );
     for tool in tools {
@@ -341,8 +344,56 @@ fn stdio_initialize_list_and_call_all_three_tools() {
     );
     let _ = std::fs::remove_dir_all(&media_dir);
 
+    // add_media_file: missing path is refused, nothing indexed
+    let missing_file = call_tool(
+        &mut client,
+        14,
+        "add_media_file",
+        json!({"path": "/does/not/exist/agent-cut-test.mp4"}),
+    );
+    assert_eq!(tool_result(&missing_file)["isError"], json!(true));
+    assert_eq!(structured(&missing_file)["ok"], json!(false));
+
+    // add_media_file: one real file is indexed and searchable,
+    // and re-adding it reports already_indexed
+    let single_dir =
+        std::env::temp_dir().join(format!("agent-cut-mcp-stdio-file-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&single_dir);
+    std::fs::create_dir_all(&single_dir).expect("create single-file temp dir");
+    let single = single_dir.join("solo.mp4");
+    std::fs::write(&single, b"12345").expect("write single fixture");
+    let one = call_tool(
+        &mut client,
+        15,
+        "add_media_file",
+        json!({"path": single.to_string_lossy()}),
+    );
+    assert_eq!(tool_result(&one)["isError"], json!(false));
+    assert_eq!(structured(&one)["ok"], json!(true));
+    assert_eq!(structured(&one)["kind"], json!("video"));
+    assert_eq!(structured(&one)["size_bytes"], json!(5));
+    assert_eq!(structured(&one)["already_indexed"], json!(false));
+    assert_eq!(structured(&one)["total_items"], json!(3));
+    let found_one = call_tool(&mut client, 16, "search_media", json!({"query": "solo"}));
+    assert_eq!(tool_result(&found_one)["isError"], json!(false));
+    assert_eq!(
+        structured(&found_one)["items"].as_array().unwrap().len(),
+        1,
+        "single indexed file must be searchable: {found_one}"
+    );
+    let again = call_tool(
+        &mut client,
+        17,
+        "add_media_file",
+        json!({"path": single.to_string_lossy()}),
+    );
+    assert_eq!(tool_result(&again)["isError"], json!(false));
+    assert_eq!(structured(&again)["already_indexed"], json!(true));
+    assert_eq!(structured(&again)["total_items"], json!(3));
+    let _ = std::fs::remove_dir_all(&single_dir);
+
     // unknown tool: protocol error, not a tool result
-    let unknown = call_tool(&mut client, 14, "no_such_tool", json!({}));
+    let unknown = call_tool(&mut client, 18, "no_such_tool", json!({}));
     assert_eq!(unknown["error"]["code"], json!(-32601));
 
     client.shutdown();

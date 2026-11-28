@@ -159,6 +159,39 @@ impl MediaLibrary {
         report
     }
 
+    /// Index one file the user chose (a picked photo, a copied
+    /// import, a single clip). The file must exist and classify
+    /// as video / image / audio by extension; anything else is
+    /// an error, not a silent skip — the caller chose this one
+    /// file on purpose, so a wrong type must be reported, not
+    /// hidden. Indexing is idempotent: adding a path that is
+    /// already indexed returns the existing item with
+    /// `added = false` and changes nothing. `size_bytes` is
+    /// filled from the filesystem when readable.
+    ///
+    /// Returns `(item, added)`.
+    pub fn add_file(&mut self, path: PathBuf) -> Result<(MediaItem, bool), String> {
+        if !path.is_file() {
+            return Err(format!("不是已存在的文件，无法索引: {}", path.display()));
+        }
+        let mut item = MediaItem::new(path);
+        if item.kind == MediaKind::Unknown {
+            return Err(format!(
+                "无法识别为视频 / 图片 / 音频，无法索引: {}",
+                item.path.display()
+            ));
+        }
+        if let Some(existing) = self.items.iter().find(|i| i.path == item.path) {
+            return Ok((existing.clone(), false));
+        }
+        if let Ok(meta) = std::fs::metadata(&item.path) {
+            item.size_bytes = Some(meta.len());
+        }
+        self.items.push(item.clone());
+        self.items.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok((item, true))
+    }
+
     /// Filter the local index by a case-insensitive substring
     /// over the file name. Pure in-memory search, no network.
     pub fn search(&self, query: &str) -> Vec<&MediaItem> {
@@ -369,6 +402,45 @@ mod tests {
         let again = lib.add_root_and_index(root.clone());
         assert_eq!(lib.roots.len(), 1);
         assert_eq!(again.indexed, 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn add_file_indexes_one_file_with_size_and_dedups() {
+        let root = media_tree("addfile");
+        let file = root.join("a.mp4");
+        std::fs::write(&file, b"12345").unwrap();
+        let mut lib = MediaLibrary::new();
+        let (item, added) = lib.add_file(file.clone()).unwrap();
+        assert!(added);
+        assert_eq!(item.kind, MediaKind::Video);
+        assert_eq!(item.size_bytes, Some(5));
+        assert_eq!(lib.items.len(), 1);
+        // Adding the same file again returns the existing item.
+        let (again, added2) = lib.add_file(file.clone()).unwrap();
+        assert!(!added2);
+        assert_eq!(again.path, file);
+        assert_eq!(lib.items.len(), 1);
+        // Searchable right away.
+        assert_eq!(lib.search("a.mp4").len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn add_file_rejects_missing_dir_and_unknown_type() {
+        let mut lib = MediaLibrary::new();
+        assert!(lib
+            .add_file(PathBuf::from("/does/not/exist/agent-cut-test.mp4"))
+            .is_err());
+        let root = media_tree("addfile-bad");
+        assert!(
+            lib.add_file(root.clone()).is_err(),
+            "a directory is not a file"
+        );
+        let txt = root.join("d.txt");
+        let err = lib.add_file(txt).unwrap_err();
+        assert!(err.contains("无法识别"), "error was: {err}");
+        assert_eq!(lib.items.len(), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -11,7 +11,8 @@
 //     浏览器预览下检查更新不可用，只显示提示，不联网。
 //  6. 手机相册选择（移动端）：系统选择器只返回用户选中的文件，
 //     不是路径的链接（Android 的 content:// 等）自动复制到应用
-//     私有目录，成功后就地换成本地路径供渲染使用。
+//     私有目录，成功后就地换成本地路径并自动加入媒体索引供搜索，
+//     失败的保留原样并汇总提示。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -992,8 +993,10 @@ function renderPickResult(): void {
  *  桌面端后端直接返回中文错误原文，浏览器预览下提示不可用，
  *  两种情况都不静默失败。选完后把不是路径的条目（Android 的
  *  content:// 链接等）逐个调 copy_mobile_media_to_local 复制
- *  到应用私有目录，成功后就地换成本地路径，失败的保留原样并
- *  在上方汇总提示。 */
+ *  到应用私有目录，成功后就地换成本地路径，并调 add_media_file
+ *  把复制好的文件加入媒体索引（可在媒体搜索中找到；无扩展名
+ *  的 .bin 复制件无法识别类型时不入索引，但仍可用于渲染），
+ *  失败的保留原样并在上方汇总提示。 */
 async function runPickMobileMedia(): Promise<void> {
   const res = await callTauriChecked<PickedMedia[]>("pick_mobile_media", {});
   updateTauriBadge();
@@ -1010,6 +1013,8 @@ async function runPickMobileMedia(): Promise<void> {
     pickCopyNote = null;
     let copied = 0;
     let failed = 0;
+    let indexed = 0;
+    let unindexed = 0;
     for (const m of pickedMedia) {
       if (m.is_path) continue;
       const copy = await callTauriChecked<LocalCopy>("copy_mobile_media_to_local", {
@@ -1019,15 +1024,28 @@ async function runPickMobileMedia(): Promise<void> {
         m.display = copy.value.local_path;
         m.is_path = true;
         copied += 1;
+        const added = await callTauriChecked<MediaItem>("add_media_file", {
+          path: copy.value.local_path,
+        });
+        if (added.ok) indexed += 1;
+        else unindexed += 1;
       } else {
         failed += 1;
       }
     }
     if (copied > 0 || failed > 0) {
+      const indexNote =
+        indexed > 0
+          ? `其中 ${indexed} 个已加入媒体索引，可在媒体搜索中找到。`
+          : "";
+      const unindexedNote =
+        unindexed > 0
+          ? `（${unindexed} 个因无法识别文件类型未加入索引，但文件已在本地，可直接用于渲染。）`
+          : "";
       pickCopyNote =
         failed === 0
-          ? `已把 ${copied} 个手机链接复制到本地，可用于渲染。`
-          : `已复制 ${copied} 个，${failed} 个复制失败（仍显示为链接，无法用于渲染）。`;
+          ? `已把 ${copied} 个手机链接复制到本地，可用于渲染。${indexNote}${unindexedNote}`
+          : `已复制 ${copied} 个，${failed} 个复制失败（仍显示为链接，无法用于渲染）。${indexNote}${unindexedNote}`;
     }
   }
   renderPickResult();

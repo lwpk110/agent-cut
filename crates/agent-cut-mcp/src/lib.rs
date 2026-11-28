@@ -1,6 +1,6 @@
 //! agent-cut-mcp: MCP server for agent-cut (rmcp, stdio transport).
 //!
-//! This crate defines the five tools agent-cut exposes to an
+//! This crate defines the six tools agent-cut exposes to an
 //! MCP client, with their JSON Schemas, and implements them by
 //! calling into `agent-cut-core`:
 //! - `validate_timeline` -> `Timeline::from_json` + `validate`
@@ -9,6 +9,8 @@
 //! - `search_media` -> `MediaLibrary::search` (local only)
 //! - `add_media_root` -> `MediaLibrary::add_root_and_index`
 //!   (indexes one user-chosen folder, local only)
+//! - `add_media_file` -> `MediaLibrary::add_file`
+//!   (indexes one user-chosen file, local only)
 //!
 //! The wire protocol lives in [`server::AgentCutServer`]:
 //! an rmcp `ServerHandler` served over stdio by the binary in
@@ -46,8 +48,9 @@ fn object_schema(properties: Value, required: &[&str]) -> Value {
     })
 }
 
-/// The five tools agent-cut exposes. Order is stable:
-/// validate, plan, render (confirm-gated), search, add root.
+/// The six tools agent-cut exposes. Order is stable:
+/// validate, plan, render (confirm-gated), search, add root,
+/// add file.
 pub fn list_tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -127,6 +130,19 @@ pub fn list_tools() -> Vec<Tool> {
                     "path": {
                         "type": "string",
                         "description": "本地文件夹路径，必须存在且为目录。"
+                    }
+                }),
+                &["path"],
+            ),
+        },
+        Tool {
+            name: "add_media_file",
+            description: "把单个本地文件加入媒体索引：按扩展名识别为视频 / 图片 / 音频，重复添加返回已索引条目不重复。非媒体文件会报错而不是静默跳过。只索引用户明确给出的文件，不联网、不上传。",
+            input_schema: object_schema(
+                json!({
+                    "path": {
+                        "type": "string",
+                        "description": "本地文件路径，必须存在且为文件。"
                     }
                 }),
                 &["path"],
@@ -291,12 +307,35 @@ pub fn add_media_root_json(library: &mut MediaLibrary, path: &str) -> Result<Val
     }))
 }
 
+/// Add one user-chosen file to the media index.
+///
+/// The file must exist and classify as video / image / audio
+/// by extension, otherwise this returns `Err` (a wrong type
+/// is reported, not silently skipped — the caller chose this
+/// one file on purpose). Re-adding an indexed file returns
+/// the existing item with `already_indexed: true`. Returns
+/// `{"ok": true, "path": …, "kind": …, "size_bytes": …,
+/// "already_indexed": …, "total_items": …}`. Local only, no
+/// network.
+pub fn add_media_file_json(library: &mut MediaLibrary, path: &str) -> Result<Value, String> {
+    use std::path::Path;
+    let (item, added) = library.add_file(Path::new(path).to_path_buf())?;
+    Ok(json!({
+        "ok": true,
+        "path": item.path.to_string_lossy(),
+        "kind": item.kind,
+        "size_bytes": item.size_bytes,
+        "already_indexed": !added,
+        "total_items": library.items.len(),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn lists_five_tools_in_stable_order() {
+    fn lists_six_tools_in_stable_order() {
         assert_eq!(
             tool_names(),
             vec![
@@ -304,7 +343,8 @@ mod tests {
                 "plan_render",
                 "render",
                 "search_media",
-                "add_media_root"
+                "add_media_root",
+                "add_media_file"
             ]
         );
     }
@@ -324,6 +364,8 @@ mod tests {
         assert_eq!(search["required"], json!(["query"]));
         let add_root = tool_schema("add_media_root").unwrap();
         assert_eq!(add_root["required"], json!(["path"]));
+        let add_file = tool_schema("add_media_file").unwrap();
+        assert_eq!(add_file["required"], json!(["path"]));
         assert!(tool_schema("no_such_tool").is_none());
     }
 
@@ -528,6 +570,50 @@ mod tests {
         std::fs::write(&file, b"").unwrap();
         assert!(add_media_root_json(&mut lib, &file.to_string_lossy()).is_err());
         let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn add_media_file_json_indexes_one_file_and_dedups() {
+        use agent_cut_core::media::MediaLibrary;
+
+        let dir =
+            std::env::temp_dir().join(format!("agent-cut-mcp-add-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("clip.mp4");
+        std::fs::write(&file, b"12345").unwrap();
+        let mut lib = MediaLibrary::new();
+        let out = add_media_file_json(&mut lib, &file.to_string_lossy()).unwrap();
+        assert_eq!(out["ok"], json!(true));
+        assert_eq!(out["kind"], json!("video"));
+        assert_eq!(out["size_bytes"], json!(5));
+        assert_eq!(out["already_indexed"], json!(false));
+        assert_eq!(out["total_items"], json!(1));
+        // Searchable right away, and re-adding dedups.
+        let found = search_media_json(&lib, "clip", None).unwrap();
+        assert_eq!(found["items"].as_array().unwrap().len(), 1);
+        let again = add_media_file_json(&mut lib, &file.to_string_lossy()).unwrap();
+        assert_eq!(again["already_indexed"], json!(true));
+        assert_eq!(again["total_items"], json!(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn add_media_file_json_rejects_missing_and_non_media() {
+        use agent_cut_core::media::MediaLibrary;
+        let mut lib = MediaLibrary::new();
+        let err = add_media_file_json(&mut lib, "/does/not/exist/agent-cut-test.mp4").unwrap_err();
+        assert!(err.contains("无法索引"), "error was: {err}");
+        let dir =
+            std::env::temp_dir().join(format!("agent-cut-mcp-add-file-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let txt = dir.join("notes.txt");
+        std::fs::write(&txt, b"").unwrap();
+        assert!(add_media_file_json(&mut lib, &txt.to_string_lossy()).is_err());
+        assert!(add_media_file_json(&mut lib, &dir.to_string_lossy()).is_err());
+        assert_eq!(lib.items.len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

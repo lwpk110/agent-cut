@@ -1,9 +1,10 @@
 //! rmcp `ServerHandler` implementation for agent-cut.
 //!
 //! Served over stdio by the binary (`src/main.rs`). No socket,
-//! no network. The five tools delegate to the handlers in
+//! no network. The six tools delegate to the handlers in
 //! `crate` (`validate_timeline_report`, `plan_render_json`,
-//! `render_json`, `search_media_json`, `add_media_root_json`),
+//! `render_json`, `search_media_json`, `add_media_root_json`,
+//! `add_media_file_json`),
 //! which call into `agent-cut-core`. The intended call order
 //! for a render is `plan_render` first (show the plan to the
 //! user), then `render` with `confirm=true` only after the
@@ -23,8 +24,8 @@ use rmcp::{
 };
 
 use crate::{
-    add_media_root_json, list_tools, plan_render_json, render_json, search_media_json,
-    validate_timeline_report,
+    add_media_file_json, add_media_root_json, list_tools, plan_render_json, render_json,
+    search_media_json, validate_timeline_report,
 };
 
 /// The agent-cut MCP server. Holds the local media library
@@ -58,7 +59,7 @@ impl AgentCutServer {
         }
     }
 
-    /// The five tools, converted to rmcp's model type.
+    /// The six tools, converted to rmcp's model type.
     fn rmcp_tools() -> Vec<RmcpTool> {
         list_tools()
             .into_iter()
@@ -91,7 +92,7 @@ impl ServerHandler for AgentCutServer {
         let mut config =
             ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
                 .with_instructions(
-                    "agent-cut 的五个本地工具：校验时间线、规划渲染（只出 ffmpeg 参数，不执行）、执行渲染（必须先用 plan_render 展示计划并得到用户确认，再调 render 且 confirm=true）、搜索本地媒体、添加媒体文件夹（只索引用户明确给出的文件夹）。全部离线，不联网、不上传。",
+                    "agent-cut 的六个本地工具：校验时间线、规划渲染（只出 ffmpeg 参数，不执行）、执行渲染（必须先用 plan_render 展示计划并得到用户确认，再调 render 且 confirm=true）、搜索本地媒体、添加媒体文件夹（只索引用户明确给出的文件夹）、添加单个媒体文件（只索引用户明确给出的文件）。全部离线，不联网、不上传。",
                 );
         config.server_info = Implementation::new("agent-cut", env!("CARGO_PKG_VERSION"));
         config
@@ -167,6 +168,16 @@ impl ServerHandler for AgentCutServer {
                 let path = required_str(&args, "path")?;
                 let mut library = self.library.lock().expect("media library lock");
                 match add_media_root_json(&mut library, path) {
+                    Ok(report) => CallToolResult::structured(report),
+                    Err(error) => CallToolResult::structured_error(
+                        serde_json::json!({ "ok": false, "errors": [error] }),
+                    ),
+                }
+            }
+            "add_media_file" => {
+                let path = required_str(&args, "path")?;
+                let mut library = self.library.lock().expect("media library lock");
+                match add_media_file_json(&mut library, path) {
                     Ok(report) => CallToolResult::structured(report),
                     Err(error) => CallToolResult::structured_error(
                         serde_json::json!({ "ok": false, "errors": [error] }),

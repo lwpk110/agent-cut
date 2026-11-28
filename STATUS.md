@@ -203,9 +203,16 @@
 - 环境修复 2：本机此前没有 Android NDK（PUSH-28 的交叉检查当时有，现在没了），本次从 dl.google.com 下了 android-ndk-r27c（664 MB，约 1.85 MB/s，unzip -t 校验通过），解压到 `~/Android/android-ndk-r27c/`（放 home 目录，环境重启不丢）；交叉检查需设 `CC_aarch64_linux_android` 与 `AR_aarch64_linux_android` 指向 NDK 的 `aarch64-linux-android31-clang` 与 `llvm-ar`。注意：dl.google.com 这次返回 200 可下，与 PUSH-26 时记的 403 不同，代理放行情况可能变了。
 - 未做：真机验证——Android 真机上从云端（Google 相册）选一个项目，看返回的是路径还是 `content://`、复制是否成功；复制路径在浏览器预览下无法测（pick 本身不可用），e2e 未新增断言。
 
-## 下一步最优先（2026-11-28，PUSH-35 之后，音乐库 8 首）
+## 导入单个文件进索引（PUSH-36，2026-11-28）
+
+- 新功能 `add_media_file`：core `MediaLibrary::add_file(path)`（存在且为文件、按扩展名识别为视频/图片/音频才入索引，填 `size_bytes`；重复添加返回已索引条目不重复；缺失路径、目录、非媒体类型均报错而非静默跳过）+ Tauri 新命令 `add_media_file`（命令数九个→十个）+ MCP 新工具 `add_media_file`（工具数五个→六个，stdio 分发与 `tools/list` 顺序同步更新）。
+- 前端接线：手机相册选择后，复制成功的文件自动调 `add_media_file` 入索引，之后可在媒体搜索中找到并直接挂到时间线；无扩展名的 `.bin` 复制件无法识别类型时不入索引，但文件已在本地仍可用于渲染，提示里会说明“其中 N 个已加入媒体索引”与“（N 个因无法识别文件类型未加入索引，但文件已在本地，可直接用于渲染。）”。
+- 门禁终态：`cargo fmt --all -- --check`、`cargo test --workspace`（64 个全过：core 34、MCP 14 单元 + 1 stdio 集成、Tauri 15，新增 6 个）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build`、`npm run test:e2e`（7/7）均通过；`cargo check -p agent-cut --target aarch64-linux-android` 通过，退出码 0。Tauri dev 链接库这次没丢，不用重装。
+- 未做：真机验证——Android 真机上从云端（Google 相册）选一个项目，看返回的是路径还是 `content://`、复制与自动入索引是否成功；`TAURI_SIGNING_PRIVATE_KEY` Secret 仍需用户贴进仓库 Secrets，之后把工作流三处 `includeUpdaterJson` 改 `true`，打 tag 验证 `latest.json` 与 `.sig`；`APPLE_CERTIFICATE` Secret 仍是无效数据，待用户决定替换或删除。
+
+## 下一步最优先（2026-11-28，PUSH-36 之后，音乐库 8 首）
 
 1. 等用户把 `TAURI_SIGNING_PRIVATE_KEY` 贴进仓库 Secrets 后，`includeUpdaterJson` 改 `true`，打 tag 验证 `latest.json` 与 `.sig`，并在真机 Tauri 应用内点按验证检查更新全流程。
-2. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择（可从 dev 预发布下载对应平台产物）；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器与 content:// 复制（含云端选取）。
+2. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择（可从 dev 预发布下载对应平台产物）；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器与 content:// 复制 + 自动入索引（含云端选取）。
 3. 签名证书仍需用户决定：`APPLE_CERTIFICATE` Secret 当前是无效数据——要么替换为真实 Developer ID `.p12` 的 base64（+ 密码与 `APPLE_SIGNING_IDENTITY` 一起核对），要么删掉该 Secret（工作流已兜底，未签名也可发版）；正式版 `v0.1.0` 的发版时机由用户决定。
-4. 移动端下一步可选：把复制进来的本地文件自动加入媒体索引（`add_media_root` 只认文件夹，可加一个“导入单个文件进索引”的命令），或在前端把已复制文件直接挂到时间线片段上。
+4. 移动端下一步可选：前端把已复制并入索引的文件直接挂到时间线片段上（一键“加到时间线”），或处理 Dependabot 的两个依赖大版本升级（vite 6.4.1→8.3.8、typescript 5.9.3→7.0.2，Issue #4、#5）。

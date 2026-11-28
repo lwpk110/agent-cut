@@ -1,6 +1,6 @@
 //! Tauri 2 shell for agent-cut.
 //!
-//! Nine commands:
+//! Ten commands:
 //! - `get_timeline`: parse a timeline JSON string and return it normalised.
 //! - `validate_timeline`: check a timeline and return errors, if any.
 //! - `plan_render`: return the ffmpeg argv that *would* render it.
@@ -8,6 +8,10 @@
 //!   ffprobe, but only when `confirm` is `true`.
 //! - `add_media_root`: index one user-chosen folder into the
 //!   local media library (recursive, media files only).
+//! - `add_media_file`: index one user-chosen file into the
+//!   local media library (e.g. a mobile import just copied to
+//!   `imports/`). Rejects non-media types instead of silently
+//!   skipping them; re-adding returns the existing item.
 //! - `search_media`: search the local media index by file name.
 //! - `resolve_bundled_music`: resolve one of the four bundled
 //!   royalty-free tracks (see `assets/music/SOURCES.md`) to an
@@ -142,6 +146,15 @@ fn search_media_impl(
         .collect())
 }
 
+/// Index one user-chosen file. Plain function so tests can
+/// call it without a Tauri `State` handle; the command below
+/// only adds the lock. Returns the indexed item; re-adding an
+/// already indexed file returns the existing item unchanged.
+fn add_media_file_impl(library: &mut MediaLibrary, path: &str) -> Result<MediaItem, String> {
+    let (item, _added) = library.add_file(std::path::PathBuf::from(path))?;
+    Ok(item)
+}
+
 #[tauri::command]
 fn add_media_root(
     path: String,
@@ -149,6 +162,15 @@ fn add_media_root(
 ) -> Result<IndexReport, String> {
     let mut library = library.lock().map_err(|e| format!("媒体库锁失败: {e}"))?;
     add_media_root_impl(&mut library, &path)
+}
+
+#[tauri::command]
+fn add_media_file(
+    path: String,
+    library: tauri::State<'_, Mutex<MediaLibrary>>,
+) -> Result<MediaItem, String> {
+    let mut library = library.lock().map_err(|e| format!("媒体库锁失败: {e}"))?;
+    add_media_file_impl(&mut library, &path)
 }
 
 #[tauri::command]
@@ -244,6 +266,7 @@ pub fn run() {
             plan_render,
             render_timeline,
             add_media_root,
+            add_media_file,
             search_media,
             resolve_bundled_music,
             pick_mobile_media,
@@ -429,6 +452,36 @@ mod tests {
         assert_eq!(lib.roots.len(), 0);
         assert!(search_media_impl(&lib, "", Some("pdf")).is_err());
         assert!(search_media_impl(&lib, "", Some("Video")).is_err());
+    }
+
+    #[test]
+    fn media_file_indexes_one_file_and_dedups() {
+        let root = media_tree("one-file");
+        let file = root.join("a.mp4");
+        std::fs::write(&file, b"12345").unwrap();
+        let mut lib = MediaLibrary::new();
+        let item = add_media_file_impl(&mut lib, &file.to_string_lossy()).unwrap();
+        assert_eq!(item.kind, MediaKind::Video);
+        assert_eq!(item.size_bytes, Some(5));
+        assert_eq!(lib.items.len(), 1);
+        // Re-adding returns the same item, no duplicate.
+        let again = add_media_file_impl(&mut lib, &file.to_string_lossy()).unwrap();
+        assert_eq!(again.path, item.path);
+        assert_eq!(lib.items.len(), 1);
+        // And it is searchable right away.
+        assert_eq!(search_media_impl(&lib, "a.mp4", None).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn media_file_rejects_missing_and_non_media() {
+        let mut lib = MediaLibrary::new();
+        assert!(add_media_file_impl(&mut lib, "/does/not/exist/agent-cut-test.mp4").is_err());
+        let root = media_tree("one-file-bad");
+        let txt = root.join("d.txt");
+        assert!(add_media_file_impl(&mut lib, &txt.to_string_lossy()).is_err());
+        assert_eq!(lib.items.len(), 0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

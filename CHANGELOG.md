@@ -11,10 +11,10 @@
 - Rust timeline 核心（`crates/agent-cut-core`）：Timeline / Clip / Transition / Bgm / Subtitle，与 Python 原型 timeline JSON 字段兼容；校验（空 clips、时长、转场、字幕越界、aspect）与总时长计算。
 - FFmpeg 命令规划（`render.rs`）：只生成 ffmpeg 命令行，不执行；xfade 转场、淡入淡出、ASS 字幕、BGM 混音。
 - 本地媒体索引（`media.rs`）：按扩展名分类、本地大小写不敏感搜索、缺失路径不 panic；`index_roots` 递归索引用户已选文件夹（重复不重复、缺失目录跳过并上报），MCP 与 Tauri 共用同一份索引。
-- Tauri 2 骨架（`apps/agent-cut`）：默认拒绝的 capability，九个命令：`get_timeline`、`validate_timeline`、`plan_render`、`render_timeline`（确认后执行）、`add_media_root`、`search_media`、`resolve_bundled_music`、`pick_mobile_media`（移动端）、`copy_mobile_media_to_local`（把手机链接复制到本地）。
+- Tauri 2 骨架（`apps/agent-cut`）：默认拒绝的 capability，十个命令：`get_timeline`、`validate_timeline`、`plan_render`、`render_timeline`（确认后执行）、`add_media_root`、`add_media_file`（导入单个文件进索引）、`search_media`、`resolve_bundled_music`、`pick_mobile_media`（移动端）、`copy_mobile_media_to_local`（把手机链接复制到本地）。
 - 渲染执行（`render_exec.rs`）：`render(timeline, output, confirm)`，`confirm=false` 时零副作用；`confirm=true` 时跑本地 ffmpeg 并用 ffprobe 校验，返回结构化 `RenderResult`。
 - 时间轴前端（`apps/agent-cut/src`，无框架原生 HTML/CSS/TS）：加载/编辑 timeline.json、校验、分镜清单、ffmpeg 参数预览、确认渲染流程（校验通过 + 已生成预览才启用确认按钮）、本地素材索引与搜索。
-- MCP 服务器（`crates/agent-cut-mcp`，rmcp stdio）：五个工具——`validate_timeline`、`plan_render`、`render`（`confirm` 必填，未确认不执行）、`search_media`、`add_media_root`，全部真实接到 core；stdio 集成测试覆盖握手、`tools/list` 与各工具调用。
+- MCP 服务器（`crates/agent-cut-mcp`，rmcp stdio）：六个工具——`validate_timeline`、`plan_render`、`render`（`confirm` 必填，未确认不执行）、`search_media`、`add_media_root`、`add_media_file`，全部真实接到 core；stdio 集成测试覆盖握手、`tools/list` 与各工具调用。
 - 大模型用户自配（`config/llm.example.toml`）：OpenAI 兼容接口，支持 Codex / OpenAI / Ollama，key 只放环境变量。
 - rea 逆向 skill（`skills/rea/SKILL.md`）：clean-room 格式分析，只解析用户自己的草稿。
 - 手机素材本地搜索方案（`skills/media-search/SKILL.md`）：MediaStore / PhotoKit，只读用户选中的文件。
@@ -29,6 +29,7 @@
 - 自动更新器插件已接入（`tauri-plugin-updater` 2.14.1）：密钥对已生成（私钥 `~/.tauri/agent-cut-updater.key`，不进仓库；公钥写入 `tauri.conf.json` 的 `plugins.updater.pubkey`，endpoints 指 GitHub Release 的 `latest.json`），插件在 `lib.rs` 注册；前端「检查更新」卡片已做好（`@tauri-apps/plugin-updater` 2.14.1，显示当前版本，检查出新版本才启用「下载并安装」，带下载进度，安装完重启生效；浏览器预览下只提示不可用、不联网；e2e 覆盖浏览器预览点按，7/7 通过）。`TAURI_SIGNING_PRIVATE_KEY` Secret 还没加（需用户把私钥贴进仓库 Secrets），所以工作流 `includeUpdaterJson` 仍保持 `false`。
 - 移动端媒体选择接线：新命令 `pick_mobile_media`，移动端打开系统选择器（Android `ACTION_GET_CONTENT`，MediaStore 支撑；iOS `PHPickerViewController`，PhotoKit 支撑），只返回用户选中的文件；`capabilities/mobile.json` 只放行 `dialog:allow-open`；前端媒体卡片加「从手机相册选择」按钮；桌面端返回中文错误。真机未验证，见 `docs/MOBILE.md`。
 - 手机链接复制到本地：新命令 `copy_mobile_media_to_local`，把选中的 `content://` / `file://` 链接复制到应用私有目录 `app_data_dir()/imports/`，文件名为 `import-<URI 哈希>.<扩展名>`（同一 URI 重选覆盖同一文件；无扩展名或不在白名单时为 `.bin`，字节原样复制，ffmpeg 可按内容探测格式）；读取走 fs 插件 `app.fs().open`（Android 端经 Kotlin 插件把 `content://` 解析成文件描述符，iOS 端 security-scoped 打开 `file://`），流式复制不整段进内存；前端选完自动逐个复制，成功就地换成本地路径，失败保留原样并汇总提示。`cargo check --target aarch64-linux-android` 通过；真机未验证，见 `docs/MOBILE.md`。
+- 导入单个文件进索引：`MediaLibrary::add_file`（core）+ 新命令 `add_media_file`（Tauri）+ 新工具 `add_media_file`（MCP）：把用户明确给出的单个文件加入本地媒体索引，按扩展名识别类型并填入文件大小；重复添加返回已索引条目不重复；非媒体类型报错而非静默跳过（缺失路径、目录、非媒体文件均拒绝）。前端手机相册选择后，复制成功的文件自动调 `add_media_file` 入索引，之后可在媒体搜索中找到；无扩展名的 `.bin` 复制件无法识别类型时不入索引，但文件已在本地仍可用于渲染，提示里会说明有几个未入索引。
 - 桌面端首次打包成功（`npm run tauri build`）：产出 Linux `.deb` / `.rpm` / `.AppImage`（0.1.0），解包冒烟启动通过；Tauri npm 侧升到 api 2.12.5 / cli 2.12.6 与 Rust crate 2.12.7 对齐；`tauri icon` 生成完整图标集，`tauri.conf.json` 显式声明 `bundle.icon`。
 - 生产级文档：SECURITY.md、CONTRIBUTING.md、docs/RELEASE.md、docs/ARCHITECTURE.md。
 - CI：fmt / clippy `-D warnings` / `cargo test --workspace` / `cargo audit`；Dependabot 每周检查 cargo 与 npm。
@@ -36,7 +37,7 @@
 ### 修复
 
 - `cargo fmt` 两处格式、`clippy::neg_cmp_op_on_partial_ord` 三处警告，工作区删除未用的 `authors`、`description` 字段。
-- 测试从 6 个补到 58 个，全部通过（core 32、MCP 12 单元 + 1 stdio 集成、Tauri 13）。
+- 测试从 6 个补到 64 个，全部通过（core 34、MCP 14 单元 + 1 stdio 集成、Tauri 15）。
 - 字幕越界策略定为严格拒绝 + 修数据：测试时间线最后一条字幕 `end` 由 12 改为 10.5，与真实总时长一致。
 
 ### 已知未完成

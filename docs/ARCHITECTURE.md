@@ -56,13 +56,15 @@ timeline 校验、渲染规划、媒体索引、跨平台打包，而不是重�
 ## MCP 服务器
 
 - `crates/agent-cut-mcp`，rmcp 3.x，stdio 传输，无 socket、无联网。
-- 五个工具（顺序稳定）：`validate_timeline`、`plan_render`、`render`、
-  `search_media`、`add_media_root`，全部真实接到 core。
+- 六个工具（顺序稳定）：`validate_timeline`、`plan_render`、`render`、
+  `search_media`、`add_media_root`、`add_media_file`，全部真实接到 core。
 - 渲染确认流程：调用方先调 `plan_render` 拿到分镜、ffmpeg 参数与输出
   路径并展示给用户，用户明确确认后才调 `render` 且 `confirm=true`；
   `confirm` 缺失或 `false` 时不执行任何操作（确认门先于解析与校验）。
 - 媒体索引：`search_media` 只查 `MediaLibrary` 已索引的内容；`add_media_root`
-  递归索引用户明确给出的文件夹，与 Tauri 共用 core 的 `index_roots` 实现。
+  递归索引用户明确给出的文件夹，`add_media_file` 索引用户明确给出的
+  单个文件（非媒体类型报错而非静默跳过，重复添加不重复），与 Tauri
+  共用 core 的 `index_roots` / `add_file` 实现。
 
 ## 大模型
 
