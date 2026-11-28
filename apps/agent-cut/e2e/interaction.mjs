@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 四件事：
+// 八件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -21,6 +21,9 @@
 //     时长不变；首行 ↑ 与末行 ↓ 置灰（放在移除测试之前）。
 //  7. 点第 2 个片段的「复制」，克隆一份插在它之后，片段数 3 → 4，
 //     第 2、3 行素材相同，总时长按复制片段时长增加（放最后）。
+//  8. 改第 1 个转场时长 0.5 → 1 秒，总时长随转场重叠变化；改成
+//     3 秒（不小于相邻片段最短 3 秒）时校验报错，改回 0.5 秒
+//     后校验通过（放在复制测试之后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -294,6 +297,67 @@ async function main() {
         secondSrcAfterDup === dupSrc &&
         thirdSrcAfterDup === dupSrc,
       `片段行 ${rowsBeforeDup} → 4，总时长 ${totalBeforeDup} → ${totalAfterDup}（期望 ${expectedDupTotal}，复制了 ${dupDur} 秒的 ${dupSrc}）`,
+    );
+
+    // 8. 转场时长编辑：改第 1 个转场 0.5 → 1 秒，总时长随转场重叠
+    //    变化；改成 3 秒（不小于相邻片段最短时长）时校验报错；
+    //    改回 0.5 秒后总时长与校验都恢复。期望值按改前总时长动态算，
+    //    不写死：前面移除/复制测到哪两个片段，改前总时长会跟着变。
+    const setTransition = (value) =>
+      page.$eval(
+        'input[data-transition="0"]',
+        (input, v) => {
+          const setter = Object.getOwnPropertyDescriptor(
+            window.HTMLInputElement.prototype,
+            "value",
+          ).set;
+          setter.call(input, v);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        },
+        value,
+      );
+    const transitionInput = await page.$('input[data-transition="0"]');
+    await transitionInput.scrollIntoView();
+    const totalBeforeTr = await page.$eval("#total-duration", (e) => e.textContent);
+    await setTransition("1");
+    // 转场 0.5 → 1 秒：重叠多 0.5 秒，总时长少 0.5 秒。
+    const expectedTrTotal = `${(parseFloat(totalBeforeTr) - 0.5).toFixed(1)} 秒`;
+    await page.waitForFunction(
+      (expected) => document.querySelector("#total-duration")?.textContent === expected,
+      { timeout: 5000 },
+      expectedTrTotal,
+    );
+    const totalAfterTr1 = await page.$eval("#total-duration", (e) => e.textContent);
+    const extraAfterTr1 = await page.$eval("#extra-summary", (e) => e.textContent);
+    const markAfterTr1 = await page.$eval(".transition-mark", (e) => e.textContent);
+    // 转场 1 接片段 1 与片段 2，改成 3 秒（不小于两者最短时长）时
+    // 本地校验（400ms 防抖）应报“必须小于相邻片段时长”。
+    await setTransition("3");
+    await page.waitForFunction(
+      () => document.querySelector("#validate-result")?.textContent?.includes("转场 1 的时长 3"),
+      { timeout: 5000 },
+    );
+    const validationBad = await page.$eval("#validate-result", (e) => e.textContent);
+    await setTransition("0.5");
+    await page.waitForFunction(
+      (expected) =>
+        document.querySelector("#total-duration")?.textContent === expected &&
+        document.querySelector("#validate-result")?.textContent?.includes("校验通过"),
+      { timeout: 5000 },
+      totalBeforeTr,
+    );
+    const totalAfterTrBack = await page.$eval("#total-duration", (e) => e.textContent);
+    const validationOk = await page.$eval("#validate-result", (e) => e.textContent);
+    record(
+      "转场时长编辑",
+      totalAfterTr1 === expectedTrTotal &&
+        extraAfterTr1.includes("1. fade 1s") &&
+        markAfterTr1.includes("1s") &&
+        validationBad.includes("校验未通过") &&
+        validationBad.includes("必须小于相邻片段时长") &&
+        totalAfterTrBack === totalBeforeTr &&
+        validationOk.includes("校验通过"),
+      `转场 0.5 → 1 秒：总时长 ${totalBeforeTr} → ${totalAfterTr1}（期望 ${expectedTrTotal}），摘要 ${extraAfterTr1}，轨道标记 ${markAfterTr1}；改 3 秒校验报错：${validationBad.slice(0, 60)}……；改回 0.5 秒：总时长 ${totalAfterTrBack}，${validationOk.slice(0, 30)}`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});

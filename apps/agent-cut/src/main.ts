@@ -1,6 +1,6 @@
 // agent-cut 时间轴前端（深色编辑器布局）。
 //
-// 做十件事：
+// 做十一件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
@@ -26,6 +26,9 @@
 // 10. 复制片段：片段表每行有「复制」按钮，点后把该片段原样克隆
 //     一份插在它之后（先停预览，预览按序号推进，插片段会错位），
 //     刷新片段表、总时长、轨道并触发重校验；序号非法不做任何事。
+// 11. 转场时长编辑：转场列表里每个转场可直接改时长（0.1 秒步进），
+//     改完总时长、轨道转场标记与校验即时更新；转场时长须小于
+//     相邻两片段的时长，否则校验不通过（与后端同规则，不静默截断）。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -394,6 +397,8 @@ function renderShell(): void {
 
             <h3>转场 / 背景音乐</h3>
             <p id="extra-summary" class="note"></p>
+            <div id="transition-rows"></div>
+            <p class="note">转场时长须小于相邻两片段的时长，否则校验不通过；改转场只影响总时长（片段之和 − 转场重叠），不改片段本身。</p>
           </section>
         </main>
 
@@ -475,11 +480,39 @@ function renderMeta(): void {
     `${timeline.clips.length} 个片段 · ${timeline.transitions.length} 个转场 · ` +
     `${timeline.subtitles.length} 条字幕 · ` +
     (timeline.bgm ? `BGM：${fileNameOf(timeline.bgm.src)}（音量 ${timeline.bgm.volume}）` : "无 BGM");
+  renderExtraSummary();
+  renderTransitions();
+  updateTotal();
+}
+
+/** 转场文字摘要（“转场 / 背景音乐”区）：单独抽出来，改转场时长
+ *  时只更新这一行，不重建转场输入行，避免打字中途丢焦点。 */
+function renderExtraSummary(): void {
+  if (!timeline) return;
   el("extra-summary").textContent =
     timeline.transitions.length > 0
       ? `转场：${timeline.transitions.map((t, i) => `${i + 1}. ${t.type} ${t.duration}s`).join("； ")}`
       : "无转场";
-  updateTotal();
+}
+
+/** 渲染转场时长编辑行：每个转场一行，类型只读、时长可改；
+ *  无转场时显示提示。改时长走下面的 input 事件委托，不在这里重建。 */
+function renderTransitions(): void {
+  if (!timeline) return;
+  const box = el("transition-rows");
+  if (timeline.transitions.length === 0) {
+    box.innerHTML = `<p class="empty">无转场（片段之间直接硬切）。</p>`;
+    return;
+  }
+  box.innerHTML = timeline.transitions
+    .map(
+      (t, i) => `<div class="sub-row">
+        <span>转场 ${i + 1}（片段 ${i + 1} → ${i + 2}）· ${esc(t.type)}</span>
+        <input type="number" min="0.1" step="0.1" value="${t.duration}"
+          data-transition="${i}" aria-label="转场 ${i + 1} 时长（秒）" /> 秒
+      </div>`,
+    )
+    .join("");
 }
 
 function updateTotal(): void {
@@ -1523,6 +1556,21 @@ function wireEvents(): void {
     } else if (field === "caption") {
       timeline.clips[idx].caption = input.value;
     }
+    scheduleValidation();
+  });
+
+  // 转场时长编辑（事件委托）：改时长后即时更新总时长、轨道转场标记
+  // 与校验；只更新摘要文字，不重建输入行，避免打字中途丢焦点。
+  el("transition-rows").addEventListener("input", (e) => {
+    if (!timeline) return;
+    const input = e.target as HTMLInputElement;
+    const idx = Number(input.dataset.transition);
+    if (!Number.isInteger(idx) || !timeline.transitions[idx]) return;
+    const v = Number(input.value);
+    if (Number.isFinite(v)) timeline.transitions[idx].duration = v;
+    updateTotal();
+    renderTrack();
+    renderExtraSummary();
     scheduleValidation();
   });
 
