@@ -1,6 +1,6 @@
 //! Tauri 2 shell for agent-cut.
 //!
-//! Eight commands:
+//! Nine commands:
 //! - `get_timeline`: parse a timeline JSON string and return it normalised.
 //! - `validate_timeline`: check a timeline and return errors, if any.
 //! - `plan_render`: return the ffmpeg argv that *would* render it.
@@ -17,6 +17,9 @@
 //!   return only the files the user selected (MediaStore /
 //!   PhotoKit backed). Desktop builds return an error; see
 //!   `mobile_media.rs` and docs/MOBILE.md.
+//! - `copy_mobile_media_to_local`: copy one picked URI (Android
+//!   `content://`, iOS `file://`, or a plain path) into the app's
+//!   private `imports` directory so ffmpeg can read it.
 //!
 //! Nothing here touches the network, uploads, or publishes.
 //! Rendering only happens after the user approves the shot list:
@@ -232,6 +235,7 @@ fn resolve_bundled_music(file: String, app: tauri::AppHandle) -> Result<String, 
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Mutex::new(MediaLibrary::new()))
         .invoke_handler(tauri::generate_handler![
@@ -242,7 +246,8 @@ pub fn run() {
             add_media_root,
             search_media,
             resolve_bundled_music,
-            pick_mobile_media
+            pick_mobile_media,
+            copy_mobile_media_to_local
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -254,6 +259,16 @@ pub fn run() {
 #[tauri::command]
 fn pick_mobile_media(app: tauri::AppHandle) -> Result<Vec<mobile_media::PickedMedia>, String> {
     mobile_media::pick_mobile_media(&app)
+}
+
+/// Copy one mobile-picked URI into the app's private `imports`
+/// directory so ffmpeg can read it (see `mobile_media.rs`).
+#[tauri::command]
+fn copy_mobile_media_to_local(
+    app: tauri::AppHandle,
+    uri: String,
+) -> Result<mobile_media::LocalCopy, String> {
+    mobile_media::copy_mobile_media_to_local(&app, &uri)
 }
 
 #[cfg(test)]

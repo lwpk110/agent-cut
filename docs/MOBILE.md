@@ -39,12 +39,32 @@
 - 前端媒体卡片有「从手机相册选择」按钮：调命令、列出已选文件；
   桌面端显示后端错误原文，浏览器预览下提示需在移动端应用内使用。
 
-### 3. 已知缺口：`content://` 链接
+### 3. `content://` 链接已接通：复制到本地（PUSH-35）
 
 Android 选择器可能返回 `content://` URI 而不是文件路径。
-命令会原样返回，界面标注“链接，需先复制到本地文件才能用于渲染，
-暂不支持自动复制”，`is_path: false`。要真正用上这类文件，需要再做
-一步“把 URI 内容复制到应用私有目录”的功能，目前没做。
+现在选完后自动处理，不再只标注“暂不支持”：
+
+- 新命令 `copy_mobile_media_to_local(uri)`（`mobile_media.rs`）：
+  读取走 fs 插件 `app.fs().open(...)`——这是 dialog 插件文档推荐
+  的读法：Android 端 fs 插件经 Kotlin `FsPlugin.getFileDescriptor`
+  把 `content://` 解析成文件描述符，iOS 端对 `file://` 做
+  security-scoped 打开，桌面端直接打开路径与 `file://`。
+  读到的是 `std::fs::File`，再用 `std::io::copy` 流式复制，
+  大视频不整段进内存。
+- 副本落在应用私有目录 `app_data_dir()/imports/`，文件名
+  `import-<URI 哈希 16 位十六进制>.<扩展名>`：同一 URI 重选会
+  覆盖同一文件，不堆积；扩展名取 URI 最后一段，须在白名单内，
+  否则为 `.bin`——很多 `content://` 本来就没有文件名，字节是
+  原样复制的，ffmpeg 仍可按内容探测格式。
+- 前端选完后自动逐个复制：成功的就地换成本地路径（`is_path`
+  变 true），失败的保留原样并在列表上方汇总提示“已复制 X 个，
+  Y 个复制失败”。
+- `content://` 在非 Android 构建上直接拒绝并给中文说明；
+  fs 插件已在 `lib.rs` 里注册（`.plugin(tauri_plugin_fs::init())`），
+  否则 `app.fs()` 会 panic。前端不调 fs 插件的 JS API，
+  capability 文件不用改。
+- 仍未验证：真机上从云端（Google 相册）选一个项目，看返回的是
+  路径还是 `content://`、复制是否成功，见下节第 5 步。
 
 ## 怎么验证（需要真机或模拟器）
 
@@ -89,3 +109,6 @@ Android 选择器可能返回 `content://` URI 而不是文件路径。
 - iOS 目标（`aarch64-apple-ios`）没试：本机 Linux 上即使装了 target，
   编译也可能缺 Apple SDK，只记为未验证。
 - 但这只是编译检查，不等于移动端能跑；真正的验证仍需上面的真机步骤。
+- PUSH-35 复查：`copy_mobile_media_to_local`（fs 插件 `app.fs().open`
+  + 流式复制）同样跑过 `cargo check -p agent-cut --target
+  aarch64-linux-android`，通过，退出码 0。

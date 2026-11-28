@@ -71,6 +71,12 @@ export interface PickedMedia {
   is_path: boolean;
 }
 
+/** Tauri 命令 copy_mobile_media_to_local 返回的本地副本。 */
+export interface LocalCopy {
+  local_path: string;
+  bytes: number;
+}
+
 /** Tauri 命令 add_media_root 返回的索引报告。 */
 export interface IndexReport {
   indexed: number;

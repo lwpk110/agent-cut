@@ -193,9 +193,19 @@
 - 门禁终态：`cargo fmt --all -- --check`、`cargo test --workspace`（55 个全过）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build`、`npm run test:e2e`（7/7，新增第 4 项：浏览器预览下点检查更新只提示不可用，安装按钮保持禁用）均通过。本轮 Rust 侧无改动；`cargo` 不在默认 PATH 里，要用 `~/.cargo/bin/cargo`；Tauri dev 链接库这次没丢，不用重装。
 - 未做：`TAURI_SIGNING_PRIVATE_KEY` Secret 仍需用户贴进仓库 Secrets；之后把工作流三处 `includeUpdaterJson` 改 `true`，打 tag 验证 `latest.json` 与 `.sig` 产出；真机 Tauri 内点按检查更新尚未验证（需等 Secret + `latest.json` 就绪后才能真测到“有更新”分支）。
 
-## 下一步最优先（2026-11-28，PUSH-34 之后，音乐库 8 首）
+## 手机链接复制到本地（PUSH-35，2026-11-28）
+
+- 新命令 `copy_mobile_media_to_local(uri)`：把手机相册选中的 `content://` / `file://` 链接复制到应用私有目录 `app_data_dir()/imports/`，返回本地路径与字节数。读取走 fs 插件 `app.fs().open(...)`——dialog 插件文档推荐的读法，Android 端 fs 插件经 Kotlin `FsPlugin.getFileDescriptor` 把 `content://` 解析成文件描述符，iOS 端对 `file://` 做 security-scoped 打开，桌面端直接打开路径与 `file://`；复制用 `std::io::copy` 流式进行，大视频不整段进内存。`content://` 在非 Android 构建上直接拒绝并给中文说明。
+- 命名规则：`import-<URI 哈希 16 位十六进制>.<扩展名>`，同一 URI 重选覆盖同一文件，不堆积；扩展名取 URI 最后一段且须在白名单内，否则 `.bin`（很多 `content://` 本来就没有文件名，字节原样复制，ffmpeg 可按内容探测格式）。纯函数 `imported_file_name` 与 `copy_stream_to_local` 有单元测试。
+- 前端：选完后自动逐个复制 `is_path: false` 的条目，成功就地换成本地路径（`is_path` 变 true），失败保留原样并在列表上方汇总提示“已复制 X 个，Y 个复制失败”；未复制成功的条目后缀改为“复制到本地失败，暂无法用于渲染”。`lib.rs` 注册了 `tauri_plugin_fs::init()`（否则 `app.fs()` 会 panic）；前端不调 fs 插件 JS API，capability 不用改。命令数八个→九个。
+- 门禁终态：`cargo fmt --all -- --check`、`cargo test --workspace`（58 个全过：core 32、MCP 12 单元 + 1 stdio 集成、Tauri 13，新增 3 个）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build`、`npm run test:e2e`（7/7）均通过；`cargo check -p agent-cut --target aarch64-linux-android` 通过，退出码 0。
+- 环境修复：本轮初次 `cargo test --workspace` 时 Tauri 包链接失败（缺 libgtk-3 等 .so），系环境重启后 dev 包丢失——第四次复发；已重装 libgtk-3-dev、libwebkit2gtk-4.1-dev、librsvg2-dev、libayatana-appindicator3-dev，libzstd-dev 仍需重打包放宽 libzstd1 版本依赖（系统 `+hatch2` 版未降级），临时解包目录已删。注意：环境重启会丢这些 dev 包，每次大版本验证前先确认链接环境。
+- 环境修复 2：本机此前没有 Android NDK（PUSH-28 的交叉检查当时有，现在没了），本次从 dl.google.com 下了 android-ndk-r27c（664 MB，约 1.85 MB/s，unzip -t 校验通过），解压到 `~/Android/android-ndk-r27c/`（放 home 目录，环境重启不丢）；交叉检查需设 `CC_aarch64_linux_android` 与 `AR_aarch64_linux_android` 指向 NDK 的 `aarch64-linux-android31-clang` 与 `llvm-ar`。注意：dl.google.com 这次返回 200 可下，与 PUSH-26 时记的 403 不同，代理放行情况可能变了。
+- 未做：真机验证——Android 真机上从云端（Google 相册）选一个项目，看返回的是路径还是 `content://`、复制是否成功；复制路径在浏览器预览下无法测（pick 本身不可用），e2e 未新增断言。
+
+## 下一步最优先（2026-11-28，PUSH-35 之后，音乐库 8 首）
 
 1. 等用户把 `TAURI_SIGNING_PRIVATE_KEY` 贴进仓库 Secrets 后，`includeUpdaterJson` 改 `true`，打 tag 验证 `latest.json` 与 `.sig`，并在真机 Tauri 应用内点按验证检查更新全流程。
-2. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择（可从 dev 预发布下载对应平台产物）；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器。
+2. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择（可从 dev 预发布下载对应平台产物）；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器与 content:// 复制（含云端选取）。
 3. 签名证书仍需用户决定：`APPLE_CERTIFICATE` Secret 当前是无效数据——要么替换为真实 Developer ID `.p12` 的 base64（+ 密码与 `APPLE_SIGNING_IDENTITY` 一起核对），要么删掉该 Secret（工作流已兜底，未签名也可发版）；正式版 `v0.1.0` 的发版时机由用户决定。
-4. 音乐库已到 8 首，够用一期；下一步可做 `content://` URI 复制到本地（移动端渲染前置）。
+4. 移动端下一步可选：把复制进来的本地文件自动加入媒体索引（`add_media_root` 只认文件夹，可加一个“导入单个文件进索引”的命令），或在前端把已复制文件直接挂到时间线片段上。

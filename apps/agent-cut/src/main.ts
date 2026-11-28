@@ -1,6 +1,6 @@
 // agent-cut 时间轴前端（最小可用版）。
 //
-// 做四件事：
+// 做六件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
@@ -9,6 +9,9 @@
 //  5. 检查应用更新：调 updater 插件查 GitHub Release 的 latest.json，
 //     有新版本时经用户确认才下载安装（安装完重启生效）；
 //     浏览器预览下检查更新不可用，只显示提示，不联网。
+//  6. 手机相册选择（移动端）：系统选择器只返回用户选中的文件，
+//     不是路径的链接（Android 的 content:// 等）自动复制到应用
+//     私有目录，成功后就地换成本地路径供渲染使用。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -24,6 +27,7 @@ import {
 } from "./timeline";
 import type {
   IndexReport,
+  LocalCopy,
   MediaItem,
   PickedMedia,
   RenderResult,
@@ -196,6 +200,7 @@ let validateTimer: number | undefined;
 let bgmMsg: string | null = null;
 let pickedMedia: PickedMedia[] | null = null;
 let pickMsg: string | null = null;
+let pickCopyNote: string | null = null;
 
 // ---------- 应用更新（updater 插件） ----------
 let currentVersion: string | null = null;
@@ -972,17 +977,23 @@ function renderPickResult(): void {
     box.innerHTML = `<p class="empty">未选择任何文件。</p>`;
     return;
   }
-  box.innerHTML = `<ul class="shots">${pickedMedia
-    .map(
-      (m) =>
-        `<li>${esc(m.display)}${m.is_path ? "" : "（链接，需先复制到本地文件才能用于渲染，暂不支持自动复制）"}</li>`,
-    )
-    .join("")}</ul>`;
+  const note = pickCopyNote ? `<p class="note">${esc(pickCopyNote)}</p>` : "";
+  box.innerHTML =
+    note +
+    `<ul class="shots">${pickedMedia
+      .map(
+        (m) =>
+          `<li>${esc(m.display)}${m.is_path ? "" : "（链接，复制到本地失败，暂无法用于渲染）"}</li>`,
+      )
+      .join("")}</ul>`;
 }
 
 /** 手机相册选择：只在移动端 Tauri 应用内打开系统选择器。
  *  桌面端后端直接返回中文错误原文，浏览器预览下提示不可用，
- *  两种情况都不静默失败。 */
+ *  两种情况都不静默失败。选完后把不是路径的条目（Android 的
+ *  content:// 链接等）逐个调 copy_mobile_media_to_local 复制
+ *  到应用私有目录，成功后就地换成本地路径，失败的保留原样并
+ *  在上方汇总提示。 */
 async function runPickMobileMedia(): Promise<void> {
   const res = await callTauriChecked<PickedMedia[]>("pick_mobile_media", {});
   updateTauriBadge();
@@ -992,9 +1003,32 @@ async function runPickMobileMedia(): Promise<void> {
         ? "当前为浏览器预览模式，手机相册选择需在 Tauri 移动端应用内运行。"
         : res.error;
     pickedMedia = null;
+    pickCopyNote = null;
   } else {
     pickMsg = null;
     pickedMedia = res.value;
+    pickCopyNote = null;
+    let copied = 0;
+    let failed = 0;
+    for (const m of pickedMedia) {
+      if (m.is_path) continue;
+      const copy = await callTauriChecked<LocalCopy>("copy_mobile_media_to_local", {
+        uri: m.display,
+      });
+      if (copy.ok) {
+        m.display = copy.value.local_path;
+        m.is_path = true;
+        copied += 1;
+      } else {
+        failed += 1;
+      }
+    }
+    if (copied > 0 || failed > 0) {
+      pickCopyNote =
+        failed === 0
+          ? `已把 ${copied} 个手机链接复制到本地，可用于渲染。`
+          : `已复制 ${copied} 个，${failed} 个复制失败（仍显示为链接，无法用于渲染）。`;
+    }
   }
   renderPickResult();
 }
