@@ -46,6 +46,14 @@
     ]
   },
   "identifier": "com.lwpk110.agent-cut",
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/lwpk110/agent-cut/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEMxMTA4OTE3NUJGNjRFRTUKUldUbFR2WmJGNGtRd2I1NitlL2JDTjkxUE1uc3lSdGVyOGJwTjR3R1JpZm96TlVlMTNHaXA0dzAK"
+    }
+  },
   "productName": "agent-cut",
   "version": "0.1.0"
 }

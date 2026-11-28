@@ -95,14 +95,14 @@
 
 准备（只做一次，密钥对一旦生成不要换，换了旧版就认不出新版）：
 
-1. 本地跑 `npx tauri signer generate -w ~/.tauri/agent-cut.key`，按提示设密码（可不设）。生成两个文件：私钥 `agent-cut.key`（绝对保密）、公钥 `agent-cut.key.pub`（公开）。
+1. ~~本地跑 `npx tauri signer generate -w ~/.tauri/agent-cut.key`，按提示设密码（可不设）。生成两个文件：私钥 `agent-cut.key`（绝对保密）、公钥 `agent-cut.key.pub`（公开）。~~已完成（2026-11-28，PUSH-33）：`npx tauri signer generate -w ~/.tauri/agent-cut-updater.key --ci`，未设密码。私钥在 `~/.tauri/agent-cut-updater.key`（0600，不进仓库）；公钥已写入 `tauri.conf.json` 的 `plugins.updater.pubkey`。
 2. 在仓库 Secrets 里加：
    - `TAURI_SIGNING_PRIVATE_KEY`：私钥文件全文。
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：生成时设的密码（没设就不加）。
-3. 把公钥内容写进 `tauri.conf.json` 的 `bundle.plugins.updater.pubkey`，并配好 `endpoints`（GitHub Release 的 `latest.json` 地址，必须是 HTTPS）。
+3. ~~把公钥内容写进 `tauri.conf.json` 的 `bundle.plugins.updater.pubkey`，并配好 `endpoints`（GitHub Release 的 `latest.json` 地址，必须是 HTTPS）。~~已完成（2026-11-28，PUSH-33）：`tauri.conf.json` 顶层 `plugins.updater` 已配 `pubkey` 与 `endpoints`（`https://github.com/lwpk110/agent-cut/releases/latest/download/latest.json`）；插件已在 `lib.rs` 注册（`tauri-plugin-updater = "2"`）。
 4. 把工作流里三处 `includeUpdaterJson: false` 改成 `true`，`tauri build` 才会产出 `.sig` 签名文件与 `latest.json`。
 
-**目前状态**：更新器插件还没接进应用（`tauri.conf.json` 里没有 `bundle.plugins.updater`，前端也没有检查更新的逻辑），所以 `TAURI_SIGNING_PRIVATE_KEY` 现在配了也不起作用，工作流里的 `includeUpdaterJson` 保持 `false`。等上面 3、4 步做完再改。
+**目前状态**：插件与公钥已接好（第 1、3 步完成），前端「检查更新」按钮还没做；`TAURI_SIGNING_PRIVATE_KEY` Secret 还没加（需用户把 `~/.tauri/agent-cut-updater.key` 的内容贴进仓库 Secrets，本机无法替用户上传加密 Secret），所以工作流里的 `includeUpdaterJson` 仍保持 `false`。Secret 加好后做第 4 步 + 前端按钮，再打 tag 验证。
 
 ## 签名说明（现状：工作流已是真打包，签名尚未配置）
 
@@ -111,6 +111,6 @@
 - Linux：AppImage / `.deb` / `.rpm` 没有统一签名机构，发版时附 SHA256 校验和（见上表）。
 - macOS：需要 Apple Developer 账号的 Developer ID Application 证书（在钥匙串里），`tauri.conf.json` 的 `bundle.macos.signingIdentity` 填证书名；随后用 `xcrun notarytool` 做 notarize，CI secrets 放 `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID`。否则 Gatekeeper 会拦。
 - Windows：需要 Authenticode 证书（OV / EV，向 CA 购买），证书导入构建机证书库后，在 `tauri.conf.json` 的 `bundle.windows` 里配 `certificateThumbprint`（证书指纹）、`digestAlgorithm` 与 `timestampUrl`；或把 pfx 与密码放 CI secrets 交给构建步骤签名。否则 SmartScreen 会警告。
-- 自动更新器：接 Tauri updater 之前先跑 `tauri signer generate` 生成密钥对，私钥放 CI secret `TAURI_SIGNING_PRIVATE_KEY`（另加 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），公钥写进 `tauri.conf.json` 的 `bundle.plugins.updater.pubkey`，发版时附 `.sig` 签名文件。密钥对一旦生成不要换，换了旧版就认不出新版。
+- 自动更新器：密钥对已生成（2026-11-28，PUSH-33；私钥在 `~/.tauri/agent-cut-updater.key`，不在仓库），私钥放 CI secret `TAURI_SIGNING_PRIVATE_KEY`（另加 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，本次未设密码所以不加），公钥已写进 `tauri.conf.json` 的 `plugins.updater.pubkey`，发版时附 `.sig` 签名文件。密钥对一旦生成不要换，换了旧版就认不出新版。
 - Android / iOS：需要应用商店的签名证书和 provisioning，同样只放 CI secrets。
 - 在签名接通之前，release 工作流会正常打包并发布，但产物是未签名的（日志里会写明）。不要为了赶发版把证书或密码写进仓库或日志；也不要生成假密钥凑数。

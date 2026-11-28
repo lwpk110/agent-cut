@@ -16,9 +16,10 @@ name: Release
 # back to an unsigned build instead of failing the whole release
 # (an invalid certificate used to fail `tauri build` at the
 # codesign step, run 46116642262, 2026-11-28).
-# The updater plugin is not wired yet, so TAURI_SIGNING_PRIVATE_KEY
-# currently has no effect (includeUpdaterJson is off); it takes
-# effect once the updater plugin + pubkey are configured.
+# The updater plugin is wired (tauri-plugin-updater 2 + pubkey in
+# tauri.conf.json, 2026-11-28), but TAURI_SIGNING_PRIVATE_KEY has
+# not been added to repo Secrets yet, so includeUpdaterJson stays
+# off until that secret exists; flip it to true once it does.
 on:
   push:
     tags:

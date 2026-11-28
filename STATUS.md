@@ -177,8 +177,17 @@
 - 门禁终态：`cargo fmt --all -- --check`、`cargo test --workspace`（55 个全过）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build`、`npm run test:e2e`（6/6）均通过。新曲目未单独在 e2e 里点按（既有断言仍走 Monkeys Spinning Monkeys），解码路径与已验证曲目相同（同编解码参数）。
 - 另：本轮 SOURCES.md 编辑时曾因旧文本多处匹配把第 7、8 条插到第 1 条之后，已用脚本移回末尾并核对 1–8 顺序无误；今后对重复小文本（如“- 下载时间”）做编辑时必须带足上下文。
 
-## 下一步最优先（2026-11-28，PUSH-32 之后，音乐库 8 首）
+## 自动更新器插件接线（PUSH-33，2026-11-28）
 
-1. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择（可从 dev 预发布下载对应平台产物）；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器。
-2. 签名证书仍需用户决定：`APPLE_CERTIFICATE` Secret 当前是无效数据——要么替换为真实 Developer ID `.p12` 的 base64（+ 密码与 `APPLE_SIGNING_IDENTITY` 一起核对），要么删掉该 Secret（工作流已兜底，未签名也可发版）；正式版 `v0.1.0` 的发版时机由用户决定。
-3. 音乐库已到 8 首，够用一期；下一步可接更新器插件（密钥对 + `includeUpdaterJson`）再发正式版，或做 `content://` URI 复制到本地（移动端渲染前置）。
+- 密钥对：`npx tauri signer generate -w ~/.tauri/agent-cut-updater.key --ci`，未设密码；私钥 `~/.tauri/agent-cut-updater.key`（348 字节，0600，不进仓库），公钥 152 字符（minisign 格式）。密钥对一旦生成不要换，换了旧版就认不出新版。
+- 接线：`tauri-plugin-updater = "2"`（解析 2.14.1，Cargo.lock 已同步），`lib.rs` 注册 `.plugin(tauri_plugin_updater::Builder::new().build())`；`tauri.conf.json` 顶层 `plugins.updater` 配 `pubkey` 与 `endpoints`（GitHub Release 的 `latest.json` 地址）。文档旧写法 `bundle.plugins.updater` 有误，实际为顶层 `plugins.updater`，已在 RELEASE.md 更正。
+- 门禁终态：`cargo fmt --all -- --check`、`cargo test --workspace`（55 个全过）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build` 均通过；`tauri.conf.json` 经 JSON 解析核对。
+- 环境修复：本轮初次 `cargo test --workspace` 时 Tauri 包链接失败（缺 libgtk-3 等 .so），系环境重启后 dev 包丢失——与 PUSH-30/32 完全相同的第三次复发；`apt-get update` 时 dpkg 锁被系统进程 1072 占用，等约 90 秒后进程消失才继续（PUSH-24 记过同一情况），另 noble-security 镜像源一次拉取失败但不影响；已重装 libgtk-3-dev、libwebkit2gtk-4.1-dev、libsoup-3.0-dev、librsvg2-dev、libayatana-appindicator3-dev、libdbus-1-dev，libzstd-dev 仍需重打包放宽 libzstd1 版本依赖（系统 `+hatch2` 版未降级），临时解包目录已删。注意：环境重启会丢这些 dev 包，每次大版本验证前先确认链接环境。
+- 未做：前端「检查更新」按钮与更新提示逻辑；`TAURI_SIGNING_PRIVATE_KEY` Secret 需用户把私钥内容贴进仓库 Secrets（本机无 PyNaCl，无法经 API 加密上传 Secret，且 Secret 上传本就应由用户操作）；Secret 加好后把工作流三处 `includeUpdaterJson` 改 `true`，再打 tag 验证 `latest.json` 与 `.sig` 产出。
+
+## 下一步最优先（2026-11-28，PUSH-33 之后，音乐库 8 首）
+
+1. 前端「检查更新」按钮：调 updater 插件 JS API 查更新、显示版本与更新提示；用户把 `TAURI_SIGNING_PRIVATE_KEY` 加进仓库 Secrets 后，`includeUpdaterJson` 改 `true`，打 tag 验证 `latest.json` 与 `.sig`。
+2. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择（可从 dev 预发布下载对应平台产物）；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器。
+3. 签名证书仍需用户决定：`APPLE_CERTIFICATE` Secret 当前是无效数据——要么替换为真实 Developer ID `.p12` 的 base64（+ 密码与 `APPLE_SIGNING_IDENTITY` 一起核对），要么删掉该 Secret（工作流已兜底，未签名也可发版）；正式版 `v0.1.0` 的发版时机由用户决定。
+4. 音乐库已到 8 首，够用一期；下一步可做 `content://` URI 复制到本地（移动端渲染前置）。
