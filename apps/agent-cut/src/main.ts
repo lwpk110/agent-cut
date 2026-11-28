@@ -1,4 +1,4 @@
-// agent-cut 时间轴前端（最小可用版）。
+// agent-cut 时间轴前端（深色编辑器布局）。
 //
 // 做六件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
@@ -262,174 +262,196 @@ function shellQuote(arg: string): string {
 function renderShell(): void {
   el("app").innerHTML = `
     <div class="app">
-      <header>
-        <h1>agent-cut · 时间轴</h1>
-        <span id="tauri-badge" class="badge off">检测 Tauri 连接中…</span>
-        <p>时间线是唯一事实来源：先确认分镜，再规划渲染。</p>
-      </header>
-
-      <section class="card">
-        <h2>加载时间线</h2>
-        <div class="row">
-          <input id="file-input" type="file" accept=".json,application/json" />
-          <button id="sample-btn" type="button">加载《长生纪年》测试时间线</button>
-          <button id="download-btn" type="button" disabled>下载当前 timeline.json</button>
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <h1>agent-cut · 时间轴</h1>
+          <span id="tauri-badge" class="badge off">检测 Tauri 连接中…</span>
+        </div>
+        <p class="topbar-sub">时间线是唯一事实来源：先确认分镜，再规划渲染。</p>
+        <div class="topbar-actions">
+          <button id="download-btn" type="button" disabled>下载 timeline.json</button>
           <button id="clear-btn" type="button" disabled>清空</button>
         </div>
-        <p id="load-msg" class="note"></p>
-      </section>
+      </header>
 
-      <section class="card" id="editor-card" hidden>
-        <h2>时间线信息</h2>
-        <div class="meta-grid">
-          <div>
-            <label for="title-input">标题</label>
-            <input id="title-input" type="text" />
+      <div class="workbench">
+        <aside class="panel-left">
+          <section class="card" id="load-card">
+            <h2>加载时间线</h2>
+            <div class="row">
+              <input id="file-input" type="file" accept=".json,application/json" />
+              <button id="sample-btn" type="button">加载《长生纪年》测试时间线</button>
+            </div>
+            <p id="load-msg" class="note"></p>
+          </section>
+
+          <section class="card" id="media-card">
+            <h2>本地素材（只索引你选的文件夹）</h2>
+            <p class="note">输入本地文件夹路径并点「添加并索引」，只递归扫描该文件夹内的视频 / 图片 / 音频（按扩展名识别），不扫描其他目录，不上传。默认索引为空，搜索返回空列表。</p>
+            <div class="row">
+              <input id="media-root-input" type="text" placeholder="例如 /home/you/视频" aria-label="媒体文件夹路径" />
+              <button id="add-root-btn" type="button" class="primary">添加并索引</button>
+            </div>
+            <p id="media-roots" class="note">尚未添加文件夹。</p>
+            <div class="row">
+              <input id="media-search-input" type="text" placeholder="按文件名搜索，留空为全部" aria-label="搜索文件名" />
+              <select id="media-kind-select" aria-label="媒体类型">
+                <option value="">全部类型</option>
+                <option value="video">视频</option>
+                <option value="image">图片</option>
+                <option value="audio">音频</option>
+              </select>
+              <button id="media-search-btn" type="button">搜索</button>
+            </div>
+            <div id="media-result" style="margin-top:12px"></div>
+            <div class="row" style="margin-top:12px">
+              <button id="pick-mobile-btn" type="button">从手机相册选择</button>
+              <span class="hint">仅移动端 Tauri 应用内可用：打开系统选择器，只返回你选中的文件，不扫描相册。</span>
+            </div>
+            <div id="pick-result" style="margin-top:12px"></div>
+          </section>
+
+          <section class="card" id="update-card">
+            <h2>应用更新</h2>
+            <p class="note">检查 GitHub Release 是否有新版本。只在 Tauri 应用内可用；有新版本时点「下载并安装」才会下载安装，安装完重启应用生效。更新包用签名密钥对校验（PUSH-33 接入的更新器插件）。</p>
+            <div class="row">
+              <button id="check-update-btn" type="button" class="primary">检查更新</button>
+              <button id="install-update-btn" type="button" disabled>下载并安装</button>
+              <span id="current-version" class="hint">当前版本：检测中…</span>
+            </div>
+            <div id="update-result" style="margin-top:12px"></div>
+          </section>
+        </aside>
+
+        <main class="stage">
+          <div class="stage-empty" id="stage-empty">
+            <div class="stage-empty-title">还没有加载时间线</div>
+            <p>从左侧选择 timeline.json，或加载内置的《长生纪年》测试时间线，预览与编辑面板会在这里出现。</p>
           </div>
-          <div>
-            <label for="aspect-select">画幅</label>
-            <select id="aspect-select">
-              <option value="9:16">9:16（竖屏）</option>
-              <option value="16:9">16:9（横屏）</option>
-            </select>
-          </div>
-          <div>
-            <label for="fps-input">帧率 fps</label>
-            <input id="fps-input" type="number" min="1" step="1" />
-          </div>
-          <div>
-            <label>总时长（片段之和 − 转场重叠）</label>
-            <div class="total"><span id="total-duration">—</span></div>
-          </div>
-        </div>
-        <p id="meta-summary" class="note"></p>
 
-        <h3>片段（点击时长 / 字幕可直接编辑）</h3>
-        <table>
-          <thead>
-            <tr><th style="width:44px">序号</th><th>素材</th><th style="width:100px">时长（秒）</th><th>字幕 caption</th></tr>
-          </thead>
-          <tbody id="clip-rows"></tbody>
-        </table>
+          <section class="card" id="preview-card" hidden>
+            <h2>预览播放（渲染前粗看）</h2>
+            <p class="note">按时间线顺序逐个播片段：视频片段直接播，图片片段按时长停留显示。转场不做精确模拟，只做顺序粗看；以真实渲染结果为准。本地路径只在 Tauri 应用内能播，浏览器预览下可能播不出来。</p>
+            <div class="row">
+              <button id="preview-play-btn" type="button" class="primary">▶ 播放预览</button>
+              <button id="preview-stop-btn" type="button" disabled>停止</button>
+            </div>
+            <div id="preview-stage" class="preview-stage">
+              <img id="preview-img" alt="预览画面" hidden />
+              <video id="preview-video" playsinline muted hidden></video>
+            </div>
+            <p id="preview-status" class="preview-status note">未开始预览</p>
+          </section>
 
-        <h3>字幕</h3>
-        <div id="subtitle-rows"></div>
-        <button id="add-subtitle-btn" type="button">+ 添加字幕</button>
+          <section class="card" id="editor-card" hidden>
+            <h2>时间线信息</h2>
+            <div class="meta-grid">
+              <div>
+                <label for="title-input">标题</label>
+                <input id="title-input" type="text" />
+              </div>
+              <div>
+                <label for="aspect-select">画幅</label>
+                <select id="aspect-select">
+                  <option value="9:16">9:16（竖屏）</option>
+                  <option value="16:9">16:9（横屏）</option>
+                </select>
+              </div>
+              <div>
+                <label for="fps-input">帧率 fps</label>
+                <input id="fps-input" type="number" min="1" step="1" />
+              </div>
+              <div>
+                <label>总时长（片段之和 − 转场重叠）</label>
+                <div class="total"><span id="total-duration">—</span></div>
+              </div>
+            </div>
+            <p id="meta-summary" class="note"></p>
 
-        <h3>转场 / 背景音乐</h3>
-        <p id="extra-summary" class="note"></p>
-      </section>
+            <h3>片段（点击时长 / 字幕可直接编辑）</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th style="width:44px">序号</th><th>素材</th><th style="width:100px">时长（秒）</th><th>字幕 caption</th></tr>
+                </thead>
+                <tbody id="clip-rows"></tbody>
+              </table>
+            </div>
 
-      <section class="card" id="track-card" hidden>
-        <h2>时间轴（拖拽改时长）</h2>
-        <p class="note">拖动片段右侧边缘改时长（48px = 1 秒，最短 0.1 秒），松手后自动重校验；表格里的时长输入框同步更新。</p>
-        <div class="track-scroll"><div class="track" id="track"></div></div>
-      </section>
+            <h3>字幕</h3>
+            <div id="subtitle-rows"></div>
+            <button id="add-subtitle-btn" type="button">+ 添加字幕</button>
 
-      <section class="card" id="bgm-card" hidden>
-        <h2>背景音乐（音乐库）</h2>
-        <p class="note">从已入库的 8 首无版权曲目里选一首作 BGM（均为原曲前 30 秒截取）。点选后设为时间线的 bgm 并自动重校验；CC BY 曲目用在视频里时必须保留署名行。</p>
-        <div id="bgm-tracks"></div>
-        <div class="row" id="bgm-controls" hidden>
-          <label for="bgm-volume-input">音量（0–1）</label>
-          <input id="bgm-volume-input" type="number" min="0" max="1" step="0.05" value="0.8" />
-          <button id="bgm-remove-btn" type="button">移除 BGM</button>
-        </div>
-        <p id="bgm-attribution" class="note"></p>
-        <p id="bgm-msg" class="note"></p>
-      </section>
+            <h3>转场 / 背景音乐</h3>
+            <p id="extra-summary" class="note"></p>
+          </section>
+        </main>
 
-      <section class="card" id="wave-card" hidden>
-        <h2>波形</h2>
-        <p class="note">用 Web Audio API 在本地解码音频画波形，只读本地文件，不上传。优先解码当前时间线的 BGM，没有 BGM 时可自选一个音频文件。</p>
-        <div class="row">
-          <input id="wave-file-input" type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.flac" />
-          <button id="wave-bgm-btn" type="button">解码当前 BGM</button>
-        </div>
-        <canvas id="wave-canvas" class="wave-canvas" width="880" height="96"></canvas>
-        <p id="wave-status" class="note">未加载音频</p>
-      </section>
+        <aside class="panel-right">
+          <section class="card" id="bgm-card" hidden>
+            <h2>背景音乐（音乐库）</h2>
+            <p class="note">从已入库的 8 首无版权曲目里选一首作 BGM（均为原曲前 30 秒截取）。点选后设为时间线的 bgm 并自动重校验；CC BY 曲目用在视频里时必须保留署名行。</p>
+            <div id="bgm-tracks"></div>
+            <div class="row" id="bgm-controls" hidden>
+              <label for="bgm-volume-input">音量（0–1）</label>
+              <input id="bgm-volume-input" type="number" min="0" max="1" step="0.05" value="0.8" />
+              <button id="bgm-remove-btn" type="button">移除 BGM</button>
+            </div>
+            <p id="bgm-attribution" class="note"></p>
+            <p id="bgm-msg" class="note"></p>
+          </section>
 
-      <section class="card" id="preview-card" hidden>
-        <h2>预览播放（渲染前粗看）</h2>
-        <p class="note">按时间线顺序逐个播片段：视频片段直接播，图片片段按时长停留显示。转场不做精确模拟，只做顺序粗看；以真实渲染结果为准。本地路径只在 Tauri 应用内能播，浏览器预览下可能播不出来。</p>
-        <div class="row">
-          <button id="preview-play-btn" type="button" class="primary">▶ 播放预览</button>
-          <button id="preview-stop-btn" type="button" disabled>停止</button>
-        </div>
-        <div id="preview-stage" class="preview-stage">
-          <img id="preview-img" alt="预览画面" hidden />
-          <video id="preview-video" playsinline muted hidden></video>
-        </div>
-        <p id="preview-status" class="preview-status note">未开始预览</p>
-      </section>
+          <section class="card" id="wave-card" hidden>
+            <h2>波形</h2>
+            <p class="note">用 Web Audio API 在本地解码音频画波形，只读本地文件，不上传。优先解码当前时间线的 BGM，没有 BGM 时可自选一个音频文件。</p>
+            <div class="row">
+              <input id="wave-file-input" type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.flac" />
+              <button id="wave-bgm-btn" type="button">解码当前 BGM</button>
+            </div>
+            <canvas id="wave-canvas" class="wave-canvas" width="880" height="96"></canvas>
+            <p id="wave-status" class="note">未加载音频</p>
+          </section>
 
-      <section class="card" id="validate-card" hidden>
-        <h2>校验</h2>
-        <div class="row">
-          <button id="validate-btn" type="button" class="primary">校验时间线</button>
-          <span id="validate-source" class="hint"></span>
-        </div>
-        <div id="validate-result" style="margin-top:12px"></div>
-      </section>
+          <section class="card" id="validate-card" hidden>
+            <h2>校验</h2>
+            <div class="row">
+              <button id="validate-btn" type="button" class="primary">校验时间线</button>
+              <span id="validate-source" class="hint"></span>
+            </div>
+            <div id="validate-result" style="margin-top:12px"></div>
+          </section>
 
-      <section class="card" id="plan-card" hidden>
-        <h2>渲染规划（只预览，不执行）</h2>
-        <div class="row">
-          <label for="output-input">输出文件名</label>
-          <input id="output-input" type="text" value="agent-cut-output.mp4" />
-          <button id="plan-btn" type="button" class="primary">生成 ffmpeg 参数预览</button>
-        </div>
-        <p class="note">只显示 plan_render 返回的 ffmpeg 参数，不执行渲染。真实渲染需在下方单独确认。</p>
-        <div id="plan-result" style="margin-top:12px"></div>
-      </section>
+          <section class="card" id="plan-card" hidden>
+            <h2>渲染规划（只预览，不执行）</h2>
+            <div class="row">
+              <label for="output-input">输出文件名</label>
+              <input id="output-input" type="text" value="agent-cut-output.mp4" />
+              <button id="plan-btn" type="button" class="primary">生成 ffmpeg 参数预览</button>
+            </div>
+            <p class="note">只显示 plan_render 返回的 ffmpeg 参数，不执行渲染。真实渲染需在下方单独确认。</p>
+            <div id="plan-result" style="margin-top:12px"></div>
+          </section>
 
-      <section class="card" id="render-card" hidden>
-        <h2>渲染执行（先看计划，再确认）</h2>
-        <p class="note">流程：上方「校验」通过且「渲染规划」已生成参数预览后，再点「确认渲染」才真正执行。未确认时不跑 ffmpeg、不写任何文件。执行完显示 ffprobe 校验结果。</p>
-        <div class="row">
-          <button id="render-btn" type="button" class="primary" disabled>确认渲染</button>
-          <span id="render-hint" class="hint"></span>
-        </div>
-        <div id="render-result" style="margin-top:12px"></div>
-      </section>
+          <section class="card" id="render-card" hidden>
+            <h2>渲染执行（先看计划，再确认）</h2>
+            <p class="note">流程：上方「校验」通过且「渲染规划」已生成参数预览后，再点「确认渲染」才真正执行。未确认时不跑 ffmpeg、不写任何文件。执行完显示 ffprobe 校验结果。</p>
+            <div class="row">
+              <button id="render-btn" type="button" class="primary" disabled>确认渲染</button>
+              <span id="render-hint" class="hint"></span>
+            </div>
+            <div id="render-result" style="margin-top:12px"></div>
+          </section>
+        </aside>
 
-      <section class="card" id="update-card">
-        <h2>应用更新</h2>
-        <p class="note">检查 GitHub Release 是否有新版本。只在 Tauri 应用内可用；有新版本时点「下载并安装」才会下载安装，安装完重启应用生效。更新包用签名密钥对校验（PUSH-33 接入的更新器插件）。</p>
-        <div class="row">
-          <button id="check-update-btn" type="button" class="primary">检查更新</button>
-          <button id="install-update-btn" type="button" disabled>下载并安装</button>
-          <span id="current-version" class="hint">当前版本：检测中…</span>
-        </div>
-        <div id="update-result" style="margin-top:12px"></div>
-      </section>
-
-      <section class="card" id="media-card">
-        <h2>本地素材（只索引你选的文件夹）</h2>
-        <p class="note">输入本地文件夹路径并点「添加并索引」，只递归扫描该文件夹内的视频 / 图片 / 音频（按扩展名识别），不扫描其他目录，不上传。默认索引为空，搜索返回空列表。</p>
-        <div class="row">
-          <input id="media-root-input" type="text" placeholder="例如 /home/you/视频" aria-label="媒体文件夹路径" />
-          <button id="add-root-btn" type="button" class="primary">添加并索引</button>
-        </div>
-        <p id="media-roots" class="note">尚未添加文件夹。</p>
-        <div class="row">
-          <input id="media-search-input" type="text" placeholder="按文件名搜索，留空为全部" aria-label="搜索文件名" />
-          <select id="media-kind-select" aria-label="媒体类型">
-            <option value="">全部类型</option>
-            <option value="video">视频</option>
-            <option value="image">图片</option>
-            <option value="audio">音频</option>
-          </select>
-          <button id="media-search-btn" type="button">搜索</button>
-        </div>
-        <div id="media-result" style="margin-top:12px"></div>
-        <div class="row" style="margin-top:12px">
-          <button id="pick-mobile-btn" type="button">从手机相册选择</button>
-          <span class="hint">仅移动端 Tauri 应用内可用：打开系统选择器，只返回你选中的文件，不扫描相册。</span>
-        </div>
-        <div id="pick-result" style="margin-top:12px"></div>
-      </section>
+        <footer class="timeline-dock">
+          <section class="card" id="track-card" hidden>
+            <h2>时间轴（拖拽改时长）</h2>
+            <p class="note">拖动片段右侧边缘改时长（48px = 1 秒，最短 0.1 秒），松手后自动重校验；表格里的时长输入框同步更新。</p>
+            <div class="track-scroll"><div class="track" id="track"></div></div>
+          </section>
+        </footer>
+      </div>
     </div>`;
 }
 
@@ -641,7 +663,7 @@ function drawWaveform(peaks: number[], label: string, isPlaceholder: boolean): v
   const h = canvas.height;
   ctx.clearRect(0, 0, w, h);
   const barW = w / peaks.length;
-  ctx.fillStyle = isPlaceholder ? "#9ca3af" : "#2563eb";
+  ctx.fillStyle = isPlaceholder ? "#565863" : "#5aa2ff";
   peaks.forEach((p, i) => {
     const barH = Math.max(2, p * (h - 8));
     ctx.fillRect(i * barW + 1, (h - barH) / 2, Math.max(1, barW - 2), barH);
@@ -1265,6 +1287,7 @@ function setTimeline(t: Timeline, msg: string): void {
   renderResult = null;
   renderError = null;
   renderRunning = false;
+  el("stage-empty").hidden = true;
   el("editor-card").hidden = false;
   el("track-card").hidden = false;
   el("bgm-card").hidden = false;
@@ -1404,6 +1427,7 @@ function wireEvents(): void {
     el("validate-card").hidden = true;
     el("plan-card").hidden = true;
     el("render-card").hidden = true;
+    el("stage-empty").hidden = false;
     el<HTMLButtonElement>("download-btn").disabled = true;
     el<HTMLButtonElement>("clear-btn").disabled = true;
     el("load-msg").textContent = "";

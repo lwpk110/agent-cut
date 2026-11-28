@@ -34,6 +34,7 @@
 - 桌面端首次打包成功（`npm run tauri build`）：产出 Linux `.deb` / `.rpm` / `.AppImage`（0.1.0），解包冒烟启动通过；Tauri npm 侧升到 api 2.12.5 / cli 2.12.6 与 Rust crate 2.12.7 对齐；`tauri icon` 生成完整图标集，`tauri.conf.json` 显式声明 `bundle.icon`。
 - 生产级文档：SECURITY.md、CONTRIBUTING.md、docs/RELEASE.md、docs/ARCHITECTURE.md。
 - CI：fmt / clippy `-D warnings` / `cargo test --workspace` / `cargo audit`；Dependabot 每周检查 cargo 与 npm。
+- 界面重设计为深色专业剪辑器布局（`apps/agent-cut/src`，只改前端结构与样式）：顶部栏（品牌 + 连接角标 + 下载/清空）/ 三栏工作区（左：加载时间线、本地素材、应用更新；中：预览 + 时间线信息；右：BGM、波形、校验、渲染规划、渲染执行）/ 底部时间轴轨道通栏；深色底（#0f1013）、面板 #1a1b20、主色 #5aa2ff，卡片标题带主色竖条，片段块蓝渐变；窄屏（≤1100px）面板上下堆叠不横向溢出；未加载时间线时中间栏显示空态提示。所有原有按钮、输入框、结果区的 id 与 data-* 选择器、文案、事件绑定全部保留，e2e 7/7 未改动即通过；另修预览区 `[hidden]` 被作者样式盖掉、没播之前露出 img alt 文案的问题。
 
 ### 变更
 

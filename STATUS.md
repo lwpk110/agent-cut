@@ -245,4 +245,14 @@
 1. 等用户把 `TAURI_SIGNING_PRIVATE_KEY` 贴进仓库 Secrets 后，`includeUpdaterJson` 改 `true`，打 tag 验证 `latest.json` 与 `.sig`，并在真机 Tauri 应用内点按验证检查更新全流程。
 2. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择与“加到时间线”（可从 dev 预发布下载对应平台产物）；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器与 content:// 复制 + 自动入索引 + 一键加到时间线（含云端选取）。
 3. 签名证书仍需用户决定：`APPLE_CERTIFICATE` Secret 当前是无效数据——要么替换为真实 Developer ID `.p12` 的 base64（+ 密码与 `APPLE_SIGNING_IDENTITY` 一起核对），要么删掉该 Secret（工作流已兜底，未签名也可发版）；正式版 `v0.1.0` 的发版时机由用户决定。
-4. Dependabot 积压已清零（#4 vite、#5 typescript、#6 puppeteer-core 均已处理并关闭）。下一步：给已加到时间线的片段加“从时间线移除”按钮（片段表每行一个移除按钮，点后从 clips 移除并重算总时长、重校验）。
+4. 界面重设计已完成（PUSH-41，深色编辑器布局）。下一步：给已加到时间线的片段加“从时间线移除”按钮（片段表每行一个移除按钮，点后从 clips 移除并重算总时长、重校验）。
+
+## 界面重设计（PUSH-41，2026-11-29）
+
+- 用户反馈“这个UI怎么这么丑”，确认指应用本身界面（非侧边栏空间）后重做：深色专业剪辑器布局——顶部栏（品牌色块 + 标题 + Tauri 角标 + 下载/清空）/ 三栏工作区（左：加载时间线、本地素材、应用更新；中：预览 + 时间线信息；右：BGM、波形、校验、渲染规划、渲染执行）/ 底部时间轴轨道通栏，各栏桌面端独立滚动；未加载时间线时中间栏显示虚线空态提示。
+- 配色：底 #0f1013、面板 #1a1b20、边框 #2a2b32、文字 #e9eaee、主色 #5aa2ff（主按钮 #2f6fe0 保证白字对比）；卡片标题带 3px 主色竖条；片段块蓝渐变 + 主色边框；波形真波形 #5aa2ff、占位 #565863；细滚动条；无 emoji 图标（品牌色块为 CSS 渐变方块）。
+- 只改前端：`main.ts` 只动 `renderShell()` 结构（+ `#stage-empty` 开关、波形填色），`style.css` 全量重写；`timeline.ts`、Rust、业务逻辑零改动。所有原有 id、data-* 选择器、文案含义、事件绑定全部保留（事前逐个核对 60+ 个 id 各出现一次，`app` 挂载点在 index.html）。
+- 窄屏：≤1100px 单列堆叠（轨道排在编辑区之后、右栏之前），≤720px 品牌区换行、角标文字可折行、副标题隐藏；片段表包 `.table-wrap` 横向滚动。曾测出窄屏 85px 横向溢出：`.brand` 的 `flex: 0 0 auto` 拒绝收缩导致角标撑出，改为窄屏占满一行内部换行后复测通过。
+- 顺手修旧问题：作者样式的 `display: block` 盖掉 `[hidden]`，没播之前预览区一直露出 img 的 alt 文案“预览画面”，已加 `.preview-stage [hidden] { display: none !important; }`。
+- 门禁终态：本轮无 Rust 改动，Rust 门禁未重跑；`npm run build`（tsc + vite build）通过；`npm run test:e2e`（7/7）通过——e2e 未改动，选择器零丢失；浏览器预览截图检查通过（桌面 1280×900 空态/加载后、窄屏 390×844 加载后三处 scrollWidth == innerWidth，目视无重叠）。
+- 未做：真机验证——桌面端打开打包好的应用实际点按并确认深色布局在 Tauri 窗口内的真实观感（dev 预发布产物还是旧界面，需重新打包发版后）；移动端真机验证窄屏堆叠布局；下一步仍为时间线移除按钮；`TAURI_SIGNING_PRIVATE_KEY`、`APPLE_CERTIFICATE` 同前。
