@@ -38,6 +38,7 @@
 ### 变更
 
 - puppeteer-core 24.43.1 → 25.18.1（开发依赖，e2e 驱动库；对应 Dependabot PR #6）：`npm run build`（tsc + vite build）通过，`npm run test:e2e` 7/7 通过（拖拽、BGM、波形、预览、检查更新均走新版 + 系统 Firefox WebDriver BiDi）；e2e 只用 `puppeteer.launch({ browser: "firefox", protocol: "webDriverBiDi" })`，该 API 在 v25 中未变，无代码改动。
+- vite 6.4.1 → 8.3.8（开发依赖，构建工具；对应 Dependabot Issue #4）：Node 24.22.1 满足 vite 8 的 engines 要求（^20.19.0 || >=22.12.0）；`vite.config.ts` 用的 `defineConfig` / `configureServer` / `configurePreviewServer` / `Connect.NextHandleFunction` 在 v8 中未变，无代码改动；`npm run build`（tsc + vite build）通过，`npm run test:e2e` 7/7 通过（拖拽、BGM、波形、预览、检查更新均走 vite 8.3.8 构建产物 + 系统 Firefox WebDriver BiDi）。
 
 ### 修复
 
