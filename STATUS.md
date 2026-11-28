@@ -147,8 +147,14 @@
 - 门禁终态：`cargo fmt --all -- --check`、`cargo test --workspace`（55 个：core 32、MCP 12 单元 + 1 stdio 集成、Tauri 10）、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run build` 均通过。
 - 仍未验证：真机/模拟器点按（无 Android SDK / Xcode，`gen/android/` 与 `gen/ios/` 均未生成）；`content://` 复制步骤未做；详见 docs/MOBILE.md。
 
-## 下一步最优先（2026-11-28，PUSH-28 之后）
+## dev 预发布（PUSH-29，2026-11-28）
 
-1. 按 PUSH-25 → PUSH-28 的顺序，用 GitHub API 把本轮文件推到 `lwpk110/agent-cut`，一个清单一个 commit；PUSH 清单本身、`target/`、`node_modules/`、`dist/`、`out/`、打包产物不进仓库。注意：本轮 `Cargo.lock` 有更新，随 PUSH-28 一起推。
+- 用户要求发一个可覆盖的 devrelease 看效果。做法：浮动 tag `v0.1.0-dev`，工作流按 tag 名含 `-dev` 自动标为 Pre-release（三个 tauri-action 步骤都加了 `prerelease: ${{ contains(github.ref_name, '-dev') }}`，正式版 tag 不受影响）；docs/RELEASE.md 新增「dev 预发布（可覆盖）」一节，写清首次发布与覆盖重发的两步（先删 Release 再删 tag，缺一步旧 Release 会残留）。
+- github.py 新增 `api`（通用 GET/POST/DELETE/PATCH，路径如 `/repos/lwpk110/agent-cut/releases/tags/v0.1.0-dev`）与 `create-tag`（建 tag，默认指 main 最新提交）两个命令，供打 tag 与覆盖重发时用。
+- 流程顺序：先把工作流改动推上 main，再建 tag（tag 指到的提交树里必须已含新工作流，否则跑的是旧工作流，不会标 Pre-release）。
+
+## 下一步最优先（2026-11-28，PUSH-29 之后）
+
+1. 把 PUSH-29 推上 main，然后建 tag `v0.1.0-dev`，等工作流跑完，核对 Release 页是 Pre-release、三平台产物是否齐全。
 2. 真机验证：桌面端打开打包好的应用实际点按拖拽、波形、预览、BGM 选择；移动端按 docs/MOBILE.md 在真机或模拟器上验证选择器。
-3. 发版演练：打一个 `v0.1.0` 候选 tag 之前先确认 release 工作流能跑通（或等用户决定发版时机）；签名证书与更新器密钥对仍需用户准备。
+3. 签名证书与更新器密钥对仍需用户准备；正式版 `v0.1.0` 的发版时机由用户决定。

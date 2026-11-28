@@ -2,7 +2,10 @@ name: Release
 
 # Tag-triggered release: verify once, then build real installers on
 # Linux / Windows / macOS and publish them to the GitHub Release
-# via tauri-action. Signing is driven by GitHub Secrets (see
+# via tauri-action. Tags matching v*.*.* trigger it; tags ending
+# in -dev (e.g. v0.1.0-dev) publish as a PRE-RELEASE that can be
+# overwritten (delete the release + tag, re-push the tag; see
+# docs/RELEASE.md "dev 预发布"). Signing is driven by GitHub Secrets (see
 # docs/RELEASE.md): when a platform's secrets are absent the build
 # still runs but produces UNSIGNED artifacts — macOS will trip
 # Gatekeeper and Windows SmartScreen until the certificates are
@@ -99,6 +102,7 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: agent-cut ${{ github.ref_name }}
           releaseBody: 见 CHANGELOG.md 对应版本段。Linux 产物未签名，随包附 SHA256 校验和。
+          prerelease: ${{ contains(github.ref_name, '-dev') }}
           includeUpdaterJson: false
           tauriScript: npx tauri
 
@@ -138,6 +142,7 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: agent-cut ${{ github.ref_name }}
           releaseBody: 见 CHANGELOG.md 对应版本段。Windows 产物未签名，SmartScreen 会警告。
+          prerelease: ${{ contains(github.ref_name, '-dev') }}
           includeUpdaterJson: false
           tauriScript: npx tauri
 
@@ -182,5 +187,6 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: agent-cut ${{ github.ref_name }}
           releaseBody: 见 CHANGELOG.md 对应版本段。未配签名证书时 macOS 产物未签名、未公证，Gatekeeper 会拦。
+          prerelease: ${{ contains(github.ref_name, '-dev') }}
           includeUpdaterJson: false
           tauriScript: npx tauri

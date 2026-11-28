@@ -22,6 +22,16 @@
 4. CI 跑 `.github/workflows/release.yml`（tag 触发）：先跑 `verify` 任务（fmt、clippy `-D warnings`、`cargo test --workspace`、前端构建），通过后再由 `tauri-action` 在 Linux / Windows / macOS 三台机器上分别打包，产物自动上传到该 tag 的 GitHub Release。三台打包任务共用同一个 tag，`tauri-action` 会复用已创建的 Release，不会重复建。
 5. 在 GitHub Releases 里写发布说明，贴 CHANGELOG 对应段，注明已知未完成与签名状态（未签名时写清楚各平台会有什么警告）。
 
+## dev 预发布（可覆盖，用于看效果）
+
+- Tag 名固定为 `v0.1.0-dev`（浮动 tag，不对应正式版本）。工作流按 tag 名含 `-dev` 自动把这次发布标为 Pre-release，正式版 tag（如 `v0.1.0`）仍是正式发布。
+- 发一次：把 tag 指到 main 最新提交并推送，工作流自动跑 verify + 三平台打包，产物上传到 `v0.1.0-dev` 的 Release。首次发布：2026-11-28，`v0.1.0-dev`，见 https://github.com/lwpk110/agent-cut/releases/tag/v0.1.0-dev。
+- 覆盖重发：dev 发布就是为了反复覆盖。先删旧的 Release 再删 tag，然后重新打 tag 推上去，工作流会重新跑并建一个新的 Pre-release：
+  - GitHub 网页：Releases 里删掉 `v0.1.0-dev` 的 Release，再在 Tags 里删掉同名 tag。
+  - 或用 API（见 `github.py` 的 `api` 命令）：`GET /repos/lwpk110/agent-cut/releases/tags/v0.1.0-dev` 取 id 后 `DELETE /repos/lwpk110/agent-cut/releases/{id}`，再 `DELETE /repos/lwpk110/agent-cut/git/refs/tags/v0.1.0-dev`，最后重新创建 tag。
+  - 注意：只删 tag 不删 Release 的话，旧 Release 还在，新 tag 推上去后工作流可能复用旧 Release 而不是新建，所以两步都要删。
+- dev 预发布和正式版共用同一条工作流与同一个 verify 门禁，区别只有 Pre-release 标记；未配签名时产物同样未签名。
+
 ## Tauri 打包五端
 
 - 桌面：Windows（`.msi` / `.exe`）、macOS（`.dmg` / `.app`）、Linux（AppImage / `.deb` / `.rpm`），用 `cargo tauri build`。
