@@ -49,6 +49,7 @@
 - `gradlew` 经 GitHub API 推送后权限位是 100644（推送脚本写死该模式），工作流里先 `chmod +x gradlew` 再构建；本地从仓库重新检出后同样要先恢复执行位。
 - 本机已知限制（见 `docs/MOBILE.md`）：开发沙箱禁了 JVM 的直接 TCP，Gradle 发行版与 AGP 依赖在本地下载不到，`tauri android build` 本地会在 gradlew 下载处失败；Android 产物以 CI 的 Release run 为准，不以本地构建为准。
 - 首次发版失败与修复（2026-11-29，PUSH-61）：PUSH-59 的 Release run 46262898100 里 `build-android` 在「Install Android SDK」一步失败——`setup-android@v3` 默认 `packages: tools platform-tools`，但 `tools` 包已从当前仓库移除，cmdline-tools 16.0 的 sdkmanager 报 `Failed to find package 'tools'`、exit code 1。修复：工作流传显式 `packages: platform-tools platforms;android-37 build-tools;34.0.0 build-tools;36.0.0`（platform 与 compileSdk 37 对应；build-tools 34.0.0 是本地在用的版本，36.0.0 是 AGP 9.3.1 的默认值）。
+- 第二次失败与修复（2026-11-29，PUSH-63）：PUSH-61 之后 Release run 46264732785 里 `build-android`（job 141354234316）仍在同一步失败。疑似原因：从 API 37 起 platform 包名带次版本号，正确名字是 `platforms;android-37.0`，而非 `platforms;android-37`——三处独立来源佐证（Appcircle《Android SDK Packages》文档；一个已发版项目的 README 用 `sdkmanager 'platforms;android-37.0'`；某 GitLab CI 安装 `platforms;android-37.0` 并校验 `platforms/android-37.0/android.jar`）。修复：包列表改为 `platform-tools platforms;android-37.0 build-tools;34.0.0 build-tools;36.0.0 build-tools;37.0.0`（37.0.0 是 AGP 9.3.1 对 compileSdk 37 的默认 build-tools）。注意：该 job 的日志原文至今未读到——日志 zip 的跳转目标（`*.blob.core.windows.net`）需用户在审批卡上点“始终允许”才放行，已有两条待审批（2026-11-29 18:29 / 21:27 CST 发起），在此之前只能凭步骤结论 + 包名证据定位。
 
 ## Linux 首次打包实录（2026-11-28，v0.1.0）
 

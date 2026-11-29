@@ -456,6 +456,14 @@
 - 门禁终态：`cargo fmt --check` 通过；`cargo test --workspace` 全过——core 54/54、MCP 21 单元（新增 3 项）+ 1 stdio、Tauri 15/15（靠恢复脚本）；`cargo clippy --workspace --all-targets` 干净；前端未改动，`npm run build` 通过，node 断言 12/12，e2e 20/20。
 - 未做：拿到 `build-android` 失败 job 第 6 步的日志原文并定位新失败原因（PUSH-63 候选）；推 PUSH-62、把 v0.1.0-dev 重打到新提交并核查 Release；P1-1 第三步：前端 `main.ts` 的 mutation 逐步改走 core `History`。
 
+## Android platform 包名带次版本号（PUSH-63，2026-11-29）
+
+- 本轮先核查远程：PUSH-62 的 Release run 46274105760（head 60f9960c）仍在跑——verify 门禁 success，三路桌面打包 in_progress，`build-android` 任务尚未出现（`needs: [verify, build-linux]`，等 Linux 打包建出 Release 后才排队）。PUSH-62 的发版结论留待下次核查。
+- 根因定位（未读到日志原文，凭包名证据）：PUSH-61 之后 `build-android` 仍在第 6 步「Install Android SDK」失败（job 141354234316，步骤结论 failure，其余步骤 skipped）。日志 zip 至今拿不到——跳转目标是 `*.blob.core.windows.net`，本机此次调用被 sentinel 策略挡下（`policy_denied`，两条待审批：2026-11-29 18:29 / 21:27 CST 发起，需用户在审批卡上点“始终允许”才放行）。改用包名证据定位：从 API 37 起 platform 包名带次版本号，正确是 `platforms;android-37.0`，而非 PUSH-61 写的 `platforms;android-37`——三处独立来源佐证：Appcircle《Android SDK Packages》文档明说“from API 37 the platform package has a minor version, for example `platforms;android-37.0`”；一个已发版项目的 README 用 `sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0' 'build-tools;37.0.0'`；某 GitLab CI 安装 `platforms;android-37.0` 并校验 `platforms/android-37.0/android.jar`。与 PUSH-61 的 `tools` 包失败是同一类错误（包名在当前仓库里不存在），可信度高。
+- 修复：`.github/workflows/release.yml` 的 `build-android` 包列表改为 `platform-tools platforms;android-37.0 build-tools;34.0.0 build-tools;36.0.0 build-tools;37.0.0`（37.0.0 是 AGP 9.3.1 对 compileSdk 37 的默认 build-tools；34.0.0 / 36.0.0 是已知可用的旧名，保留）。`docs/RELEASE.md` 补了第二次失败记录与日志待审批说明。
+- 验证：`release.yml` / `ci.yml` YAML 校验通过；无代码改动，不跑 cargo / npm 门禁。本机无法验证 Android 构建（沙箱禁 JVM 直接 TCP；且本轮发现本地 JDK 17 也已被重启清掉，`java` 不在 PATH，`sdkmanager --list` 无法本地跑），以 CI 的 `build-android` 任务为准——重打 v0.1.0-dev 后看该 job 是否 success、Release 是否出现 `agent-cut_0.1.0_arm64-debug.apk`（预期 15 个产物）。
+- 未做：核查 PUSH-63 的新 Release run（`build-android` 是否 success、是否出现 `.apk`）；P1-1 第三步：前端 `main.ts` 的 mutation 逐步改走 core `History`；用户待定：日志 blob 域名审批（两条待审批）、本机 JVM 直连 TCP 的 `other_tcp` Deny → Ask。
+
 ## 文档索引
 
-仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-62 功能清单，共 62 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。
+仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-63 功能清单，共 63 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。

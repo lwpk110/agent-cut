@@ -68,6 +68,7 @@
 - `cargo fmt` 两处格式、`clippy::neg_cmp_op_on_partial_ord` 三处警告，工作区删除未用的 `authors`、`description` 字段。
 - 测试从 6 个补到 77 个，全部通过（core 43、MCP 18 单元 + 1 stdio 集成、Tauri 15）。
 - 字幕越界策略定为严格拒绝 + 修数据：测试时间线最后一条字幕 `end` 由 12 改为 10.5，与真实总时长一致。
+- Android SDK platform 包名修正（2026-11-29，PUSH-63）：从 API 37 起 platform 包名带次版本号，`platforms;android-37` 在仓库里不存在，正确名字是 `platforms;android-37.0`——PUSH-61 的包列表因此让 `build-android` 在「Install Android SDK」一步再次失败（Release run 46264732785，job 141354234316）；工作流包列表改为 `platform-tools platforms;android-37.0 build-tools;34.0.0 build-tools;36.0.0 build-tools;37.0.0`（37.0.0 是 AGP 9.3.1 对 compileSdk 37 的默认 build-tools）。
 
 ### 已知未完成
 

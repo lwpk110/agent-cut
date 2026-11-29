@@ -288,19 +288,31 @@ jobs:
           cache-dependency-path: apps/agent-cut/package-lock.json
 
       # Installs the Android SDK (cmdline-tools, platform-tools,
-      # platforms;android-34, build-tools) and sets ANDROID_HOME.
+      # platforms;android-37.0, build-tools) and sets ANDROID_HOME.
       # NOTE: setup-android's default `packages` is
       # "tools platform-tools", but the `tools` package no longer
       # exists in the current repository — with cmdline-tools
       # 16.0 the sdkmanager run fails with "Failed to find
       # package 'tools'" (run 46262898100, 2026-11-29). Pass an
-      # explicit list instead: platform-tools, the platform
-      # matching compileSdk 37, and build-tools (AGP's default
-      # 36.0.0 plus the 34.0.0 our local env uses).
+      # explicit list instead.
+      # NOTE 2 (PUSH-63): from API 37 the platform package carries
+      # a minor version — it is `platforms;android-37.0`, NOT
+      # `platforms;android-37`. The PUSH-61 list used the bare
+      # `android-37` name and step 6 failed again in run
+      # 46264732785 (job 141354234316) with the same "Failed to
+      # find package" pattern; the verbatim log is still unread
+      # (log-blob host needs a user-approved allow), but three
+      # independent sources confirm the dotted name: Appcircle's
+      # Android SDK Packages doc, a shipping project's README
+      # (`sdkmanager 'platforms;android-37.0' ...`), and a GitLab
+      # CI that installs `platforms;android-37.0` + checks
+      # `platforms/android-37.0/android.jar`. build-tools 37.0.0
+      # is AGP 9.3.1's default for compileSdk 37; 36.0.0 / 34.0.0
+      # are kept as known-good extras.
       - name: Install Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools platforms;android-37 build-tools;34.0.0 build-tools;36.0.0
+          packages: platform-tools platforms;android-37.0 build-tools;34.0.0 build-tools;36.0.0 build-tools;37.0.0
 
       - name: Install Android NDK r27c
         run: |
