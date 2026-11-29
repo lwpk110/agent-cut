@@ -28,7 +28,7 @@
 - [CLI-ANYTHING-RESEARCH.md](research/CLI-ANYTHING-RESEARCH.md) — CLI-Anything（HKUDS，Apache-2.0）研究结论：Agent 原生契约 H=(S,C,I,R,V,D)、harness 设计、Shotcut 实例。
 - [CLI-ANYTHING-PLAN.md](research/CLI-ANYTHING-PLAN.md) — Agent 原生 CLI 任务清单 C0–C9：把 Concat 计划 P1-6 的一行升级成完整规格。
 
-## docs/history/ — 功能清单（PUSH-01 至 PUSH-67）
+## docs/history/ — 功能清单（PUSH-01 至 PUSH-68）
 
 每个功能一个提交、一份清单，记录改了什么、怎么验证的。按编号查：
 
@@ -42,6 +42,7 @@
 - PUSH-52 至 PUSH-57 — 字幕批量平移、更新器产物根因修复、批量缩放同步字幕、快照式撤销/重做、项目文件版本化、转场类型选择。
 - PUSH-58 至 PUSH-62 — MCP 批量编辑与紧凑摘要、Android APK 进发版、命令模型进 core、Android SDK 包列表修复、MCP 改走 core 命令。
 - PUSH-63 至 PUSH-67 — Android platform 包名次版本号、APK 上传路径修正、Tauri 历史命令层、core 命令补齐、前端 mutation 改走 core History。
+- PUSH-68 — 整数 Tick 时间类型落地（P1-2 第一步：`Tick` 类型、换算与精确十进制显示，字段迁移是下一步）。
 
 ## 应用与测试
 

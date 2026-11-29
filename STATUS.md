@@ -494,6 +494,12 @@
 - 验证：`npm run build` 通过（tsc 干净）；node 断言 12/12；`npm run test:e2e` 20/20（浏览器预览模式，全部 mutation 走本地降级；转场类型两次撤销依次回到左擦除、交叉淡化，确认单栈行为）；`cargo test --workspace` 全过——core 58/58、MCP 22 单元 + 1 stdio、Tauri 19/19；`cargo clippy --workspace --all-targets` 干净。真机 Tauri 点按仍需另行验证（e2e 只测浏览器预览）。
 - 未做：推 PUSH-67、把 v0.1.0-dev 重打到新提交并核查 Release；P1-1 收尾后按 Concat 计划 P1 排下一阶段（P1-2 渲染管线或 P1-3）；待办（文档）：docs/TIMELINE.md 与 MCP 参考仍缺、STATUS.md 分节仍未做、ARCHITECTURE.md 刷新仍未做；用户待定：日志 blob 域名审批（两条待审批）、本机 JVM 直连 TCP 的 `other_tcp` Deny → Ask。
 
+## 整数 Tick 时间进 core（PUSH-68，2026-11-30）
+
+- P1-2 第一步：新增 `crates/agent-cut-core/src/tick.rs`，`Tick(pub i64)`，每秒 10_000_000 tick（0.1 微秒精度；任何带 ≤7 位小数的十进制秒都精确可表）。`from_seconds` / `try_from_seconds`（四舍五入到最近 tick，非有限值拒绝）、`to_seconds`（往返无损）、`scale`（缩放按 tick 舍入）、加减与饱和加减、`Display` 用纯整数算精确十进制（`0.8s`，永远打不出 `0.800000011920929`）、serde 按整数 tick。`lib.rs` 导出 `Tick` 与 `TICKS_PER_SECOND`。本轮只立类型不动行为，`Clip` / `Transition` / `Subtitle` 字段改 `Tick` 是下一步。
+- 验证：`cargo fmt --check` 通过；`cargo test --workspace` 全过——core 58 → 68（新增 10 项，含一则把旧 bug 钉死的断言：`0.8f32 as f64` 确为 `0.800000011920929`）、MCP 22 单元 + 1 stdio、Tauri 19/19；`cargo clippy --workspace --all-targets` 干净；前端未改动，`npm run build` 通过，node 断言 12/12，e2e 20/20。
+- 未做：推 PUSH-68、把 v0.1.0-dev 重打到新提交并核查 Release；P1-2 第二步（字段改 Tick + `float_roundtrip`）；待办（文档）：docs/TIMELINE.md 与 MCP 参考仍缺、STATUS.md 分节仍未做、ARCHITECTURE.md 刷新仍未做；用户待定：日志 blob 域名审批（两条待审批）、本机 JVM 直连 TCP 的 `other_tcp` Deny → Ask。
+
 ## 文档索引
 
 仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-67 功能清单，共 67 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。
