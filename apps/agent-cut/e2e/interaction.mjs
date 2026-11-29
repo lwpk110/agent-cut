@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 十一件事：
+// 十二件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -36,6 +36,11 @@
 //     每行时长都变成原来的一半（四舍五入到 0.1 秒），行数不
 //     变，总时长按“各片段时长之和 − 转场重叠”同步变化；再
 //     填 0 点按钮，总时长不变并给出提示（放在分割测试之后）。
+// 12. 片段时长微调：点第 2 个片段的「+0.5s」，该行时长 +0.5 秒，
+//     总时长同步 +0.5 秒；再点「−0.5s」改回原值，总时长恢复；
+//     点第 3 个片段的「−0.5s」把它从 1 秒减到 0.5 秒后，该行
+//     的「−0.5s」置灰（再减会 ≤ 0 秒），总时长不变（放在缩放
+//     测试之后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -538,6 +543,67 @@ async function main() {
         totalAfterScaleZero === totalAfterScale &&
         scaleMsgZero.includes("大于 0"),
       `倍数 0.5：片段行 ${rowsBeforeScale} → ${rowsAfterScale}，每行时长 ${dursBeforeScale.join("/")} → ${dursAfterScale.join("/")}，总时长 ${totalBeforeScale} → ${totalAfterScale}（期望 ${expectedScaleTotal}，转场重叠 ${overlapBeforeScale} 秒）；填 0 后总时长 ${totalAfterScaleZero}、提示“${scaleMsgZero}”`,
+    );
+
+    // 12. 片段时长微调：点第 2 个片段的「+0.5s」，该行时长 +0.5 秒，
+    //     总时长同步 +0.5 秒；再点「−0.5s」改回原值，总时长恢复；
+    //     点第 3 个片段的「−0.5s」把它从 1 秒减到 0.5 秒后，该行的
+    //     「−0.5s」置灰（再减会 ≤ 0 秒）。期望值按改前读数动态算。
+    const totalBeforeNudge = await page.$eval("#total-duration", (e) => e.textContent);
+    const dur2Before = await page.$eval('input[data-clip="1"][data-field="duration"]', (e) =>
+      Number(e.value),
+    );
+    const nudgeUpBtn = await page.$('[data-nudge-clip="1"][data-step="0.5"]');
+    await nudgeUpBtn.scrollIntoView();
+    await page.click('[data-nudge-clip="1"][data-step="0.5"]');
+    const expectedNudgeUpTotal = `${(parseFloat(totalBeforeNudge) + 0.5).toFixed(1)} 秒`;
+    await page.waitForFunction(
+      (expected) => document.querySelector("#total-duration")?.textContent === expected,
+      { timeout: 5000 },
+      expectedNudgeUpTotal,
+    );
+    const dur2AfterUp = await page.$eval('input[data-clip="1"][data-field="duration"]', (e) =>
+      Number(e.value),
+    );
+    const totalAfterNudgeUp = await page.$eval("#total-duration", (e) => e.textContent);
+    await page.click('[data-nudge-clip="1"][data-step="-0.5"]');
+    await page.waitForFunction(
+      (expected) => document.querySelector("#total-duration")?.textContent === expected,
+      { timeout: 5000 },
+      totalBeforeNudge,
+    );
+    const dur2AfterDown = await page.$eval('input[data-clip="1"][data-field="duration"]', (e) =>
+      Number(e.value),
+    );
+    const totalAfterNudgeDown = await page.$eval("#total-duration", (e) => e.textContent);
+    // 第 3 个片段 1 秒 → 点「−0.5s」变 0.5 秒，总时长 −0.5 秒，
+    // 随后该行的「−0.5s」置灰（0.5 秒再减会 ≤ 0 秒）。
+    const totalBeforeHalf = await page.$eval("#total-duration", (e) => e.textContent);
+    await page.click('[data-nudge-clip="2"][data-step="-0.5"]');
+    const expectedHalfTotal = `${(parseFloat(totalBeforeHalf) - 0.5).toFixed(1)} 秒`;
+    await page.waitForFunction(
+      (expected) => document.querySelector("#total-duration")?.textContent === expected,
+      { timeout: 5000 },
+      expectedHalfTotal,
+    );
+    const dur3AfterHalf = await page.$eval('input[data-clip="2"][data-field="duration"]', (e) =>
+      Number(e.value),
+    );
+    const minusDisabled = await page.$eval(
+      '[data-nudge-clip="2"][data-step="-0.5"]',
+      (e) => e.disabled,
+    );
+    const metaAfterNudge = await page.$eval("#meta-summary", (e) => e.textContent);
+    record(
+      "片段时长微调",
+      dur2AfterUp === dur2Before + 0.5 &&
+        totalAfterNudgeUp === expectedNudgeUpTotal &&
+        dur2AfterDown === dur2Before &&
+        totalAfterNudgeDown === totalBeforeNudge &&
+        dur3AfterHalf === 0.5 &&
+        minusDisabled &&
+        metaAfterNudge.includes("5 个片段"),
+      `第 2 行 +0.5s：时长 ${dur2Before} → ${dur2AfterUp}，总时长 ${totalBeforeNudge} → ${totalAfterNudgeUp}（期望 ${expectedNudgeUpTotal}）；−0.5s 改回：时长 ${dur2AfterDown}，总时长 ${totalAfterNudgeDown}；第 3 行 −0.5s：时长 1 → ${dur3AfterHalf}，总时长 ${totalBeforeHalf} → ${expectedHalfTotal}，随后「−0.5s」置灰：${minusDisabled}`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});

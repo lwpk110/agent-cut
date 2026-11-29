@@ -1,6 +1,6 @@
 // agent-cut 时间轴前端（深色编辑器布局）。
 //
-// 做十四件事：
+// 做十五件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
@@ -50,6 +50,13 @@
 //     浮点尾巴），若有片段被缩到 0 秒则整批拒绝并提示换更大
 //     倍数；新时长若不大于转场时长，校验会按后端同规则报错，
 //     由用户自己改转场。
+// 15. 片段时长微调：片段表每行有「−0.5s / +0.5s」按钮，点后把该
+//     片段的 duration 加减 0.5 秒（先停预览，改时长会让预览序号
+//     错位），刷新片段表、总时长、轨道并触发重校验；四舍五入到
+//     0.1 秒（避免浮点尾巴）；时长 ≤ 0.5 秒时「−0.5s」置灰、≥ 60
+//     秒时「+0.5s」置灰（与 ↑ / ↓ 边界置灰同一模式），不写非法
+//     时长进时间线；新时长若不大于转场时长，校验会按后端同规则
+//     报错，由用户自己改转场。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -415,7 +422,7 @@ function renderShell(): void {
             <div class="table-wrap">
               <table>
                 <thead>
-                  <tr><th style="width:44px">序号</th><th>素材</th><th style="width:100px">时长（秒）</th><th>字幕 caption</th><th style="width:180px">操作</th></tr>
+                  <tr><th style="width:44px">序号</th><th>素材</th><th style="width:100px">时长（秒）</th><th>字幕 caption</th><th style="width:280px">操作</th></tr>
                 </thead>
                 <tbody id="clip-rows"></tbody>
               </table>
@@ -568,7 +575,7 @@ function renderClips(): void {
         <td><input type="text" value="${esc(c.caption ?? "")}"
              data-clip="${i}" data-field="caption" placeholder="无字幕"
              aria-label="片段 ${i + 1} 字幕" /></td>
-        <td><button type="button" class="mini" data-move-clip="${i}" data-dir="-1" ${i === 0 ? "disabled" : ""} aria-label="片段 ${i + 1} 上移">↑</button> <button type="button" class="mini" data-move-clip="${i}" data-dir="1" ${i === clips.length - 1 ? "disabled" : ""} aria-label="片段 ${i + 1} 下移">↓</button> <button type="button" class="mini" data-dup-clip="${i}" aria-label="复制片段 ${i + 1}">复制</button> <button type="button" class="mini" data-split-clip="${i}" aria-label="分割片段 ${i + 1}">分割</button> <button type="button" class="del" data-del-clip="${i}" aria-label="移除片段 ${i + 1}">移除</button></td>
+        <td><button type="button" class="mini" data-move-clip="${i}" data-dir="-1" ${i === 0 ? "disabled" : ""} aria-label="片段 ${i + 1} 上移">↑</button> <button type="button" class="mini" data-move-clip="${i}" data-dir="1" ${i === clips.length - 1 ? "disabled" : ""} aria-label="片段 ${i + 1} 下移">↓</button> <button type="button" class="mini" data-nudge-clip="${i}" data-step="-0.5" ${c.duration <= 0.5 ? "disabled" : ""} aria-label="片段 ${i + 1} 时长减 0.5 秒">−0.5s</button> <button type="button" class="mini" data-nudge-clip="${i}" data-step="0.5" ${c.duration >= 60 ? "disabled" : ""} aria-label="片段 ${i + 1} 时长加 0.5 秒">+0.5s</button> <button type="button" class="mini" data-dup-clip="${i}" aria-label="复制片段 ${i + 1}">复制</button> <button type="button" class="mini" data-split-clip="${i}" aria-label="分割片段 ${i + 1}">分割</button> <button type="button" class="del" data-del-clip="${i}" aria-label="移除片段 ${i + 1}">移除</button></td>
       </tr>`,
     )
     .join("");
@@ -1155,6 +1162,28 @@ function scaleAllClipDurations(): void {
   scheduleValidation();
 }
 
+/** 片段时长微调：把第 index（0 起）个片段的 duration 加减
+ *  delta 秒（调用方只传 ±0.5）。先停预览（预览按序号推进，
+ *  改时长会错位），再刷新片段表、总时长、轨道并触发重校验。
+ *  结果四舍五入到 0.1 秒（避免浮点尾巴）；结果 ≤ 0 时不做
+ *  任何事（渲染时「−0.5s」在时长 ≤ 0.5 秒时已置灰，正常点按
+ *  到不了这里），结果 > 60 秒时截到 60 秒（与轨道拖拽上限
+ *  一致；渲染时「+0.5s」在时长 ≥ 60 秒时已置灰）。序号非法
+ *  时不做任何事。新时长若不大于转场时长，本地校验会按后端
+ *  同规则报错，由用户自己改转场。 */
+function nudgeClipDuration(index: number, delta: number): void {
+  if (!timeline) return;
+  if (!Number.isInteger(index) || !timeline.clips[index]) return;
+  const next = Math.round((timeline.clips[index].duration + delta) * 10) / 10;
+  if (next <= 0) return;
+  stopPreview();
+  timeline.clips[index].duration = Math.min(60, next);
+  renderClips();
+  renderMeta();
+  renderTrack();
+  scheduleValidation();
+}
+
 function renderMedia(): void {
   el("media-roots").textContent =
     mediaRoots.length === 0
@@ -1681,9 +1710,9 @@ function wireEvents(): void {
     scheduleValidation();
   });
 
-  // 片段移动 / 复制 / 分割 / 移除（事件委托）：点行内 ↑ / ↓ 与相邻片段换位，
-  // 点「复制」把该片段克隆一份插在它之后，点「分割」把该片段在中点切成
-  // 两段，点「移除」删该片段，刷新片段表、总时长、轨道并触发重校验；
+  // 片段移动 / 微调时长 / 复制 / 分割 / 移除（事件委托）：点行内 ↑ / ↓ 与相邻片段换位，
+  // 点「−0.5s / +0.5s」把该片段时长加减 0.5 秒，点「复制」把该片段克隆一份插在它之后，
+  // 点「分割」把该片段在中点切成两段，点「移除」删该片段，刷新片段表、总时长、轨道并触发重校验；
   // 与字幕删除同一模式。
   el("clip-rows").addEventListener("click", (e) => {
     if (!timeline) return;
@@ -1693,6 +1722,11 @@ function wireEvents(): void {
         Number(moveBtn.dataset.moveClip),
         Number(moveBtn.dataset.dir) === -1 ? -1 : 1,
       );
+      return;
+    }
+    const nudgeBtn = (e.target as HTMLElement).closest("[data-nudge-clip]") as HTMLElement | null;
+    if (nudgeBtn) {
+      nudgeClipDuration(Number(nudgeBtn.dataset.nudgeClip), Number(nudgeBtn.dataset.step));
       return;
     }
     const dupBtn = (e.target as HTMLElement).closest("[data-dup-clip]") as HTMLElement | null;
