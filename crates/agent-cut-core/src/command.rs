@@ -23,13 +23,19 @@
 //! subtitle bounds by the same factor, rounded to 0.1 s.
 //! Bounds and value errors are reported, never clamped.
 //!
+//! The set is complete for the frontend: every edit the UI
+//! offers has a command, including clip captions, subtitles
+//! (add / remove / set fields), title, aspect, fps and BGM
+//! volume, so the frontend can route all mutations through
+//! [`History`] and never run a second undo stack alongside it.
+//!
 //! Original implementation: only the pattern is borrowed from
 //! Concat's concat-doc command model, no Concat code is used.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::timeline::{Bgm, Clip, Timeline, TransitionKind};
+use crate::timeline::{Aspect, Bgm, Clip, Subtitle, Timeline, TransitionKind};
 
 /// Round to 0.1 s, the display and batch-edit precision used
 /// by the frontend (avoids float tails like 0.8000000119).
@@ -62,6 +68,12 @@ pub enum Command {
     SplitClip { index: usize },
     /// Set one clip's duration.
     SetClipDuration { index: usize, duration: f64 },
+    /// Set one clip's caption (`null` clears it).
+    SetClipCaption {
+        index: usize,
+        #[serde(default)]
+        caption: Option<String>,
+    },
     /// Set every clip to the same duration.
     SetAllClipDurations { duration: f64 },
     /// Set one transition's duration.
@@ -74,6 +86,36 @@ pub enum Command {
         #[serde(rename = "type")]
         kind: TransitionKind,
     },
+    /// Append a subtitle.
+    AddSubtitle {
+        start: f64,
+        end: f64,
+        #[serde(default)]
+        text: String,
+    },
+    /// Remove the subtitle at `index`.
+    RemoveSubtitle { index: usize },
+    /// Set one subtitle's fields; only the fields present
+    /// in the JSON change (`start` / `end` / `text`).
+    SetSubtitle {
+        index: usize,
+        #[serde(default)]
+        start: Option<f64>,
+        #[serde(default)]
+        end: Option<f64>,
+        #[serde(default)]
+        text: Option<String>,
+    },
+    /// Set the project title.
+    SetTitle { title: String },
+    /// Set the output aspect (`"9:16"` portrait or `"16:9"`
+    /// landscape).
+    SetAspect { aspect: Aspect },
+    /// Set the frame rate (must be > 0).
+    SetFps { fps: u32 },
+    /// Set the background music volume (0..=1); fails when
+    /// there is no BGM.
+    SetBgmVolume { volume: f64 },
     /// Multiply every clip duration and subtitle bound by
     /// `factor`, rounded to 0.1 s.
     ScaleClips { factor: f64 },
@@ -132,9 +174,17 @@ impl Command {
             Command::DuplicateClip { .. } => "duplicate_clip",
             Command::SplitClip { .. } => "split_clip",
             Command::SetClipDuration { .. } => "set_clip_duration",
+            Command::SetClipCaption { .. } => "set_clip_caption",
             Command::SetAllClipDurations { .. } => "set_all_clip_durations",
             Command::SetTransitionDuration { .. } => "set_transition_duration",
             Command::SetTransitionType { .. } => "set_transition_type",
+            Command::AddSubtitle { .. } => "add_subtitle",
+            Command::RemoveSubtitle { .. } => "remove_subtitle",
+            Command::SetSubtitle { .. } => "set_subtitle",
+            Command::SetTitle { .. } => "set_title",
+            Command::SetAspect { .. } => "set_aspect",
+            Command::SetFps { .. } => "set_fps",
+            Command::SetBgmVolume { .. } => "set_bgm_volume",
             Command::ScaleClips { .. } => "scale_clips",
             Command::ShiftSubtitles { .. } => "shift_subtitles",
             Command::SetBgm { .. } => "set_bgm",
@@ -216,6 +266,14 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             timeline.clips[*index].duration = *duration;
             Ok(format!("第 {} 个片段时长设为 {duration:.1}s", index + 1))
         }
+        Command::SetClipCaption { index, caption } => {
+            let _ = clip_at(timeline, *index, "set_clip_caption")?;
+            timeline.clips[*index].caption = caption.clone();
+            Ok(match caption {
+                Some(text) => format!("第 {} 个片段字幕设为 {text}", index + 1),
+                None => format!("清除第 {} 个片段字幕", index + 1),
+            })
+        }
         Command::SetAllClipDurations { duration } => {
             if !duration.is_finite() || *duration <= 0.0 {
                 return Err(reject(format!(
@@ -246,6 +304,85 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             }
             timeline.transitions[*index].kind = *kind;
             Ok(format!("第 {} 个转场类型设为 {:?}", index + 1, kind))
+        }
+        Command::AddSubtitle { start, end, text } => {
+            if !start.is_finite() || !end.is_finite() || start >= end {
+                return Err(reject(format!(
+                    "add_subtitle: 需要 0 <= start < end，得到 {start}..{end}"
+                )));
+            }
+            timeline.subtitles.push(Subtitle {
+                start: *start,
+                end: *end,
+                text: text.clone(),
+            });
+            Ok(format!("添加字幕 {start:.1}–{end:.1}s"))
+        }
+        Command::RemoveSubtitle { index } => {
+            if *index >= timeline.subtitles.len() {
+                return Err(reject(format!(
+                    "remove_subtitle: index {index} 超出字幕数 {}",
+                    timeline.subtitles.len()
+                )));
+            }
+            let removed = timeline.subtitles.remove(*index);
+            Ok(format!(
+                "删除第 {} 条字幕 {start:.1}–{end:.1}s",
+                index + 1,
+                start = removed.start,
+                end = removed.end
+            ))
+        }
+        Command::SetSubtitle {
+            index,
+            start,
+            end,
+            text,
+        } => {
+            if *index >= timeline.subtitles.len() {
+                return Err(reject(format!(
+                    "set_subtitle: index {index} 超出字幕数 {}",
+                    timeline.subtitles.len()
+                )));
+            }
+            let sub = &mut timeline.subtitles[*index];
+            if let Some(start) = start {
+                sub.start = *start;
+            }
+            if let Some(end) = end {
+                sub.end = *end;
+            }
+            if let Some(text) = text {
+                sub.text = text.clone();
+            }
+            Ok(format!("第 {} 条字幕已更新", index + 1))
+        }
+        Command::SetTitle { title } => {
+            timeline.title = title.clone();
+            Ok(format!("标题设为 {title}"))
+        }
+        Command::SetAspect { aspect } => {
+            timeline.aspect = *aspect;
+            Ok(format!("画面比例设为 {:?}", aspect))
+        }
+        Command::SetFps { fps } => {
+            if *fps == 0 {
+                return Err(reject("set_fps: fps 必须大于 0"));
+            }
+            timeline.fps = *fps;
+            Ok(format!("帧率设为 {fps}fps"))
+        }
+        Command::SetBgmVolume { volume } => {
+            if !volume.is_finite() || !(0.0..=1.0).contains(volume) {
+                return Err(reject(format!(
+                    "set_bgm_volume: 音量必须在 0 到 1 之间，得到 {volume}"
+                )));
+            }
+            let Some(bgm) = timeline.bgm.as_mut() else {
+                return Err(reject("set_bgm_volume: 暂无背景音乐"));
+            };
+            bgm.volume = *volume;
+            Ok(format!("背景音乐音量设为 {volume:.2}"))
         }
         Command::ScaleClips { factor } => {
             if !factor.is_finite() || *factor <= 0.0 {
@@ -679,6 +816,240 @@ mod tests {
         assert!(h.apply(Command::RemoveClip { index: 9 }).is_err());
         assert!(!h.can_undo());
         assert_eq!(h.current().clips.len(), 2);
+    }
+
+    #[test]
+    fn new_edit_commands_cover_every_frontend_field() {
+        let mut t = base_timeline();
+        // 片段字幕：改、清、再改回同一值时不进栈（无操作）。
+        apply(
+            &mut t,
+            Command::SetClipCaption {
+                index: 0,
+                caption: Some("雪落青溪".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(t.clips[0].caption.as_deref(), Some("雪落青溪"));
+        apply(
+            &mut t,
+            Command::SetClipCaption {
+                index: 0,
+                caption: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(t.clips[0].caption, None);
+        assert!(apply(
+            &mut t,
+            Command::SetClipCaption {
+                index: 0,
+                caption: None,
+            }
+        )
+        .unwrap()
+        .is_none());
+        // 字幕：增、局部改、删。
+        apply(
+            &mut t,
+            Command::AddSubtitle {
+                start: 3.0,
+                end: 5.5,
+                text: "第二句".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(t.subtitles.len(), 2);
+        apply(
+            &mut t,
+            Command::SetSubtitle {
+                index: 1,
+                start: None,
+                end: None,
+                text: Some("改过的第二句".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(t.subtitles[1].text, "改过的第二句");
+        assert!((t.subtitles[1].start - 3.0).abs() < 1e-9);
+        apply(
+            &mut t,
+            Command::SetSubtitle {
+                index: 1,
+                start: Some(3.5),
+                end: Some(5.0),
+                text: None,
+            },
+        )
+        .unwrap();
+        assert!((t.subtitles[1].start - 3.5).abs() < 1e-9);
+        assert!((t.subtitles[1].end - 5.0).abs() < 1e-9);
+        apply(&mut t, Command::RemoveSubtitle { index: 1 }).unwrap();
+        assert_eq!(t.subtitles.len(), 1);
+        // 标题 / 比例 / 帧率。
+        apply(
+            &mut t,
+            Command::SetTitle {
+                title: "长生纪年".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(t.title, "长生纪年");
+        apply(
+            &mut t,
+            Command::SetAspect {
+                aspect: Aspect::Landscape,
+            },
+        )
+        .unwrap();
+        assert_eq!(t.aspect, Aspect::Landscape);
+        apply(&mut t, Command::SetFps { fps: 24 }).unwrap();
+        assert_eq!(t.fps, 24);
+        // BGM 音量：先设 BGM 再调音量。
+        apply(
+            &mut t,
+            Command::SetBgm {
+                src: "assets/music/x.mp3".into(),
+                volume: 0.8,
+            },
+        )
+        .unwrap();
+        apply(&mut t, Command::SetBgmVolume { volume: 0.5 }).unwrap();
+        assert!((t.bgm.as_ref().unwrap().volume - 0.5).abs() < 1e-9);
+        t.validate().unwrap();
+    }
+
+    #[test]
+    fn new_commands_reject_bad_values_and_change_nothing() {
+        let mut t = base_timeline();
+        // 先做唯一一次成功操作（设 BGM），再拍快照：之后
+        // 所有被拒绝的命令都必须让时间线保持字节一致。
+        apply(
+            &mut t,
+            Command::SetBgm {
+                src: "assets/music/x.mp3".into(),
+                volume: 0.8,
+            },
+        )
+        .unwrap();
+        let before = serde_json::to_string(&t).unwrap();
+        // 越界序号。
+        assert!(apply(
+            &mut t,
+            Command::SetClipCaption {
+                index: 9,
+                caption: None
+            }
+        )
+        .is_err());
+        assert!(apply(&mut t, Command::RemoveSubtitle { index: 3 }).is_err());
+        assert!(apply(
+            &mut t,
+            Command::SetSubtitle {
+                index: 3,
+                start: None,
+                end: None,
+                text: Some("x".into()),
+            }
+        )
+        .is_err());
+        // 字幕起止非法：start >= end、改后 start >= end（终态校验兜底）。
+        assert!(apply(
+            &mut t,
+            Command::AddSubtitle {
+                start: 2.0,
+                end: 2.0,
+                text: "x".into()
+            }
+        )
+        .is_err());
+        assert!(apply(
+            &mut t,
+            Command::SetSubtitle {
+                index: 0,
+                start: Some(4.0),
+                end: None,
+                text: None,
+            }
+        )
+        .is_err());
+        // 帧率为 0、音量越界。
+        assert!(apply(&mut t, Command::SetFps { fps: 0 }).is_err());
+        assert!(apply(&mut t, Command::SetBgmVolume { volume: 1.5 }).is_err());
+        assert_eq!(serde_json::to_string(&t).unwrap(), before);
+        // 无 BGM 时调音量同样拒绝（另起一个没有 BGM 的时间线）。
+        let mut no_bgm = base_timeline();
+        assert!(apply(&mut no_bgm, Command::SetBgmVolume { volume: 0.5 }).is_err());
+        assert!(no_bgm.bgm.is_none());
+    }
+
+    #[test]
+    fn new_commands_parse_from_mcp_json() {
+        let cmd =
+            Command::from_json(r#"{"op": "set_clip_caption", "index": 0, "caption": "雪夜"}"#)
+                .unwrap();
+        assert!(matches!(cmd, Command::SetClipCaption { .. }));
+        let cmd = Command::from_json(r#"{"op": "set_clip_caption", "index": 0, "caption": null}"#)
+            .unwrap();
+        assert!(matches!(cmd, Command::SetClipCaption { caption: None, .. }));
+        let cmd =
+            Command::from_json(r#"{"op": "add_subtitle", "start": 0, "end": 1.5, "text": "你好"}"#)
+                .unwrap();
+        assert!(matches!(cmd, Command::AddSubtitle { .. }));
+        let cmd = Command::from_json(r#"{"op": "remove_subtitle", "index": 0}"#).unwrap();
+        assert!(matches!(cmd, Command::RemoveSubtitle { .. }));
+        // 只给一个字段也能解析，其余保持原值。
+        let cmd =
+            Command::from_json(r#"{"op": "set_subtitle", "index": 0, "text": "改"}"#).unwrap();
+        assert!(matches!(
+            cmd,
+            Command::SetSubtitle {
+                start: None,
+                end: None,
+                text: Some(_),
+                ..
+            }
+        ));
+        let cmd = Command::from_json(r#"{"op": "set_title", "title": "长生纪年"}"#).unwrap();
+        assert!(matches!(cmd, Command::SetTitle { .. }));
+        let cmd = Command::from_json(r#"{"op": "set_aspect", "aspect": "16:9"}"#).unwrap();
+        assert!(matches!(
+            cmd,
+            Command::SetAspect {
+                aspect: Aspect::Landscape,
+                ..
+            }
+        ));
+        let cmd = Command::from_json(r#"{"op": "set_fps", "fps": 24}"#).unwrap();
+        assert!(matches!(cmd, Command::SetFps { fps: 24 }));
+        let cmd = Command::from_json(r#"{"op": "set_bgm_volume", "volume": 0.5}"#).unwrap();
+        assert!(matches!(cmd, Command::SetBgmVolume { .. }));
+    }
+
+    #[test]
+    fn history_round_trip_with_new_commands() {
+        let mut h = History::new(base_timeline());
+        h.apply(Command::SetSubtitle {
+            index: 0,
+            start: None,
+            end: None,
+            text: Some("改过的字幕".into()),
+        })
+        .unwrap();
+        h.apply(Command::SetTitle {
+            title: "新标题".into(),
+        })
+        .unwrap();
+        assert_eq!(h.current().subtitles[0].text, "改过的字幕");
+        assert_eq!(h.current().title, "新标题");
+        assert!(h.undo());
+        assert_eq!(h.current().title, "x");
+        assert_eq!(h.current().subtitles[0].text, "改过的字幕");
+        assert!(h.undo());
+        assert_eq!(h.current().subtitles[0].text, "雪夜青溪");
+        assert!(h.redo());
+        assert!(h.redo());
+        assert_eq!(h.current().title, "新标题");
     }
 
     /// Deterministic pseudo-random command sequence: after

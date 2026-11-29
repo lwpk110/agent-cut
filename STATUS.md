@@ -478,7 +478,22 @@
 - P1-1 第三步的后端层：`apps/agent-cut/src-tauri/src/lib.rs` 新增 `init_timeline_history` / `apply_timeline_command` / `timeline_undo` / `timeline_redo` 四个命令（命令总数 10 → 14），状态为 Tauri 托管的 `Mutex<Option<History>>`。`apply_timeline_command` 解析一个 core `Command` JSON、经 `History::apply` 执行，一次真改动 = 一步；拒绝的命令与无操作不进栈、时间线与栈都不变；`Batch` 整批原子。返回 `HistoryState`：当前时间线 + 中文提交描述 + `can_undo` / `can_redo` + 栈深，前端据此开关撤销按钮无需二次往返。未初始化先调命令时明确报错“尚未加载时间线”；空栈撤销/重做报错“没有可撤销/重做的操作”，不静默无操作。实现沿用本文件既有模式：可测的纯 `*_impl` 函数 + 只加锁的薄命令层；`src-tauri/Cargo.toml` 描述同步更新。
 - 验证：`cargo fmt --check` 通过；`cargo test --workspace` 全过——core 54/54、MCP 21 单元 + 1 stdio、Tauri 19/19（新增 4 项：未初始化报错、非法 JSON 拒绝且不建历史、重加载清空栈、提交/无操作/拒绝/撤销/重做往返、Batch 原子性）；`cargo clippy --workspace --all-targets` 干净；前端未改动，`npm run build` 通过，node 断言 12/12，e2e 20/20。本轮 Tauri 开发库未丢失（`~/.tauri-libs/` 22 个链接仍在），无需恢复脚本。
 - 未做：前端 `main.ts` 的 mutation 改走这四个命令（PUSH-66 候选，先迁片段类操作：增/删/移/复制/分割/改时长/批量/缩放/微调/拖拽；字幕增删改与标题/比例/帧率不在 Command 枚举内，需另议——是扩命令还是保留本地编辑）；用户待定：日志 blob 域名审批（两条待审批）、本机 JVM 直连 TCP 的 `other_tcp` Deny → Ask。
+- 本轮核查结果（2026-11-30 01:26 轮）：PUSH-65 的 Release run 46285169367（head ce981f1f）已完成，结论 **success**；CI run 46285154641 同样 success。发版链闭合。
+
+## core 命令补齐（PUSH-66，2026-11-30）
+
+- 决定点定下来：PUSH-65 留下的“字幕增删改与标题/比例/帧率不在 Command 枚举内”——给 core 补命令，不保留本地 JS 编辑。`Command` 从 14 种扩到 22 种：`set_clip_caption`（`null` 清除）、`add_subtitle` / `remove_subtitle` / `set_subtitle`（只给出的字段才改）、`set_title`、`set_aspect`（`"9:16"` / `"16:9"`）、`set_fps`（必须 > 0）、`set_bgm_volume`（0..=1，无 BGM 时拒绝）。每个新命令都有中文提交描述与明确拒绝原因；非法值靠终态 `Timeline::validate` 兜底，被拒后时间线字节不变。模块文档同步：命令集现已覆盖前端全部编辑，前端可把所有 mutation 都发给 `History`，不再跑第二套撤销栈。MCP `edit_apply` 走 `Command::from_json`，自动覆盖新命令。
+- 验证：`cargo fmt --check` 通过（初版一处测试换行被 fmt 修正；另修 `assert_eq!(bgm, None)`——`Bgm` 未实现 `PartialEq`，改 `is_none()`）；`cargo test --workspace` 全过——core 58/58（新增 4 项：新命令全覆盖正向 + 无操作不提交、拒绝后字节不变 + 无 BGM 调音量、8 种命令的 MCP JSON 解析、History 里新命令撤销/重做往返）、MCP 22 单元 + 1 stdio（新增 1 项）、Tauri 19/19；`cargo clippy --workspace --all-targets` 干净；前端未改动，`npm run build` 通过，node 断言 12/12，e2e 20/20。
+- 未做：推 PUSH-66、把 v0.1.0-dev 重打到新提交并核查 Release；前端 `main.ts` 的 mutation 改走四个 Tauri 历史命令（PUSH-67）；用户待定：日志 blob 域名审批（两条待审批）、本机 JVM 直连 TCP 的 `other_tcp` Deny → Ask。
+
+## 前端 mutation 改走 core History（PUSH-67，2026-11-30）
+
+- P1-1 第三步：`apps/agent-cut/src/main.ts` 全部 mutation 改走四个 Tauri 历史命令，core `History` 成为唯一的撤销栈。加载时间线时调 `init_timeline_history`；每次编辑发 `apply_timeline_command`（四种结果：applied / fallback / rejected / stale）；撤销/重做走 `timeline_undo` / `timeline_redo`，前端只接管后端返回的时间线与 `can_undo` / `can_redo`。行内输入失焦时 `diffTimelineCommands` 把差量发成单个命令或 `Batch`（PUSH-66 补的 8 种新命令正在这里用上），被拒时本地改回改前快照；轨道拖拽松手发绝对时长，被拒时改回拖前时长。离散操作（增/删/移/复制/分割、批量、微调、字幕平移与增删、BGM 选择/移除、转场类型）全部改走命令，本地预校验保留，浏览器预览下的提示文案不变。浏览器预览下没有 Tauri 命令，沿用本地快照栈（上限 50 步）。
+- 并发安全：后端历史操作进串行队列（同一时间只跑一个 init / apply / undo / redo，按调用顺序执行）；`timelineGeneration` 代际计数（加载新时间线 / 清空时 +1），进行中的旧操作回来时代际已变就作废，不会把旧时间线写回来。
+- 顺带修一个既有小 bug：真人点转场类型下拉框时，旧代码会把同一份改前快照压栈两次（下拉框自己的 change 处理 + document 的 change 监听各推一次）；现在转场类型改动由 `setTransitionType` 自己负责撤销，并先清掉待提交快照，只进一栈。
+- 验证：`npm run build` 通过（tsc 干净）；node 断言 12/12；`npm run test:e2e` 20/20（浏览器预览模式，全部 mutation 走本地降级；转场类型两次撤销依次回到左擦除、交叉淡化，确认单栈行为）；`cargo test --workspace` 全过——core 58/58、MCP 22 单元 + 1 stdio、Tauri 19/19；`cargo clippy --workspace --all-targets` 干净。真机 Tauri 点按仍需另行验证（e2e 只测浏览器预览）。
+- 未做：推 PUSH-67、把 v0.1.0-dev 重打到新提交并核查 Release；P1-1 收尾后按 Concat 计划 P1 排下一阶段（P1-2 渲染管线或 P1-3）；待办（文档）：docs/TIMELINE.md 与 MCP 参考仍缺、STATUS.md 分节仍未做、ARCHITECTURE.md 刷新仍未做；用户待定：日志 blob 域名审批（两条待审批）、本机 JVM 直连 TCP 的 `other_tcp` Deny → Ask。
 
 ## 文档索引
 
-仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-65 功能清单，共 65 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。
+仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-67 功能清单，共 67 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。

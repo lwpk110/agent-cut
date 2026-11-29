@@ -894,6 +894,41 @@ mod tests {
     }
 
     #[test]
+    fn edit_apply_covers_caption_subtitle_title_aspect_fps_bgm_volume() {
+        // The P1-1 step-3 command extension: every frontend
+        // edit has an op, so MCP and the frontend share one
+        // history through core commands.
+        let ops = json!([
+            {"op": "set_clip_caption", "index": 0, "caption": "雪落青溪"},
+            {"op": "add_subtitle", "start": 3, "end": 6, "text": "第二句"},
+            {"op": "set_subtitle", "index": 1, "text": "改过的第二句"},
+            {"op": "set_title", "title": "长生纪年"},
+            {"op": "set_aspect", "aspect": "16:9"},
+            {"op": "set_fps", "fps": 24},
+            {"op": "set_bgm", "src": "music.mp3", "volume": 0.8},
+            {"op": "set_bgm_volume", "volume": 0.5}
+        ]);
+        let out = edit_apply_json(batch_timeline_json(), &ops).unwrap();
+        let new_json = out["timeline_json"].as_str().unwrap();
+        let t = agent_cut_core::timeline::Timeline::from_json(new_json).unwrap();
+        assert_eq!(t.clips[0].caption.as_deref(), Some("雪落青溪"));
+        assert_eq!(t.subtitles.len(), 2);
+        assert_eq!(t.subtitles[1].text, "改过的第二句");
+        assert_eq!(t.title, "长生纪年");
+        assert_eq!(t.aspect, agent_cut_core::timeline::Aspect::Landscape);
+        assert_eq!(t.fps, 24);
+        assert!((t.bgm.as_ref().unwrap().volume - 0.5).abs() < 1e-9);
+        // Removing the subtitle again works in the same batch style.
+        let removed =
+            edit_apply_json(new_json, &json!([{"op": "remove_subtitle", "index": 1}])).unwrap();
+        let t2 = agent_cut_core::timeline::Timeline::from_json(
+            removed["timeline_json"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(t2.subtitles.len(), 1);
+    }
+
+    #[test]
     fn edit_apply_rejects_the_whole_batch_on_any_failure() {
         // A valid op followed by an out-of-range index: the
         // batch fails and the caller keeps the original JSON
