@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 十五件事：
+// 十六件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -59,6 +59,11 @@
 //     5.3），校验通过；界面上所有时长显示都最多 1 位小数；再
 //     ×0.5 时第 4 条字幕会超出新总时长 2.5 秒，整批拒绝、片段
 //     与字幕都不变并提示（放在字幕平移测试之后）。
+// 16. 快照式撤销 / 重做：重载示例时间线；空栈时撤销/重做按钮
+//     置灰、Ctrl+Z 无操作；移除片段后撤销回到改前（4 行、10.5
+//     秒）、重做回到改后（3 行、8.0 秒）；Ctrl+Z / Ctrl+Shift+Z
+//     同样生效；新操作清空重做栈；轨道拖拽改时长也能撤销
+//     （放在批量缩放同步字幕测试之后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -863,6 +868,122 @@ async function main() {
         JSON.stringify(subsEndsAfterReject) === "[1.5,3,4.5,5.3]" &&
         scaleRejectMsg.includes("超出总时长"),
       `批量设 4 秒后 ×0.5：片段 ${JSON.stringify(dursAfterScaleSubs)}，总时长 ${totalAfterScaleSubs}，字幕开始 ${JSON.stringify(subsStartsAfterScale)}、结束 ${JSON.stringify(subsEndsAfterScale)}，校验「${validationAfterScale.trim().slice(0, 20)}」，超 1 位小数显示：${JSON.stringify(badFormat)}；再 ×0.5 被拒：片段 ${JSON.stringify(dursAfterRejectScale)}、总时长 ${totalAfterRejectScale}、字幕不变，提示「${scaleRejectMsg}」`,
+    );
+
+    // 16. 快照式撤销 / 重做：重载示例时间线；空栈时撤销/重做按钮
+    //     置灰、Ctrl+Z 无操作；移除片段后撤销回到改前（4 行、10.5
+    //     秒）、重做回到改后（3 行、8.0 秒）；Ctrl+Z / Ctrl+Shift+Z
+    //     同样生效；新操作清空重做栈；轨道拖拽改时长也能撤销。
+    await page.click("#sample-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    const undoDisabled0 = await page.$eval("#undo-btn", (e) => e.disabled);
+    const redoDisabled0 = await page.$eval("#redo-btn", (e) => e.disabled);
+    // 空栈按 Ctrl+Z：无操作、不报错。
+    await page.keyboard.down("Control");
+    await page.keyboard.press("z");
+    await page.keyboard.up("Control");
+    await sleep(300);
+    const totalEmptyUndo = await page.$eval("#total-duration", (e) => e.textContent);
+    const rowsEmptyUndo = await page.$$eval("#clip-rows tr", (rows) => rows.length);
+    // 移除第 2 个片段：4 行 → 3 行，总时长 10.5 → 8.0 秒。
+    const removeBtn16 = await page.$('[data-del-clip="1"]');
+    await removeBtn16.scrollIntoView();
+    await page.click('[data-del-clip="1"]');
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "8.0 秒",
+      { timeout: 5000 },
+    );
+    const undoEnabledAfterRemove = await page.$eval("#undo-btn", (e) => !e.disabled);
+    const redoDisabledAfterRemove = await page.$eval("#redo-btn", (e) => e.disabled);
+    // 点「撤销」：回到 4 行、10.5 秒；重做按钮可用。
+    await page.click("#undo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    const rowsAfterUndo = await page.$$eval("#clip-rows tr", (rows) => rows.length);
+    const redoEnabledAfterUndo = await page.$eval("#redo-btn", (e) => !e.disabled);
+    // 点「重做」：回到 3 行、8.0 秒。
+    await page.click("#redo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "8.0 秒",
+      { timeout: 5000 },
+    );
+    const rowsAfterRedo = await page.$$eval("#clip-rows tr", (rows) => rows.length);
+    // Ctrl+Z 撤销、Ctrl+Shift+Z 重做。
+    await page.keyboard.down("Control");
+    await page.keyboard.press("z");
+    await page.keyboard.up("Control");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    await page.keyboard.down("Control");
+    await page.keyboard.down("Shift");
+    await page.keyboard.press("z");
+    await page.keyboard.up("Shift");
+    await page.keyboard.up("Control");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "8.0 秒",
+      { timeout: 5000 },
+    );
+    const rowsAfterKeys = await page.$$eval("#clip-rows tr", (rows) => rows.length);
+    // 新操作清空重做栈：先撤销回 4 行，再复制第 1 个片段，
+    // 重做按钮应重新置灰。
+    await page.click("#undo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    const redoEnabledBeforeDup = await page.$eval("#redo-btn", (e) => !e.disabled);
+    const dupBtn16 = await page.$('[data-dup-clip="0"]');
+    await dupBtn16.scrollIntoView();
+    await page.click('[data-dup-clip="0"]');
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "13.5 秒",
+      { timeout: 5000 },
+    );
+    const rowsAfterDup16 = await page.$$eval("#clip-rows tr", (rows) => rows.length);
+    const redoDisabledAfterDup = await page.$eval("#redo-btn", (e) => e.disabled);
+    // 轨道拖拽改时长也能撤销：拖第 1 个片段手柄 +48px（+1 秒），
+    // 总时长 13.5 → 14.5 秒；撤销后回到 13.5 秒。
+    const handle16 = await page.$('[data-handle="0"]');
+    await handle16.scrollIntoView();
+    const box16 = await handle16.boundingBox();
+    await page.mouse.move(box16.x + box16.width / 2, box16.y + box16.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box16.x + box16.width / 2 + 48, box16.y + box16.height / 2, { steps: 12 });
+    await page.mouse.up();
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "14.5 秒",
+      { timeout: 5000 },
+    );
+    await page.click("#undo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "13.5 秒",
+      { timeout: 5000 },
+    );
+    const totalAfterDragUndo = await page.$eval("#total-duration", (e) => e.textContent);
+    record(
+      "快照式撤销 / 重做",
+      undoDisabled0 &&
+        redoDisabled0 &&
+        totalEmptyUndo === "10.5 秒" &&
+        rowsEmptyUndo === 4 &&
+        undoEnabledAfterRemove &&
+        redoDisabledAfterRemove &&
+        rowsAfterUndo === 4 &&
+        redoEnabledAfterUndo &&
+        rowsAfterRedo === 3 &&
+        rowsAfterKeys === 3 &&
+        redoEnabledBeforeDup &&
+        rowsAfterDup16 === 5 &&
+        redoDisabledAfterDup &&
+        totalAfterDragUndo === "13.5 秒",
+      `初载入：撤销/重处置灰 ${undoDisabled0}/${redoDisabled0}；空栈 Ctrl+Z：总时长 ${totalEmptyUndo}、行数 ${rowsEmptyUndo}；移除后撤销可用 ${undoEnabledAfterRemove}、重处置灰 ${redoDisabledAfterRemove}；按钮撤销 → ${rowsAfterUndo} 行、重做可用 ${redoEnabledAfterUndo}；按钮重做 → ${rowsAfterRedo} 行；键盘 Ctrl+Z / Ctrl+Shift+Z → ${rowsAfterKeys} 行；撤销后重做可用 ${redoEnabledBeforeDup}，新复制 → ${rowsAfterDup16} 行、重处置灰 ${redoDisabledAfterDup}；拖拽 +1 秒后撤销 → 总时长 ${totalAfterDragUndo}`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});

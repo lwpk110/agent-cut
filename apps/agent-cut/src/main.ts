@@ -1,6 +1,6 @@
 // agent-cut 时间轴前端（深色编辑器布局）。
 //
-// 做十七件事：
+// 做十八件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
@@ -68,6 +68,13 @@
 //     把全部字幕的 start / end 一起平移（四舍五入到 0.1 秒），刷新
 //     字幕列表与校验；平移后任一条字幕超出 [0, 总时长] 时整批拒
 //     绝并提示，不静默截断；输入 ≤ 0 或非数字、无字幕时只提示。
+// 18. 快照式撤销 / 重做：顶栏「撤销 / 重做」按钮 + Ctrl+Z /
+//     Ctrl+Shift+Z / Ctrl+Y；每次时间线 mutation 前把改前状态深拷
+//     贝压入撤销栈（上限 50 步），重做栈同理；新操作清空重做栈；
+//     什么都没改的操作（非法输入、被拒绝的批量、没拖动的拖拽）
+//     不进栈；行内输入（时长 / 字幕 / 转场 / 标题 / 帧率 / BGM 音
+//     量）聚焦时拍快照、失焦时若真改了才进栈；空栈时按钮置灰、
+//     无操作；撤销 / 重做后全量重绘并触发重校验。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -272,6 +279,17 @@ let updateDownloaded = 0;
 let updateTotalBytes: number | null = null;
 let nudgeStep = 0.5; // 片段时长微调当前步进（秒），批量条下拉框可改
 
+// ---------- 撤销 / 重做（快照栈，见文件头第 18 条） ----------
+const UNDO_LIMIT = 50; // 撤销栈上限 50 步
+let undoStack: Timeline[] = [];
+let redoStack: Timeline[] = [];
+/** 行内输入（时长 / 字幕 / 转场 / 标题等）聚焦时的时间线快照：
+ *  失焦（change）时若时间线已变，就把这份快照压入撤销栈；
+ *  没改就不进栈（与按钮操作“什么都没改不进栈”同一规则）。 */
+let pendingEditSnapshot: Timeline | null = null;
+/** 轨道拖拽开始时的时间线快照：松手时若时长真变了才进栈。 */
+let dragSnapshot: Timeline | null = null;
+
 // ---------- 时间轴拖拽 / 波形 / 预览播放 ----------
 const PX_PER_SEC = 48; // 轨道上 1 秒 = 48px
 let dragState: {
@@ -324,6 +342,8 @@ function renderShell(): void {
         </div>
         <p class="topbar-sub">时间线是唯一事实来源：先确认分镜，再规划渲染。</p>
         <div class="topbar-actions">
+          <button id="undo-btn" type="button" disabled title="撤销 (Ctrl+Z)">↩ 撤销</button>
+          <button id="redo-btn" type="button" disabled title="重做 (Ctrl+Shift+Z)">↪ 重做</button>
           <button id="download-btn" type="button" disabled>下载 timeline.json</button>
           <button id="clear-btn" type="button" disabled>清空</button>
         </div>
@@ -584,6 +604,94 @@ function updateTotal(): void {
   el("total-duration").textContent = formatSecs(totalDuration(timeline));
 }
 
+// ---------- 撤销 / 重做（快照栈） ----------
+
+/** 深拷贝当前时间线（快照用；timeline 只有纯数据，JSON 往返足够）。 */
+function snapshotTimeline(): Timeline | null {
+  return timeline ? (JSON.parse(JSON.stringify(timeline)) as Timeline) : null;
+}
+
+/** 把一份快照压入撤销栈并清空重做栈（新操作使重做失效）。 */
+function pushUndoSnapshot(snap: Timeline): void {
+  undoStack.push(JSON.parse(JSON.stringify(snap)) as Timeline);
+  if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+  redoStack.length = 0;
+  updateUndoButtons();
+}
+
+/** 在一次时间线 mutation 之前调用：把改前状态压栈。
+ *  调用方须先完成全部合法性校验——被拒绝的操作不进栈。 */
+function pushUndo(): void {
+  const snap = snapshotTimeline();
+  if (snap) pushUndoSnapshot(snap);
+}
+
+/** 刷新撤销 / 重做按钮的置灰状态：无时间线或栈空时禁用。
+ *  直接读 DOM 而不用 el()：加载新时间线前也可能被调用。 */
+function updateUndoButtons(): void {
+  const undoBtn = document.getElementById("undo-btn") as HTMLButtonElement | null;
+  const redoBtn = document.getElementById("redo-btn") as HTMLButtonElement | null;
+  if (undoBtn) undoBtn.disabled = !timeline || undoStack.length === 0;
+  if (redoBtn) redoBtn.disabled = !timeline || redoStack.length === 0;
+}
+
+/** 把一份快照恢复为当前时间线并全量重绘（撤销 / 重做共用）。
+ *  校验与渲染规划结果随时间线失效，先清空再走防抖重校验。 */
+function applySnapshot(next: Timeline): void {
+  timeline = JSON.parse(JSON.stringify(next)) as Timeline;
+  validation = null;
+  planArgv = null;
+  planError = null;
+  renderResult = null;
+  renderError = null;
+  renderRunning = false;
+  stopPreview();
+  renderMeta();
+  renderClips();
+  renderSubtitles();
+  renderTrack();
+  renderBgmPicker();
+  renderValidation();
+  renderPlan();
+  renderRenderResult();
+  updateRenderButton();
+  scheduleValidation();
+}
+
+function undoTimeline(): void {
+  if (!timeline || undoStack.length === 0) return;
+  const current = snapshotTimeline();
+  const prev = undoStack.pop() as Timeline;
+  if (current) {
+    redoStack.push(current);
+    if (redoStack.length > UNDO_LIMIT) redoStack.shift();
+  }
+  applySnapshot(prev);
+  updateUndoButtons();
+}
+
+function redoTimeline(): void {
+  if (!timeline || redoStack.length === 0) return;
+  const current = snapshotTimeline();
+  const next = redoStack.pop() as Timeline;
+  if (current) undoStack.push(current);
+  applySnapshot(next);
+  updateUndoButtons();
+}
+
+/** 行内输入的编辑收尾：聚焦时拍的快照若与当前时间线不同，
+ *  说明这次编辑真改了东西，把快照压栈；没改就不进栈。 */
+function commitPendingEdit(): void {
+  if (!pendingEditSnapshot || !timeline) {
+    pendingEditSnapshot = null;
+    return;
+  }
+  const changed = JSON.stringify(pendingEditSnapshot) !== JSON.stringify(timeline);
+  const snap = pendingEditSnapshot;
+  pendingEditSnapshot = null;
+  if (changed) pushUndoSnapshot(snap);
+}
+
 function renderClips(): void {
   if (!timeline) return;
   const body = el("clip-rows");
@@ -690,8 +798,11 @@ async function selectBgmTrack(file: string): Promise<void> {
       renderBgmPicker();
       return;
     }
+    // 同一曲目重复点选不产生新撤销步。
+    if (!timeline.bgm || timeline.bgm.src !== resolved.value) pushUndo();
     timeline.bgm = { src: resolved.value, volume };
   } else {
+    if (!timeline.bgm || timeline.bgm.src !== `assets/music/${file}`) pushUndo();
     timeline.bgm = { src: `assets/music/${file}`, volume };
     bgmMsg =
       "浏览器预览模式：BGM 路径为相对路径，仅作选择演示；在 Tauri 应用内选择时会解析为打包资源的绝对路径，渲染才用得到。";
@@ -755,7 +866,13 @@ function onDragMove(e: PointerEvent): void {
 
 function endDrag(): void {
   if (!dragState) return;
+  // 拖拽改了时长才进栈：只点住没拖动不产生撤销步。
+  const changed =
+    timeline?.clips[dragState.index]?.duration !== dragState.startDuration;
+  const snap = dragSnapshot;
   dragState = null;
+  dragSnapshot = null;
+  if (changed && snap) pushUndoSnapshot(snap);
   renderClips();
   renderMeta();
   scheduleValidation();
@@ -1059,6 +1176,7 @@ function addClipToTimeline(
       ? "音频素材请用作 BGM，不能直接加为视频片段。"
       : "无法识别该文件类型，暂不能加到时间线（可手动写进 timeline.json 再加载）。";
   }
+  pushUndo();
   timeline.clips.push({ src, duration, caption: null });
   renderClips();
   renderMeta();
@@ -1073,6 +1191,7 @@ function addClipToTimeline(
 function removeClipFromTimeline(index: number): void {
   if (!timeline) return;
   if (!Number.isInteger(index) || !timeline.clips[index]) return;
+  pushUndo();
   stopPreview();
   timeline.clips.splice(index, 1);
   renderClips();
@@ -1089,6 +1208,7 @@ function moveClipInTimeline(index: number, dir: -1 | 1): void {
   if (!timeline) return;
   const target = index + dir;
   if (!Number.isInteger(index) || !timeline.clips[index] || !timeline.clips[target]) return;
+  pushUndo();
   stopPreview();
   [timeline.clips[index], timeline.clips[target]] = [timeline.clips[target], timeline.clips[index]];
   renderClips();
@@ -1104,6 +1224,7 @@ function moveClipInTimeline(index: number, dir: -1 | 1): void {
 function duplicateClipInTimeline(index: number): void {
   if (!timeline) return;
   if (!Number.isInteger(index) || !timeline.clips[index]) return;
+  pushUndo();
   stopPreview();
   timeline.clips.splice(index + 1, 0, { ...timeline.clips[index] });
   renderClips();
@@ -1121,6 +1242,7 @@ function duplicateClipInTimeline(index: number): void {
 function splitClipInTimeline(index: number): void {
   if (!timeline) return;
   if (!Number.isInteger(index) || !timeline.clips[index]) return;
+  pushUndo();
   stopPreview();
   const half = timeline.clips[index].duration / 2;
   timeline.clips[index].duration = half;
@@ -1146,6 +1268,7 @@ function setAllClipDurations(): void {
     return;
   }
   msg.textContent = "";
+  pushUndo();
   stopPreview();
   for (const clip of timeline.clips) clip.duration = v;
   renderClips();
@@ -1196,6 +1319,7 @@ function scaleAllClipDurations(): void {
     return;
   }
   msg.textContent = "";
+  pushUndo();
   stopPreview();
   timeline.clips.forEach((clip, i) => {
     clip.duration = scaled[i];
@@ -1228,6 +1352,7 @@ function shiftAllSubtitles(dir: 1 | -1): void {
     return;
   }
   msg.textContent = `已把 ${timeline.subtitles.length} 条字幕整体${dir < 0 ? "前移" : "后移"} ${secs} 秒。`;
+  pushUndo();
   timeline.subtitles = res.shifted;
   renderSubtitles();
   renderMeta();
@@ -1248,6 +1373,7 @@ function nudgeClipDuration(index: number, delta: number): void {
   if (!Number.isInteger(index) || !timeline.clips[index]) return;
   const next = Math.round((timeline.clips[index].duration + delta) * 10) / 10;
   if (next <= 0) return;
+  pushUndo();
   stopPreview();
   timeline.clips[index].duration = Math.min(60, next);
   renderClips();
@@ -1596,6 +1722,11 @@ function setTimeline(t: Timeline, msg: string): void {
   el<HTMLButtonElement>("download-btn").disabled = false;
   el<HTMLButtonElement>("clear-btn").disabled = false;
   el("load-msg").textContent = msg;
+  // 新时间线与旧时间线无关：撤销 / 重做栈清空。
+  undoStack.length = 0;
+  redoStack.length = 0;
+  pendingEditSnapshot = null;
+  dragSnapshot = null;
   renderMeta();
   renderClips();
   renderTrack();
@@ -1607,6 +1738,7 @@ function setTimeline(t: Timeline, msg: string): void {
   renderPlan();
   renderRenderResult();
   updateRenderButton();
+  updateUndoButtons();
   void runValidation();
 }
 
@@ -1716,6 +1848,11 @@ function wireEvents(): void {
     renderError = null;
     renderRunning = false;
     stopPreview();
+    undoStack.length = 0;
+    redoStack.length = 0;
+    pendingEditSnapshot = null;
+    dragSnapshot = null;
+    updateUndoButtons();
     el("editor-card").hidden = true;
     el("track-card").hidden = true;
     el("bgm-card").hidden = true;
@@ -1850,6 +1987,7 @@ function wireEvents(): void {
     if (!timeline) return;
     const btn = (e.target as HTMLElement).closest("[data-del-sub]") as HTMLElement | null;
     if (!btn) return;
+    pushUndo();
     timeline.subtitles.splice(Number(btn.dataset.delSub), 1);
     renderSubtitles();
     renderMeta();
@@ -1859,6 +1997,7 @@ function wireEvents(): void {
   el("add-subtitle-btn").addEventListener("click", () => {
     if (!timeline) return;
     const total = totalDuration(timeline);
+    pushUndo();
     timeline.subtitles.push({ start: 0, end: Math.min(1, total), text: "" });
     renderSubtitles();
     renderMeta();
@@ -1877,6 +2016,8 @@ function wireEvents(): void {
     const idx = Number(handle.dataset.handle);
     const clip = timeline.clips[idx];
     if (!clip) return;
+    // 拖拽开始时拍快照（拖前状态）；松手时若时长真变了才进栈。
+    dragSnapshot = snapshotTimeline();
     dragState = { index: idx, startX: e.clientX, startDuration: clip.duration, pointerId: e.pointerId };
     handle.setPointerCapture(e.pointerId);
     e.preventDefault();
@@ -1902,6 +2043,7 @@ function wireEvents(): void {
 
   el("bgm-remove-btn").addEventListener("click", () => {
     if (!timeline) return;
+    if (timeline.bgm) pushUndo();
     timeline.bgm = null;
     bgmMsg = null;
     renderMeta();
@@ -1957,6 +2099,42 @@ function wireEvents(): void {
 
   el("check-update-btn").addEventListener("click", () => void runCheckUpdate());
   el("install-update-btn").addEventListener("click", () => void runInstallUpdate());
+
+  // 撤销 / 重做：顶栏按钮 + Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y。
+  el("undo-btn").addEventListener("click", () => undoTimeline());
+  el("redo-btn").addEventListener("click", () => redoTimeline());
+  document.addEventListener("keydown", (e) => {
+    // 输入框里按 Ctrl+Z 走浏览器原生文本撤销，不抢。
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.tagName === "SELECT")
+    )
+      return;
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const key = e.key.toLowerCase();
+    if (key === "z" && !e.shiftKey) {
+      e.preventDefault();
+      undoTimeline();
+    } else if ((key === "z" && e.shiftKey) || key === "y") {
+      e.preventDefault();
+      redoTimeline();
+    }
+  });
+
+  // 行内输入（时长 / 字幕 / 转场 / 标题 / 帧率 / BGM 音量）的
+  // 撤销支持：聚焦时拍快照，失焦（change）时若真改了才进栈。
+  document.addEventListener("focusin", (e) => {
+    commitPendingEdit();
+    const target = e.target as HTMLElement | null;
+    if (!timeline || !target) return;
+    if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) return;
+    if (!target.closest("#editor-card, #bgm-card")) return;
+    pendingEditSnapshot = snapshotTimeline();
+  });
+  document.addEventListener("change", () => commitPendingEdit());
   el<HTMLInputElement>("media-search-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter") void runMediaSearch();
   });
