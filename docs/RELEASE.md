@@ -48,6 +48,7 @@
 - `gen/android/` 已进仓库（`cargo tauri android init --ci` 生成，Gradle 9.6.1 / AGP 9.3.1 / compileSdk 37 / minSdk 24）；构建时再生的文件不进仓库：`tauri.settings.gradle`（含本机 cargo registry 绝对路径）、`app/tauri.build.gradle.kts`、`app/tauri.properties`、`app/proguard-tauri.pro`、`app/src/main/assets/tauri.conf.json` 与 `assets/music/*.mp3`（构建时由 CLI 按 `tauri.conf.json` 的 `bundle.resources` 从仓库 `assets/music/` 重新同步，本地已验证 md5 一致）。
 - `gradlew` 经 GitHub API 推送后权限位是 100644（推送脚本写死该模式），工作流里先 `chmod +x gradlew` 再构建；本地从仓库重新检出后同样要先恢复执行位。
 - 本机已知限制（见 `docs/MOBILE.md`）：开发沙箱禁了 JVM 的直接 TCP，Gradle 发行版与 AGP 依赖在本地下载不到，`tauri android build` 本地会在 gradlew 下载处失败；Android 产物以 CI 的 Release run 为准，不以本地构建为准。
+- 首次发版失败与修复（2026-11-29，PUSH-61）：PUSH-59 的 Release run 46262898100 里 `build-android` 在「Install Android SDK」一步失败——`setup-android@v3` 默认 `packages: tools platform-tools`，但 `tools` 包已从当前仓库移除，cmdline-tools 16.0 的 sdkmanager 报 `Failed to find package 'tools'`、exit code 1。修复：工作流传显式 `packages: platform-tools platforms;android-37 build-tools;34.0.0 build-tools;36.0.0`（platform 与 compileSdk 37 对应；build-tools 34.0.0 是本地在用的版本，36.0.0 是 AGP 9.3.1 的默认值）。
 
 ## Linux 首次打包实录（2026-11-28，v0.1.0）
 

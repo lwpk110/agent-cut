@@ -2,7 +2,7 @@
 
 ## 现状：Android 工程已生成、CI 出 debug APK；真机未验证
 
-- `src-tauri/gen/android/` 已生成（2026-11-29，PUSH-59，`cargo tauri android init --ci`，包名 `com.lwpk110.agent_cut`，Gradle 9.6.1 / AGP 9.3.1 / compileSdk 37 / minSdk 24），并已进仓库；release 工作流的 `build-android` 任务每次发版编一个 arm64 debug APK（`agent-cut_0.1.0_arm64-debug.apk`）上传到 `v0.1.0-dev` Release，见 `docs/RELEASE.md` 的 Android APK 一节。
+- `src-tauri/gen/android/` 已生成（2026-11-29，PUSH-59，`cargo tauri android init --ci`，包名 `com.lwpk110.agent_cut`，Gradle 9.6.1 / AGP 9.3.1 / compileSdk 37 / minSdk 24），并已进仓库；release 工作流的 `build-android` 任务每次发版编一个 arm64 debug APK（`agent-cut_0.1.0_arm64-debug.apk`）上传到 `v0.1.0-dev` Release，见 `docs/RELEASE.md` 的 Android APK 一节。首次发版时该任务失败（`setup-android` 默认装已不存在的 `tools` 包），PUSH-61 已修为显式包列表，待下次发版验证。
 - 移动端媒体选择的代码接线已完成，但**从未在真机或模拟器上跑过**。
 - `src-tauri/gen/ios/` 仍不存在（需 macOS + Xcode 才能 `cargo tauri ios init`）。
 - 本机已有 JDK 17、Android SDK（cmdline-tools + platform-tools + platforms;android-34 + build-tools;34.0.0）与 NDK r27c（`~/Android/`），`cargo check -p agent-cut --target aarch64-linux-android` 通过；但本机沙箱禁了 JVM 的直接 TCP，Gradle 发行版与 AGP 依赖在本地下载不到，`tauri android build` 本地会在 gradlew 下载处失败——Android 产物以 CI 的 Release run 为准，见下节“本机 Android 环境与已知限制”。本文件写清：接了什么、怎么验证、缺什么。

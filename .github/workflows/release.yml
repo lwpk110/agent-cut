@@ -289,8 +289,18 @@ jobs:
 
       # Installs the Android SDK (cmdline-tools, platform-tools,
       # platforms;android-34, build-tools) and sets ANDROID_HOME.
+      # NOTE: setup-android's default `packages` is
+      # "tools platform-tools", but the `tools` package no longer
+      # exists in the current repository — with cmdline-tools
+      # 16.0 the sdkmanager run fails with "Failed to find
+      # package 'tools'" (run 46262898100, 2026-11-29). Pass an
+      # explicit list instead: platform-tools, the platform
+      # matching compileSdk 37, and build-tools (AGP's default
+      # 36.0.0 plus the 34.0.0 our local env uses).
       - name: Install Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-37 build-tools;34.0.0 build-tools;36.0.0
 
       - name: Install Android NDK r27c
         run: |
