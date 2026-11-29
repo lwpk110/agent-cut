@@ -433,6 +433,21 @@
 - 门禁终态：`cargo fmt --check` 通过；`cargo test --workspace` 全过——core 43/43、MCP 18 单元 + 1 stdio、Tauri 15/15；`cargo clippy --workspace --all-targets` 干净；前端未改动，`npm run build` 通过，node 断言 12/12，e2e 20/20；`release.yml` / `ci.yml` YAML 校验通过。
 - 未做：推 PUSH-59、把 v0.1.0-dev 重打到新提交并核查 Release（重点：`build-android` 是否成功、是否出现 `.apk`，macOS job 是否复现 PUSH-57 的失败）；再下一个功能按 Concat 计划：P1-1 命令模型进 core。
 
+## 命令模型进 core（PUSH-60，2026-11-29）
+
+- 本轮先核查远程：PUSH-59 的 Release run 46262898100 已完成，结论 failure——verify 门禁与 Linux / Windows / macOS 三路打包全部 success，只有 `build-android` 失败（根因见 PUSH-61）。Release v0.1.0-dev 现有 14 个产物（桌面端齐全，缺 APK）。macOS job 本轮 success，未复现 PUSH-57 的失败——PUSH-58 留下的待查项结案，应为偶发 flaky。
+- 按 Concat 计划 P1-1 第一步：`crates/agent-cut-core/src/command.rs`（新增）——typed `Command` 枚举，serde `"op"` 标签，14 种命令与 MCP `edit_apply` 的操作一一对应（含 `set_all_clip_durations` 与 `batch`）；`apply()` 先校验、克隆上改、整条时间线 `validate()` 通过才换入，拒绝的命令什么都不改，无操作的命令返回 `Ok(None)` 不产生提交，`Batch` 任一失败整批拒绝，错误信息是中文大白话；`History` 是快照式撤销/重做栈（P0-2 前端语义下沉到 core，一次真改动 = 一步，无操作与被拒命令不进栈）。`Command::from_json` 直接解析 MCP 工具已接受的 JSON（含旧 `fade` 别名）。语义与现有实现完全一致；只学 Concat concat-doc 的模式，不看其命令实现逐行翻译。
+- 门禁终态：`cargo fmt --check` 通过；`cargo test -p agent-cut-core` 54/54（新增 11 项，含 500 步定种子伪随机命令序列）；`cargo test -p agent-cut-mcp` 18 单元 + 1 stdio；`cargo clippy -p agent-cut-core -p agent-cut-mcp --all-targets` 干净；前端未改动，`npm run build` 通过，node 断言 12/12，e2e 20/20。
+- 环境：第 8 次丢失 Tauri 开发库，且比前 7 次严重——`libwebkit2gtk-4.1.so.0` 运行时库本身已不在系统里，`libsoup-3.0` / `libjavascriptcoregtk-4.1` 也无。本轮已根治一半：`apt-get install libwebkit2gtk-4.1-0 libjavascriptcoregtk-4.1-0 libsoup-3.0-0` 成功装回运行时库（update 下载 71.7 MB 用了 10 分 37 秒，镜像很慢），并补了 4 条新开发链接（`libdbus-1.so`、`libatk-1.0.so`、`libsoup-3.0.so`、`libjavascriptcoregtk-4.1.so`），`cargo test --workspace` 重跑全过（Tauri 15/15）。下轮仍需关注重启后是否复发；根治办法是把 Tauri 需要的 -dev 包真正装进系统，而不是每次补链接（`libzstd-dev` 精确版本冲突与 `libappindicator3` 冲突仍是障碍）。
+- 未做：推 PUSH-60 + PUSH-61、把 v0.1.0-dev 重打到新提交并核查 Release（重点：`build-android` 是否成功、是否出现 `.apk`）；P1-1 第二步：MCP `edit_apply` 改为发 core 命令。
+
+## Android SDK 安装包列表修复（PUSH-61，2026-11-29）
+
+- 根因（拉取 job 141348413306 日志原文）：`setup-android@v3` 默认 `packages: tools platform-tools`，但 `tools` 包已从当前仓库移除——cmdline-tools 16.0 的 sdkmanager 报 `Warning: Failed to find package 'tools'`，exit code 1，action 随之报错退出。不是网络问题，也不是本机沙箱问题，是工作流默认参数过期。
+- 修复：`.github/workflows/release.yml` 的 `build-android` 任务给 `setup-android@v3` 传显式 `packages: platform-tools platforms;android-37 build-tools;34.0.0 build-tools;36.0.0`（platform 与 compileSdk 37 对应；build-tools 34.0.0 是本地在用的版本，36.0.0 是 AGP 9.3.1 的默认值）。`cmdline-tools-version` 保持默认 12266719（16.0），NDK 步骤不变。`docs/RELEASE.md` 与 `docs/MOBILE.md` 的 Android 一节已补故障记录。
+- 验证：`release.yml` / `ci.yml` YAML 校验通过；本机无法验证 Android 构建（沙箱禁 JVM 直接 TCP），以 CI 的 `build-android` 任务为准——重打 v0.1.0-dev 后看该 job 是否 success、Release 是否出现 `agent-cut_0.1.0_arm64-debug.apk`（预期 15 个产物）。
+- 未做：推 PUSH-61、重打 v0.1.0-dev 并核查新 Release run。
+
 ## 文档索引
 
-仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-58 功能清单，共 58 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。
+仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-61 功能清单，共 61 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。

@@ -6,9 +6,11 @@
 //! approves; by default nothing executes. No network, no
 //! publishing, ever.
 
+pub mod command;
 pub mod media;
 pub mod render;
 pub mod render_exec;
 pub mod timeline;
 
+pub use command::{apply, Command, CommandError, Commit, History};
 pub use timeline::{Bgm, Clip, Subtitle, Timeline, Transition};
