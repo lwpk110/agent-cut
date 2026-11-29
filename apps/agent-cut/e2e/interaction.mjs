@@ -61,7 +61,7 @@
 //     与字幕都不变并提示（放在字幕平移测试之后）。
 // 16. 快照式撤销 / 重做：重载示例时间线；空栈时撤销/重做按钮
 //     置灰、Ctrl+Z 无操作；移除片段后撤销回到改前（4 行、10.5
-//     秒）、重做回到改后（3 行、8.0 秒）；Ctrl+Z / Ctrl+Shift+Z
+//     秒）、重做回到改后（3 行、8 秒）；Ctrl+Z / Ctrl+Shift+Z
 //     同样生效；新操作清空重做栈；轨道拖拽改时长也能撤销
 //     （放在批量缩放同步字幕测试之后）。
 // 17. 转场类型选择：重载示例时间线；把第 1 个转场类型改成左擦除，
@@ -78,6 +78,7 @@ import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
+import { formatSecs } from "../src/timeline.ts";
 
 const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PREVIEW_PORT = 4173;
@@ -306,7 +307,7 @@ async function main() {
     // 总时长 = 片段之和 − 前 n−1 个转场重叠：删 1 个片段后只计
     // 前 2 个转场，第 3 个 0.5 秒转场不再计入，所以总时长只减
     // 3.0 − 0.5 = 2.5 秒（11.5 → 9.0），不是 3.0 秒。
-    const expectedTotal = `${(parseFloat(totalBeforeRemove) - removedDur + 0.5).toFixed(1)} 秒`;
+    const expectedTotal = formatSecs(parseFloat(totalBeforeRemove) - removedDur + 0.5);
     record(
       "从时间线移除片段",
       rowsBefore === 4 && totalAfterRemove === expectedTotal && metaAfterRemove.includes("3 个片段"),
@@ -332,7 +333,7 @@ async function main() {
     const secondSrcAfterDup = await page.$eval("#clip-rows tr:nth-child(2) .src", (e) => e.textContent);
     const thirdSrcAfterDup = await page.$eval("#clip-rows tr:nth-child(3) .src", (e) => e.textContent);
     // 插 1 个片段后多计 1 个转场重叠：总时长只加 dupDur − 0.5 秒。
-    const expectedDupTotal = `${(parseFloat(totalBeforeDup) + dupDur - 0.5).toFixed(1)} 秒`;
+    const expectedDupTotal = formatSecs(parseFloat(totalBeforeDup) + dupDur - 0.5);
     record(
       "复制片段",
       rowsBeforeDup === 3 &&
@@ -365,7 +366,7 @@ async function main() {
     const totalBeforeTr = await page.$eval("#total-duration", (e) => e.textContent);
     await setTransition("1");
     // 转场 0.5 → 1 秒：重叠多 0.5 秒，总时长少 0.5 秒。
-    const expectedTrTotal = `${(parseFloat(totalBeforeTr) - 0.5).toFixed(1)} 秒`;
+    const expectedTrTotal = formatSecs(parseFloat(totalBeforeTr) - 0.5);
     await page.waitForFunction(
       (expected) => document.querySelector("#total-duration")?.textContent === expected,
       { timeout: 5000 },
@@ -431,7 +432,7 @@ async function main() {
     await setBatch("4");
     await page.click("#batch-all-btn");
     // 全部片段 4 秒：总时长 = 4 × 行数 − 转场重叠。
-    const expectedBatchTotal = `${(4 * rowsBeforeBatch - overlapBeforeBatch).toFixed(1)} 秒`;
+    const expectedBatchTotal = formatSecs(4 * rowsBeforeBatch - overlapBeforeBatch);
     await page.waitForFunction(
       (expected) => document.querySelector("#total-duration")?.textContent === expected,
       { timeout: 5000 },
@@ -541,7 +542,7 @@ async function main() {
     // 每行时长 × 0.5（四舍五入到 0.1 秒）：总时长 = 缩放后各行
     // 时长之和 − 转场重叠。
     const scaledDurs = dursBeforeScale.map((d) => Math.round(d * 0.5 * 10) / 10);
-    const expectedScaleTotal = `${(scaledDurs.reduce((a, b) => a + b, 0) - overlapBeforeScale).toFixed(1)} 秒`;
+    const expectedScaleTotal = formatSecs(scaledDurs.reduce((a, b) => a + b, 0) - overlapBeforeScale);
     await page.waitForFunction(
       (expected) => document.querySelector("#total-duration")?.textContent === expected,
       { timeout: 5000 },
@@ -583,7 +584,7 @@ async function main() {
     const nudgeUpBtn = await page.$('[data-nudge-clip="1"][data-step="0.5"]');
     await nudgeUpBtn.scrollIntoView();
     await page.click('[data-nudge-clip="1"][data-step="0.5"]');
-    const expectedNudgeUpTotal = `${(parseFloat(totalBeforeNudge) + 0.5).toFixed(1)} 秒`;
+    const expectedNudgeUpTotal = formatSecs(parseFloat(totalBeforeNudge) + 0.5);
     await page.waitForFunction(
       (expected) => document.querySelector("#total-duration")?.textContent === expected,
       { timeout: 5000 },
@@ -607,7 +608,7 @@ async function main() {
     // 随后该行的「−0.5s」置灰（0.5 秒再减会 ≤ 0 秒）。
     const totalBeforeHalf = await page.$eval("#total-duration", (e) => e.textContent);
     await page.click('[data-nudge-clip="2"][data-step="-0.5"]');
-    const expectedHalfTotal = `${(parseFloat(totalBeforeHalf) - 0.5).toFixed(1)} 秒`;
+    const expectedHalfTotal = formatSecs(parseFloat(totalBeforeHalf) - 0.5);
     await page.waitForFunction(
       (expected) => document.querySelector("#total-duration")?.textContent === expected,
       { timeout: 5000 },
@@ -654,7 +655,7 @@ async function main() {
       (e) => e.disabled,
     );
     await page.click('[data-nudge-clip="1"][data-step="1"]');
-    const expectedStep1Total = `${(parseFloat(totalBeforeStep) + 1).toFixed(1)} 秒`;
+    const expectedStep1Total = formatSecs(parseFloat(totalBeforeStep) + 1);
     await page.waitForFunction(
       (expected) => document.querySelector("#total-duration")?.textContent === expected,
       { timeout: 5000 },
@@ -684,7 +685,7 @@ async function main() {
       (e) => e.disabled,
     );
     await page.click('[data-nudge-clip="1"][data-step="0.1"]');
-    const expectedStep01Total = `${(parseFloat(totalBeforeStep) + 0.1).toFixed(1)} 秒`;
+    const expectedStep01Total = formatSecs(parseFloat(totalBeforeStep) + 0.1);
     await page.waitForFunction(
       (expected) => document.querySelector("#total-duration")?.textContent === expected,
       { timeout: 5000 },
@@ -846,7 +847,7 @@ async function main() {
       (s) => /\d+\.\d{2,}/.test(s),
     );
     // 再 ×0.5：片段会变 1 秒、总时长 2.5 秒，第 4 条字幕按倍数
-    // 缩放后末尾 2.7 秒（5.3 × 0.5 → 2.7）> 2.5 秒，整批拒绝。
+    // 缩放后末尾 2.625 秒（5.25 × 0.5 → 2.625）> 2.5 秒，整批拒绝。
     await setScale("0.5");
     await page.click("#batch-scale-btn");
     await sleep(700);
@@ -876,7 +877,7 @@ async function main() {
 
     // 16. 快照式撤销 / 重做：重载示例时间线；空栈时撤销/重做按钮
     //     置灰、Ctrl+Z 无操作；移除片段后撤销回到改前（4 行、10.5
-    //     秒）、重做回到改后（3 行、8.0 秒）；Ctrl+Z / Ctrl+Shift+Z
+    //     秒）、重做回到改后（3 行、8 秒）；Ctrl+Z / Ctrl+Shift+Z
     //     同样生效；新操作清空重做栈；轨道拖拽改时长也能撤销。
     await page.click("#sample-btn");
     await page.waitForFunction(
@@ -892,12 +893,12 @@ async function main() {
     await sleep(300);
     const totalEmptyUndo = await page.$eval("#total-duration", (e) => e.textContent);
     const rowsEmptyUndo = await page.$$eval("#clip-rows tr", (rows) => rows.length);
-    // 移除第 2 个片段：4 行 → 3 行，总时长 10.5 → 8.0 秒。
+    // 移除第 2 个片段：4 行 → 3 行，总时长 10.5 → 8 秒。
     const removeBtn16 = await page.$('[data-del-clip="1"]');
     await removeBtn16.scrollIntoView();
     await page.click('[data-del-clip="1"]');
     await page.waitForFunction(
-      () => document.querySelector("#total-duration")?.textContent === "8.0 秒",
+      () => document.querySelector("#total-duration")?.textContent === "8 秒",
       { timeout: 5000 },
     );
     const undoEnabledAfterRemove = await page.$eval("#undo-btn", (e) => !e.disabled);
@@ -910,10 +911,10 @@ async function main() {
     );
     const rowsAfterUndo = await page.$$eval("#clip-rows tr", (rows) => rows.length);
     const redoEnabledAfterUndo = await page.$eval("#redo-btn", (e) => !e.disabled);
-    // 点「重做」：回到 3 行、8.0 秒。
+    // 点「重做」：回到 3 行、8 秒。
     await page.click("#redo-btn");
     await page.waitForFunction(
-      () => document.querySelector("#total-duration")?.textContent === "8.0 秒",
+      () => document.querySelector("#total-duration")?.textContent === "8 秒",
       { timeout: 5000 },
     );
     const rowsAfterRedo = await page.$$eval("#clip-rows tr", (rows) => rows.length);
@@ -931,7 +932,7 @@ async function main() {
     await page.keyboard.up("Shift");
     await page.keyboard.up("Control");
     await page.waitForFunction(
-      () => document.querySelector("#total-duration")?.textContent === "8.0 秒",
+      () => document.querySelector("#total-duration")?.textContent === "8 秒",
       { timeout: 5000 },
     );
     const rowsAfterKeys = await page.$$eval("#clip-rows tr", (rows) => rows.length);

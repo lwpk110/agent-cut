@@ -124,24 +124,52 @@ export interface IndexReport {
   skipped_roots: string[];
 }
 
+/** 前端时间一律按整数毫秒算（与后端 Tick 的 0.1 微秒精度同为整数
+ *  时间，只是量级不同：毫秒内不丢精度，JSON 契约仍是十进制秒）。
+ *  秒 ⇄ 毫秒只在边界换算：输入秒数先 Math.round 到毫秒，输出
+ *  毫秒 / 1000 回秒；f64 求和与 toFixed(1) 四舍五入不再出现，
+ *  后端切出的 0.75 秒这类值前端也不再被抹成 0.8 秒。 */
+export function secsToMs(secs: number): number {
+  return Math.round(secs * 1000);
+}
+
+export function msToSecs(ms: number): number {
+  return ms / 1000;
+}
+
+/** 毫秒格式化为最多 3 位小数的秒数字符串，去尾零（3000 → "3"，750 → "0.75"）。 */
+export function formatSecsNum(secs: number): string {
+  let text = (secsToMs(secs) / 1000).toFixed(3);
+  if (text.includes(".")) text = text.replace(/0+$/, "").replace(/\.$/, "");
+  return text;
+}
+
 /** 总时长（秒），与后端 Rust 的 total_duration() 公式一致：
- *  clips 之和减去转场重叠（每个转场最多计 1.0 秒，只计前 n-1 个）。 */
+ *  clips 之和减去转场重叠（每个转场最多计 1000 毫秒，只计前 n-1 个）。
+ *  求和在整数毫秒域内做，返回值是毫秒 / 1000（0.1+0.2+0.3 这类
+ *  组合不再漂成 0.6000000000000001）。 */
 export function totalDuration(t: Timeline): number {
-  const sum = t.clips.reduce((acc, c) => acc + (Number(c.duration) || 0), 0);
-  const overlap = t.transitions
+  const sumMs = t.clips.reduce((acc, c) => acc + secsToMs(Number(c.duration) || 0), 0);
+  const overlapMs = t.transitions
     .slice(0, Math.max(0, t.clips.length - 1))
-    .reduce((acc, tr) => acc + Math.min(Number(tr.duration) || 0, 1.0), 0);
-  return Math.max(0, sum - overlap);
+    .reduce((acc, tr) => acc + Math.min(secsToMs(Number(tr.duration) || 0), 1000), 0);
+  return msToSecs(Math.max(0, sumMs - overlapMs));
 }
 
 export function formatSecs(secs: number | null | undefined): string {
   if (secs === null || secs === undefined || !Number.isFinite(secs)) return "—";
-  return `${secs.toFixed(1)} 秒`;
+  return `${formatSecsNum(secs)} 秒`;
+}
+
+/** 短格式（shot_list 用）："0.75s"、"3s"。 */
+export function formatSecsShort(secs: number): string {
+  if (!Number.isFinite(secs)) return String(secs);
+  return `${formatSecsNum(secs)}s`;
 }
 
 /** “加到时间线”时新片段的时长（秒）。
  *  probe 带 ffprobe 时长（duration_secs）就用它（须 > 0，
- *  保留 1 位小数）；否则按类型给默认值：视频 5 秒、图片 3 秒。
+ *  毫秒取整）；否则按类型给默认值：视频 5 秒、图片 3 秒。
  *  音频不作视频片段（请用作 BGM），unknown 无法判断类型，
  *  两者都返回 null，由调用方提示而不是猜一个时长。 */
 export function defaultClipDuration(
@@ -152,14 +180,15 @@ export function defaultClipDuration(
   if (probe !== null && typeof probe === "object") {
     const d = (probe as Record<string, unknown>).duration_secs;
     if (typeof d === "number" && Number.isFinite(d) && d > 0) {
-      return Math.round(d * 10) / 10;
+      return msToSecs(secsToMs(d));
     }
   }
   return kind === "video" ? 5 : 3;
 }
 
 /** 字幕批量平移：把全部字幕的 start / end 都加 delta 秒（前移传负值）。
- *  返回新数组，不改原数组；结果四舍五入到 0.1 秒（避免浮点尾巴）。
+ *  返回新数组，不改原数组；加减在整数毫秒域内做（0.05 + 0.1 = 0.15，
+ *  不再四舍五入到 0.1 秒——后端切出的 0.75 秒字幕平移后仍是 0.75 的倍数）。
  *  整批拒绝、不静默截断：delta 不是有限非零数、没有字幕、平移后
  *  任一条字幕 start < 0 或 end > 总时长时返回 ok:false 并说明原因，
  *  调用方只提示（与批量设置 / 缩放片段时长同一模式）。 */
@@ -174,27 +203,36 @@ export function shiftSubtitles(
   if (subtitles.length === 0) {
     return { ok: false, error: "暂无字幕可平移。" };
   }
-  const shifted = subtitles.map((s) => ({
-    ...s,
-    start: Math.round((s.start + delta) * 10) / 10,
-    end: Math.round((s.end + delta) * 10) / 10,
+  const deltaMs = secsToMs(delta);
+  const totalMs = secsToMs(total);
+  const shiftedMs = subtitles.map((s) => ({
+    startMs: secsToMs(s.start) + deltaMs,
+    endMs: secsToMs(s.end) + deltaMs,
   }));
-  const bad = shifted.findIndex((s) => s.start < 0 || s.end > total);
+  const bad = shiftedMs.findIndex((s) => s.startMs < 0 || s.endMs > totalMs);
   if (bad >= 0) {
-    const s = shifted[bad];
+    const s = shiftedMs[bad];
     return {
       ok: false,
       error:
-        s.start < 0
+        s.startMs < 0
           ? `第 ${bad + 1} 条字幕前移后会早于 0 秒，整批未平移。`
-          : `第 ${bad + 1} 条字幕后移后会超出总时长 ${total.toFixed(1)} 秒，整批未平移。`,
+          : `第 ${bad + 1} 条字幕后移后会超出总时长 ${formatSecs(total)}，整批未平移。`,
     };
   }
-  return { ok: true, shifted };
+  return {
+    ok: true,
+    shifted: shiftedMs.map((s, i) => ({
+      ...subtitles[i],
+      start: msToSecs(s.startMs),
+      end: msToSecs(s.endMs),
+    })),
+  };
 }
 
 /** 字幕批量缩放：把全部字幕的 start / end 都乘以 factor（与片段
- *  批量缩放同一倍数），结果四舍五入到 0.1 秒（避免浮点尾巴）。
+ *  批量缩放同一倍数），乘法在整数毫秒域内做、最近毫秒舍入
+ *  （0.75 × 0.5 = 0.375，不再抹成 0.4）。
  *  返回新数组，不改原数组。整批拒绝、不静默截断：factor 不是有
  *  限正数、缩放后任一条字幕 start < 0、start >= end 或 end > 总
  *  时长时返回 ok:false 并说明原因，调用方只提示（与 shiftSubtitles
@@ -212,25 +250,32 @@ export function scaleSubtitles(
   if (subtitles.length === 0) {
     return { ok: true, scaled: [] };
   }
-  const scaled = subtitles.map((s) => ({
-    ...s,
-    start: Math.round(s.start * factor * 10) / 10,
-    end: Math.round(s.end * factor * 10) / 10,
+  const totalMs = secsToMs(total);
+  const scaledMs = subtitles.map((s) => ({
+    startMs: Math.round(secsToMs(s.start) * factor),
+    endMs: Math.round(secsToMs(s.end) * factor),
   }));
-  const bad = scaled.findIndex(
-    (s) => s.start < 0 || s.start >= s.end || s.end > total,
+  const bad = scaledMs.findIndex(
+    (s) => s.startMs < 0 || s.startMs >= s.endMs || s.endMs > totalMs,
   );
   if (bad >= 0) {
-    const s = scaled[bad];
+    const s = scaledMs[bad];
     return {
       ok: false,
       error:
-        s.start < 0 || s.start >= s.end
-          ? `第 ${bad + 1} 条字幕缩放后时间范围无效（${s.start.toFixed(1)}..${s.end.toFixed(1)}），整批未缩放。`
-          : `第 ${bad + 1} 条字幕缩放后会超出总时长 ${total.toFixed(1)} 秒，整批未缩放。`,
+        s.startMs < 0 || s.startMs >= s.endMs
+          ? `第 ${bad + 1} 条字幕缩放后时间范围无效（${formatSecsNum(msToSecs(s.startMs))}..${formatSecsNum(msToSecs(s.endMs))}），整批未缩放。`
+          : `第 ${bad + 1} 条字幕缩放后会超出总时长 ${formatSecs(total)}，整批未缩放。`,
     };
   }
-  return { ok: true, scaled };
+  return {
+    ok: true,
+    scaled: scaledMs.map((s, i) => ({
+      ...subtitles[i],
+      start: msToSecs(s.startMs),
+      end: msToSecs(s.endMs),
+    })),
+  };
 }
 
 /** 浏览器预览模式下的本地校验（与后端 Rust validate() 同规则）。
@@ -242,7 +287,7 @@ export function validateLocally(t: Timeline): ValidationResult {
   t.clips.forEach((c, i) => {
     if (!c.src || !c.src.trim()) errors.push(`片段 ${i + 1} 的 src 为空`);
     if (!Number.isFinite(c.duration) || c.duration <= 0) {
-      errors.push(`片段 ${i + 1} 的时长必须大于 0，当前 ${Number.isFinite(c.duration) ? c.duration.toFixed(1) : c.duration}`);
+      errors.push(`片段 ${i + 1} 的时长必须大于 0，当前 ${Number.isFinite(c.duration) ? formatSecs(c.duration) : c.duration}`);
     }
   });
   t.transitions.forEach((tr, i) => {
@@ -252,11 +297,11 @@ export function validateLocally(t: Timeline): ValidationResult {
       );
     }
     if (!Number.isFinite(tr.duration) || tr.duration <= 0) {
-      errors.push(`转场 ${i + 1} 的时长必须大于 0，当前 ${Number.isFinite(tr.duration) ? tr.duration.toFixed(1) : tr.duration}`);
+      errors.push(`转场 ${i + 1} 的时长必须大于 0，当前 ${Number.isFinite(tr.duration) ? formatSecs(tr.duration) : tr.duration}`);
     } else if (i + 1 < t.clips.length) {
       const limit = Math.min(t.clips[i].duration, t.clips[i + 1].duration);
       if (tr.duration >= limit) {
-        errors.push(`转场 ${i + 1} 的时长 ${tr.duration.toFixed(1)} 必须小于相邻片段时长（${limit.toFixed(1)}）`);
+        errors.push(`转场 ${i + 1} 的时长 ${formatSecs(tr.duration)} 必须小于相邻片段时长（${formatSecs(limit)}）`);
       }
     }
   });
@@ -275,7 +320,7 @@ export function validateLocally(t: Timeline): ValidationResult {
       s.start >= s.end ||
       s.end > total
     ) {
-      errors.push(`字幕 ${i + 1} 的时间范围无效（${s.start.toFixed(1)}..${s.end.toFixed(1)}，总时长 ${total.toFixed(1)} 秒）`);
+      errors.push(`字幕 ${i + 1} 的时间范围无效（${formatSecsNum(s.start)}..${formatSecsNum(s.end)}，总时长 ${formatSecs(total)}）`);
     }
   });
   return {
@@ -287,8 +332,8 @@ export function validateLocally(t: Timeline): ValidationResult {
         ? t.clips.map((c, i) => {
             const cap = (c.caption ?? "").trim();
             return cap
-              ? `${i + 1}: ${c.src} (${c.duration.toFixed(1)}s) — ${cap}`
-              : `${i + 1}: ${c.src} (${c.duration.toFixed(1)}s)`;
+              ? `${i + 1}: ${c.src} (${formatSecsShort(c.duration)}) — ${cap}`
+              : `${i + 1}: ${c.src} (${formatSecsShort(c.duration)})`;
           })
         : [],
   };
