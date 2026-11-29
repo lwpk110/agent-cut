@@ -28,7 +28,7 @@
 - [CLI-ANYTHING-RESEARCH.md](research/CLI-ANYTHING-RESEARCH.md) — CLI-Anything（HKUDS，Apache-2.0）研究结论：Agent 原生契约 H=(S,C,I,R,V,D)、harness 设计、Shotcut 实例。
 - [CLI-ANYTHING-PLAN.md](research/CLI-ANYTHING-PLAN.md) — Agent 原生 CLI 任务清单 C0–C9：把 Concat 计划 P1-6 的一行升级成完整规格。
 
-## docs/history/ — 功能清单（PUSH-01 至 PUSH-56）
+## docs/history/ — 功能清单（PUSH-01 至 PUSH-57）
 
 每个功能一个提交、一份清单，记录改了什么、怎么验证的。按编号查：
 
@@ -39,7 +39,7 @@
 - PUSH-29 至 PUSH-36 — dev 预发布、音乐批次、macOS 回退、更新器插件与检查、手机文件复制到本地、单文件入库。
 - PUSH-37 至 PUSH-41 — 加到时间线、Dependabot 升级、UI 深色重设计。
 - PUSH-42 至 PUSH-51 — 片段移除/换位/复制/分割、转场时长、批量设置与缩放、微调与步进、更新器接通。
-- PUSH-52 至 PUSH-56 — 字幕批量平移、更新器产物根因修复、批量缩放同步字幕、快照式撤销/重做、项目文件版本化。
+- PUSH-52 至 PUSH-57 — 字幕批量平移、更新器产物根因修复、批量缩放同步字幕、快照式撤销/重做、项目文件版本化、转场类型选择。
 
 ## 应用与测试
 

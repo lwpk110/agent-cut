@@ -198,7 +198,7 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
-                kind: TransitionKind::Fade,
+                kind: TransitionKind::CrossFade,
                 duration: 0.5,
             }],
             bgm: Some(Bgm {
@@ -230,6 +230,30 @@ mod tests {
         t.bgm = None;
         let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
         assert!(cmd.join(" ").contains("-an"));
+    }
+
+    #[test]
+    fn each_transition_kind_maps_to_its_xfade_name() {
+        // Changing only the kind must not change the total, and the
+        // planned ffmpeg argv must carry the matching xfade name.
+        for (kind, name) in [
+            (TransitionKind::CrossFade, "fade"),
+            (TransitionKind::FadeBlack, "fadeblack"),
+            (TransitionKind::FadeWhite, "fadewhite"),
+            (TransitionKind::WipeLeft, "wipeleft"),
+            (TransitionKind::WipeRight, "wiperight"),
+            (TransitionKind::Dissolve, "dissolve"),
+        ] {
+            let mut t = sample();
+            t.transitions[0].kind = kind;
+            assert!((t.total_duration() - 5.5).abs() < 1e-9, "{name} total");
+            let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+            assert!(
+                cmd.join(" ").contains(&format!("xfade=transition={name}")),
+                "{name} missing from plan: {}",
+                cmd.join(" ")
+            );
+        }
     }
 
     #[test]

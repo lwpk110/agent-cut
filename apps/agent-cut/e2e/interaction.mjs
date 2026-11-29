@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 十六件事：
+// 十七件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -64,6 +64,10 @@
 //     秒）、重做回到改后（3 行、8.0 秒）；Ctrl+Z / Ctrl+Shift+Z
 //     同样生效；新操作清空重做栈；轨道拖拽改时长也能撤销
 //     （放在批量缩放同步字幕测试之后）。
+// 17. 转场类型选择：重载示例时间线；把第 1 个转场类型改成左擦除，
+//     总时长不变（10.5 秒）、校验通过、摘要与轨道标记同步；再改
+//     成淡入黑场同样不变；点两次撤销依次回到左擦除、交叉淡化
+//     （放在撤销 / 重做测试之后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -391,7 +395,7 @@ async function main() {
     record(
       "转场时长编辑",
       totalAfterTr1 === expectedTrTotal &&
-        extraAfterTr1.includes("1. fade 1.0s") &&
+        extraAfterTr1.includes("1. cross-fade 1.0s") &&
         markAfterTr1.includes("1.0s") &&
         validationBad.includes("校验未通过") &&
         validationBad.includes("必须小于相邻片段时长") &&
@@ -984,6 +988,80 @@ async function main() {
         redoDisabledAfterDup &&
         totalAfterDragUndo === "13.5 秒",
       `初载入：撤销/重处置灰 ${undoDisabled0}/${redoDisabled0}；空栈 Ctrl+Z：总时长 ${totalEmptyUndo}、行数 ${rowsEmptyUndo}；移除后撤销可用 ${undoEnabledAfterRemove}、重处置灰 ${redoDisabledAfterRemove}；按钮撤销 → ${rowsAfterUndo} 行、重做可用 ${redoEnabledAfterUndo}；按钮重做 → ${rowsAfterRedo} 行；键盘 Ctrl+Z / Ctrl+Shift+Z → ${rowsAfterKeys} 行；撤销后重做可用 ${redoEnabledBeforeDup}，新复制 → ${rowsAfterDup16} 行、重处置灰 ${redoDisabledAfterDup}；拖拽 +1 秒后撤销 → 总时长 ${totalAfterDragUndo}`,
+    );
+
+    // 17. 转场类型选择：重载示例时间线；第 1 个转场改成左擦除后
+    //     总时长不变、校验通过、摘要与轨道标记同步；再改成淡入
+    //     黑场同样不变；点两次撤销依次回到左擦除、交叉淡化。
+    await page.click("#sample-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    const setTransitionType = (value) =>
+      page.$eval(
+        'select[data-transition-type="0"]',
+        (select, v) => {
+          const setter = Object.getOwnPropertyDescriptor(
+            window.HTMLSelectElement.prototype,
+            "value",
+          ).set;
+          setter.call(select, v);
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        },
+        value,
+      );
+    const typeOptions = await page.$$eval(
+      'select[data-transition-type="0"] option',
+      (opts) => opts.map((o) => o.value),
+    );
+    await setTransitionType("wipe-left");
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#extra-summary")?.textContent?.includes("wipe-left") &&
+        document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    const extraAfterWipe = await page.$eval("#extra-summary", (e) => e.textContent);
+    const markAfterWipe = await page.$eval(".transition-mark", (e) => e.textContent);
+    await page.waitForFunction(
+      () => document.querySelector("#validate-result")?.textContent?.includes("校验通过"),
+      { timeout: 5000 },
+    );
+    const validationAfterWipe = await page.$eval("#validate-result", (e) => e.textContent);
+    await setTransitionType("fade-black");
+    await page.waitForFunction(
+      () => document.querySelector("#extra-summary")?.textContent?.includes("fade-black"),
+      { timeout: 5000 },
+    );
+    const extraAfterBlack = await page.$eval("#extra-summary", (e) => e.textContent);
+    const totalAfterBlack = await page.$eval("#total-duration", (e) => e.textContent);
+    await page.click("#undo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#extra-summary")?.textContent?.includes("wipe-left"),
+      { timeout: 5000 },
+    );
+    const extraAfterUndo1 = await page.$eval("#extra-summary", (e) => e.textContent);
+    await page.click("#undo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#extra-summary")?.textContent?.includes("cross-fade"),
+      { timeout: 5000 },
+    );
+    const extraAfterUndo2 = await page.$eval("#extra-summary", (e) => e.textContent);
+    record(
+      "转场类型选择",
+      typeOptions.length === 6 &&
+        typeOptions.includes("cross-fade") &&
+        typeOptions.includes("fade-black") &&
+        typeOptions.includes("wipe-left") &&
+        extraAfterWipe.includes("1. wipe-left 0.5s") &&
+        markAfterWipe.includes("wipe-left") &&
+        validationAfterWipe.includes("校验通过") &&
+        extraAfterBlack.includes("1. fade-black 0.5s") &&
+        totalAfterBlack === "10.5 秒" &&
+        extraAfterUndo1.includes("wipe-left") &&
+        extraAfterUndo2.includes("cross-fade"),
+      `下拉框选项：${typeOptions.join("/")}；改左擦除：摘要 ${extraAfterWipe}，轨道标记 ${markAfterWipe}，${validationAfterWipe.slice(0, 20)}；改淡入黑场：摘要 ${extraAfterBlack}，总时长 ${totalAfterBlack}；两次撤销 → ${extraAfterUndo1} → ${extraAfterUndo2}`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});

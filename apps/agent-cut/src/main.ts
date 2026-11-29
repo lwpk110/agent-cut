@@ -75,6 +75,12 @@
 //     不进栈；行内输入（时长 / 字幕 / 转场 / 标题 / 帧率 / BGM 音
 //     量）聚焦时拍快照、失焦时若真改了才进栈；空栈时按钮置灰、
 //     无操作；撤销 / 重做后全量重绘并触发重校验。
+// 19. 转场类型选择：每个转场行一个类型下拉框（交叉淡化 / 淡入黑
+//     场 / 淡入白场 / 左擦除 / 右擦除 / 溶解），改类型只改类型不
+//     改时长、总时长不变，刷新轨道标记与摘要并重校验；改类型先拍
+//     快照、可撤销；非法类型本地校验报错；渲染规划按类型映射到
+//     ffmpeg xfade（fade / fadeblack / fadewhite / wipeleft /
+//     wiperight / dissolve），旧名单词 fade 等同 cross-fade。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -82,8 +88,10 @@
 import "./style.css";
 import {
   SAMPLE_TIMELINE,
+  TRANSITION_TYPES,
   defaultClipDuration,
   formatSecs,
+  isValidTransitionType,
   parseTimeline,
   scaleSubtitles,
   serializeTimeline,
@@ -579,8 +587,11 @@ function renderExtraSummary(): void {
       : "无转场";
 }
 
-/** 渲染转场时长编辑行：每个转场一行，类型只读、时长可改；
- *  无转场时显示提示。改时长走下面的 input 事件委托，不在这里重建。 */
+/** 渲染转场编辑行：每个转场一行，类型下拉框 + 时长输入；
+ *  无转场时显示提示。改类型是离散操作，change 事件里先拍快照
+ *  再改值（进撤销栈）；改时长走下面的 input 事件委托，不在这里
+ *  重建，避免打字中途丢焦点。类型不在下拉框里时（如旧文件里的
+ *  非法值），多渲染一项原值选项并选中，值不丢、校验会报错提示。 */
 function renderTransitions(): void {
   if (!timeline) return;
   const box = el("transition-rows");
@@ -589,13 +600,22 @@ function renderTransitions(): void {
     return;
   }
   box.innerHTML = timeline.transitions
-    .map(
-      (t, i) => `<div class="sub-row">
-        <span>转场 ${i + 1}（片段 ${i + 1} → ${i + 2}）· ${esc(t.type)}</span>
+    .map((t, i) => {
+      const options = TRANSITION_TYPES.map(
+        (o) =>
+          `<option value="${o.value}"${o.value === t.type ? " selected" : ""}>${o.label}</option>`,
+      ).join("");
+      const unknown =
+        !isValidTransitionType(t.type) && t.type
+          ? `<option value="${esc(t.type)}" selected>未知类型：${esc(t.type)}</option>`
+          : "";
+      return `<div class="sub-row">
+        <span>转场 ${i + 1}（片段 ${i + 1} → ${i + 2}）</span>
+        <select data-transition-type="${i}" aria-label="转场 ${i + 1} 类型">${unknown}${options}</select>
         <input type="number" min="0.1" step="0.1" value="${t.duration.toFixed(1)}"
           data-transition="${i}" aria-label="转场 ${i + 1} 时长（秒）" /> 秒
-      </div>`,
-    )
+      </div>`;
+    })
     .join("");
 }
 
@@ -1914,6 +1934,23 @@ function wireEvents(): void {
     const v = Number(input.value);
     if (Number.isFinite(v)) timeline.transitions[idx].duration = v;
     updateTotal();
+    renderTrack();
+    renderExtraSummary();
+    scheduleValidation();
+  });
+
+  // 转场类型选择（事件委托）：下拉框改类型是离散操作，先拍快照
+  // 再改值（进撤销栈，可 Ctrl+Z）；只改类型不改时长，总时长不变，
+  // 刷新轨道标记、摘要并触发重校验。
+  el("transition-rows").addEventListener("change", (e) => {
+    if (!timeline) return;
+    const select = e.target as HTMLSelectElement;
+    const idx = Number(select.dataset.transitionType);
+    if (!Number.isInteger(idx) || !timeline.transitions[idx]) return;
+    if (!isValidTransitionType(select.value)) return;
+    if (timeline.transitions[idx].type === select.value) return;
+    pushUndo();
+    timeline.transitions[idx].type = select.value;
     renderTrack();
     renderExtraSummary();
     scheduleValidation();

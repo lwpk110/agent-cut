@@ -89,6 +89,15 @@ pub struct Clip {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Transition {
+    /// Transition kind, serialized as the `type` string in
+    /// timeline.json. Canonical names use hyphens
+    /// (`cross-fade`, `fade-black`, `fade-white`, `wipe-left`,
+    /// `wipe-right`, `dissolve`); the old single word `fade`
+    /// still parses as `cross-fade` for files written by earlier
+    /// builds and by the Python prototype. Any other string is
+    /// rejected at parse time (no silent fallback to a hard cut:
+    /// `plan_ffmpeg` validates first, so an unknown kind can
+    /// never reach render).
     #[serde(rename = "type", default = "default_transition_kind")]
     pub kind: TransitionKind,
     /// Duration in seconds. Must be shorter than the clips it joins.
@@ -97,13 +106,30 @@ pub struct Transition {
 }
 
 fn default_transition_kind() -> TransitionKind {
-    TransitionKind::Fade
+    TransitionKind::CrossFade
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum TransitionKind {
-    Fade,
+    /// Cross-fade: ffmpeg xfade `fade`. The default.
+    #[serde(rename = "cross-fade", alias = "fade")]
+    CrossFade,
+    /// Fade through black: ffmpeg xfade `fadeblack`.
+    #[serde(rename = "fade-black")]
+    FadeBlack,
+    /// Fade through white: ffmpeg xfade `fadewhite`.
+    #[serde(rename = "fade-white")]
+    FadeWhite,
+    /// Wipe left: ffmpeg xfade `wipeleft`.
+    #[serde(rename = "wipe-left")]
+    WipeLeft,
+    /// Wipe right: ffmpeg xfade `wiperight`.
+    #[serde(rename = "wipe-right")]
+    WipeRight,
+    /// Dissolve: ffmpeg xfade `dissolve`. Kept for files written
+    /// by earlier builds; the type picker offers the five kinds
+    /// above plus this one.
+    #[serde(rename = "dissolve")]
     Dissolve,
 }
 
@@ -111,7 +137,11 @@ impl TransitionKind {
     /// ffmpeg xfade transition name.
     pub fn xfade_name(self) -> &'static str {
         match self {
-            TransitionKind::Fade => "fade",
+            TransitionKind::CrossFade => "fade",
+            TransitionKind::FadeBlack => "fadeblack",
+            TransitionKind::FadeWhite => "fadewhite",
+            TransitionKind::WipeLeft => "wipeleft",
+            TransitionKind::WipeRight => "wiperight",
             TransitionKind::Dissolve => "dissolve",
         }
     }
@@ -399,7 +429,7 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
-                kind: TransitionKind::Fade,
+                kind: TransitionKind::CrossFade,
                 duration: 0.5,
             }],
             bgm: None,
@@ -454,6 +484,68 @@ mod tests {
             t.validate(),
             Err(TimelineError::BadTransition(0, _))
         ));
+    }
+
+    #[test]
+    fn transition_kinds_parse_and_serialize() {
+        // Every canonical name parses to its kind and serializes
+        // back to the same name.
+        for (name, kind) in [
+            ("cross-fade", TransitionKind::CrossFade),
+            ("fade-black", TransitionKind::FadeBlack),
+            ("fade-white", TransitionKind::FadeWhite),
+            ("wipe-left", TransitionKind::WipeLeft),
+            ("wipe-right", TransitionKind::WipeRight),
+            ("dissolve", TransitionKind::Dissolve),
+        ] {
+            let json = format!(
+                r#"{{"title": "x", "aspect": "9:16", "fps": 30,
+                    "clips": [{{"src": "a.webp", "duration": 3}}],
+                    "transitions": [{{"type": "{name}", "duration": 0.5}}]}}"#
+            );
+            let t = Timeline::from_json(&json).unwrap();
+            assert_eq!(t.transitions[0].kind, kind, "parsing {name}");
+            let out = serde_json::to_string(&t.transitions[0]).unwrap();
+            assert!(out.contains(&format!("\"type\":\"{name}\"")), "serializing {name}: {out}");
+        }
+    }
+
+    #[test]
+    fn legacy_fade_parses_as_cross_fade() {
+        // Files written by earlier builds and the Python prototype
+        // use the single word "fade"; it means cross-fade.
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [{"src": "a.webp", "duration": 3}],
+            "transitions": [{"type": "fade", "duration": 0.5}]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.transitions[0].kind, TransitionKind::CrossFade);
+        // ...but new files are written with the canonical name.
+        let out = serde_json::to_string(&t).unwrap();
+        assert!(out.contains("\"type\":\"cross-fade\""));
+        assert!(!out.contains("\"type\":\"fade\""));
+    }
+
+    #[test]
+    fn missing_transition_type_defaults_to_cross_fade() {
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [{"src": "a.webp", "duration": 3}],
+            "transitions": [{"duration": 0.5}]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.transitions[0].kind, TransitionKind::CrossFade);
+    }
+
+    #[test]
+    fn illegal_transition_type_is_rejected() {
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [{"src": "a.webp", "duration": 3}],
+            "transitions": [{"type": "spin", "duration": 0.5}]
+        }"#;
+        assert!(Timeline::from_json(json).is_err());
     }
 
     #[test]

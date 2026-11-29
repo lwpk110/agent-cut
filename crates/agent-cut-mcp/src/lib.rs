@@ -60,7 +60,7 @@ pub fn list_tools() -> Vec<Tool> {
                 json!({
                     "timeline_json": {
                         "type": "string",
-                        "description": "时间线 JSON。字段：title、aspect（\"9:16\" 或 \"16:9\"）、fps、clips[{src, duration, caption?}]、transitions[{type, duration}]、bgm?、subtitles[{start, end, text}]。"
+                        "description": "时间线 JSON。字段：title、aspect（\"9:16\" 或 \"16:9\"）、fps、clips[{src, duration, caption?}]、transitions[{type, duration}]（type 可选 cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；旧文件里的 fade 等同 cross-fade）、bgm?、subtitles[{start, end, text}]。"
                     }
                 }),
                 &["timeline_json"],

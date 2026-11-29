@@ -16,6 +16,8 @@
 //  8. 含未知字段的文件往返后已知字段与校验结果不变；
 //  9. 内置示例时间线自带版本 1，序列化后首个字段就是版本号；
 // 10. 无未知字段的文件序列化后不含 extra 键。
+// 11. 旧名单词 fade 解析时归一化为 cross-fade；五种新类型都校验通过；
+// 12. 非法转场类型校验报错（错误里点名该类型）。
 
 import assert from "node:assert/strict";
 import {
@@ -138,4 +140,29 @@ check("无未知字段的文件序列化后不含 extra 键", () => {
   assert.equal("extra" in out.clips[0], false);
 });
 
-console.log(`\n${passed}/10 timeline-format assertions passed`);
+check("旧名单词 fade 归一化为 cross-fade，五种新类型都校验通过", () => {
+  const t = parseTimeline(structuredClone(base));
+  assert.equal(t.transitions[0].type, "cross-fade");
+  assert.equal(validateLocally(t).ok, true);
+  for (const type of ["cross-fade", "fade-black", "fade-white", "wipe-left", "wipe-right", "dissolve"]) {
+    const raw = structuredClone(base);
+    raw.transitions[0].type = type;
+    const tt = parseTimeline(raw);
+    assert.equal(tt.transitions[0].type, type);
+    assert.equal(validateLocally(tt).ok, true, `${type} 应校验通过`);
+  }
+  const out = JSON.parse(serializeTimeline(t));
+  assert.equal(out.transitions[0].type, "cross-fade");
+});
+
+check("非法转场类型校验报错并点名该类型", () => {
+  const raw = structuredClone(base);
+  raw.transitions[0].type = "spin";
+  const t = parseTimeline(raw);
+  assert.equal(t.transitions[0].type, "spin");
+  const v = validateLocally(t);
+  assert.equal(v.ok, false);
+  assert.match(v.errors.join("；"), /转场 1 的类型 "spin" 不支持/);
+});
+
+console.log(`\n${passed}/12 timeline-format assertions passed`);

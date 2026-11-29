@@ -342,7 +342,7 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
-                kind: TransitionKind::Fade,
+                kind: TransitionKind::CrossFade,
                 duration: 0.5,
             }],
             bgm: None,

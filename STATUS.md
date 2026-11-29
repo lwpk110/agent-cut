@@ -406,6 +406,15 @@
 - 门禁终态：`cargo fmt --check` 通过；`cargo clippy -p agent-cut-core -p agent-cut-mcp --all-targets` 干净；`cargo test -p agent-cut-core` 38/38（新增 4 项：缺失版本默认 1、版本 1 加载、版本 2/0 拒绝、未知字段往返保留）；`cargo test -p agent-cut-mcp` 14 单元 + 1 stdio 通过；前端 node 断言 `npm run test:timeline` 10/10（新文件 `apps/agent-cut/e2e/timeline-format.mjs`，直接 import `src/timeline.ts`）；`npm run build`（tsc + vite build）通过；`npm run test:e2e` 19/19 通过。
 - 未做：推 PUSH-56、把 v0.1.0-dev 重打到新提交并核查 Release；再下一个功能按 Concat 计划 P0 顺序：P0-4 转场类型选择（cross-fade / fade-black / fade-white / wipe）。
 
+## 转场类型选择（PUSH-57，2026-11-29）
+
+- 本轮先核查远程：PUSH-56 的 Release run 46230071713 与 CI run 46230036296 均 completed success；Release v0.1.0-dev（target 9c984237，2026-11-29T05:44:54Z 前后发布）为 Pre-release，共 14 个产物：7 个安装包 + 6 个 `.sig` + `latest.json`——更新器链路持续闭合。最新提交为 b280c951（文档收敛：新增文档总索引，修 README 事实错误）。
+- 按 Concat 计划 P0-4：转场从“只有时长”变成“类型 + 时长”。后端 `TransitionKind` 从 2 种扩到 6 种——`cross-fade`（默认）、`fade-black`、`fade-white`、`wipe-left`、`wipe-right`、`dissolve`（旧版遗留，仍可加载）；旧名单词 `fade` 用 serde alias 解析为 cross-fade、序列化写回规范名；缺失 type 默认 cross-fade；非法类型加载时直接报错拒绝。`xfade_name()` 映射到 ffmpeg xfade：`fade` / `fadeblack` / `fadewhite` / `wipeleft` / `wiperight` / `dissolve`。
+- 与计划的一处有意偏差：计划说“未知类型按 cut 处理并在校验里提示”，实际是加载时就拒绝（后端 serde 枚举解析失败、前端 `validateLocally` 报错），不进渲染层——`plan_ffmpeg` 开头就调 `validate()`，未知类型永远到不了渲染，cut 兜底是死代码；且项目一贯规则是非法值严格拒绝、不静默兜底。验证标准三条（改类型总时长不变且校验通过、plan 输出对应 xfade 名、非法类型被拒绝）全部满足，偏差记在 PUSH-57 清单里。
+- 前端：`timeline.ts` 新增 `TRANSITION_TYPES`（6 项，中文标签）、`isValidTransitionType()`、`normalizeTransitionType()`；`parseTimeline` 把旧 `fade` 归一化为 `cross-fade`；`validateLocally` 校验类型、非法报错点名；`SAMPLE_TIMELINE` 转场改为 `cross-fade`。`main.ts` 转场行加类型下拉框，change 事件先拍快照再改值（进撤销栈，可 Ctrl+Z）；非法类型值多渲染一项原值选项并选中，值不丢、校验报错。MCP `validate_timeline` 工具描述列出可选类型。
+- 门禁终态：`cargo test -p agent-cut-core` 43/43（新增 5 项）；`cargo test -p agent-cut-mcp` 14 单元 + 1 stdio 通过；`cargo clippy --workspace --all-targets` 干净；前端 node 断言 `npm run test:timeline` 12/12；`npm run build`（tsc + vite build）通过；`npm run test:e2e` 20/20 通过（含新“转场类型选择”断言；旧断言 `1. fade 1.0s` 改为 `1. cross-fade 1.0s`）。
+- 未做：推 PUSH-57、把 v0.1.0-dev 重打到新提交并核查 Release；再下一个功能按 Concat 计划 P0 顺序：P0-5 MCP `edit_apply` 批处理 + `timeline_read` 紧凑摘要。
+
 ## 文档索引
 
-仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-56 功能清单，共 56 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。
+仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-57 功能清单，共 57 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。

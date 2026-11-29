@@ -27,6 +27,32 @@ export interface Transition {
   duration: number;
 }
 
+/** 转场类型（与后端 Rust `TransitionKind` 同步）：
+ *  cross-fade 交叉淡化（默认）、fade-black 淡入黑场、fade-white
+ *  淡入白场、wipe-left 左擦除、wipe-right 右擦除、dissolve 溶解
+ *  （旧版遗留，仍可加载）。旧名单词 `fade` 等同 cross-fade，
+ *  解析时归一化；其他字符串加载时保留原值、校验时报错拒绝。 */
+export const TRANSITION_TYPES: ReadonlyArray<{
+  value: string;
+  label: string;
+}> = [
+  { value: "cross-fade", label: "交叉淡化" },
+  { value: "fade-black", label: "淡入黑场" },
+  { value: "fade-white", label: "淡入白场" },
+  { value: "wipe-left", label: "左擦除" },
+  { value: "wipe-right", label: "右擦除" },
+  { value: "dissolve", label: "溶解" },
+];
+
+export function isValidTransitionType(t: string): boolean {
+  return TRANSITION_TYPES.some((o) => o.value === t);
+}
+
+/** 旧名单词 `fade` 归一化为 `cross-fade`（与后端 serde alias 一致）。 */
+export function normalizeTransitionType(t: string): string {
+  return t === "fade" ? "cross-fade" : t;
+}
+
 export interface Bgm {
   src: string;
   volume: number;
@@ -220,6 +246,11 @@ export function validateLocally(t: Timeline): ValidationResult {
     }
   });
   t.transitions.forEach((tr, i) => {
+    if (!isValidTransitionType(tr.type)) {
+      errors.push(
+        `转场 ${i + 1} 的类型 "${tr.type}" 不支持（可选：cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve）`,
+      );
+    }
     if (!Number.isFinite(tr.duration) || tr.duration <= 0) {
       errors.push(`转场 ${i + 1} 的时长必须大于 0，当前 ${Number.isFinite(tr.duration) ? tr.duration.toFixed(1) : tr.duration}`);
     } else if (i + 1 < t.clips.length) {
@@ -329,8 +360,9 @@ export function parseTimeline(raw: unknown): Timeline {
     }),
     transitions: transitions.map((tr) => {
       const t = tr as Record<string, unknown>;
+      const rawType = typeof t.type === "string" ? t.type : "cross-fade";
       return {
-        type: typeof t.type === "string" ? t.type : "fade",
+        type: normalizeTransitionType(rawType),
         duration: typeof t.duration === "number" ? t.duration : 0.5,
       };
     }),
@@ -400,9 +432,9 @@ export const SAMPLE_TIMELINE: Timeline = {
     },
   ],
   transitions: [
-    { type: "fade", duration: 0.5 },
-    { type: "fade", duration: 0.5 },
-    { type: "fade", duration: 0.5 },
+    { type: "cross-fade", duration: 0.5 },
+    { type: "cross-fade", duration: 0.5 },
+    { type: "cross-fade", duration: 0.5 },
   ],
   bgm: null,
   subtitles: [
