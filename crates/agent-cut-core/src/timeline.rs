@@ -506,7 +506,10 @@ mod tests {
             let t = Timeline::from_json(&json).unwrap();
             assert_eq!(t.transitions[0].kind, kind, "parsing {name}");
             let out = serde_json::to_string(&t.transitions[0]).unwrap();
-            assert!(out.contains(&format!("\"type\":\"{name}\"")), "serializing {name}: {out}");
+            assert!(
+                out.contains(&format!("\"type\":\"{name}\"")),
+                "serializing {name}: {out}"
+            );
         }
     }
 
