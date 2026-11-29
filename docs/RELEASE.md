@@ -100,9 +100,10 @@
    - `TAURI_SIGNING_PRIVATE_KEY`：私钥文件全文。
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：生成时设的密码（没设就不加）。~~已完成（2026-11-29，PUSH-51）：本机用 sealed-box（PyNaCl）把 `~/.tauri/agent-cut-updater.key` 全文加密后经 GitHub API 上传为 `TAURI_SIGNING_PRIVATE_KEY` Secret（PUT 201，GET 核查有该 Secret）；未设密码，所以不加 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。
 3. ~~把公钥内容写进 `tauri.conf.json` 的 `bundle.plugins.updater.pubkey`，并配好 `endpoints`（GitHub Release 的 `latest.json` 地址，必须是 HTTPS）。~~已完成（2026-11-28，PUSH-33）：`tauri.conf.json` 顶层 `plugins.updater` 已配 `pubkey` 与 `endpoints`（`https://github.com/lwpk110/agent-cut/releases/latest/download/latest.json`）；插件已在 `lib.rs` 注册（`tauri-plugin-updater = "2"`）。
-4. ~~把工作流里三处 `includeUpdaterJson: false` 改成 `true`，`tauri build` 才会产出 `.sig` 签名文件与 `latest.json`。~~已完成（2026-11-29，PUSH-51）：工作流里实际是四处（Linux、Windows、macOS 签名构建、macOS 无签名兜底各一处），已全部改成 `true`；`tauri build` 现在会产出 `.sig` 签名文件与 `latest.json`。
+4. ~~把工作流里三处 `includeUpdaterJson: false` 改成 `true`，`tauri build` 才会产出 `.sig` 签名文件与 `latest.json`。~~已完成（2026-11-29，PUSH-51）：工作流里实际是四处（Linux、Windows、macOS 签名构建、macOS 无签名兜底各一处），已全部改成 `true`。注意这一步只让 tauri-action 在发版时拼装并上传 `latest.json`，它本身不产生签名文件——第 4 步的旧说法“`tauri build` 才会产出 `.sig` 与 `latest.json`”是错的，见第 5 步。
+5. 在 `tauri.conf.json` 的 `bundle` 里加 `"createUpdaterArtifacts": true`。已完成（2026-11-29，PUSH-53）：没有这一项，打包器根本不生成更新器产物——PUSH-51 的发版构建日志里打包阶段没有任何签名动作，`target/release/bundle/` 下一个 `.sig` 都没有，tauri-action 随后报 `Signature not found for the updater JSON. Skipping upload...`，Release 里只有 7 个安装包、没有 `latest.json` 与 `.sig`。根因是漏了这一项，不是密钥或工作流的问题（密钥已配、四处 `includeUpdaterJson` 已是 `true`，三路构建日志都印着“更新器签名密钥：已配置”）。机制要记清：`createUpdaterArtifacts: true` → 打包器产出 `.sig`；`includeUpdaterJson: true` → tauri-action 用这些 `.sig` 拼出 `latest.json` 并上传；缺前者时后者静默跳过（只打一行 warning，不让构建失败）。
 
-**目前状态**：四步全部完成（2026-11-29，PUSH-51）：插件与公钥已接好（第 1、3 步），`TAURI_SIGNING_PRIVATE_KEY` Secret 已由本机加密上传（第 2 步），工作流四处 `includeUpdaterJson` 已全部改成 `true`（第 4 步）；前端「检查更新」按钮已做好（2026-11-28，PUSH-34：`@tauri-apps/plugin-updater` 2.14.1，检查出新版本才启用「下载并安装」，带下载进度，浏览器预览下只提示不可用）。待验证：打 tag 发版后检查 Release 里是否产出 `latest.json` 与 `.sig`，再在真机 Tauri 应用内点按验证更新全流程。
+**目前状态**：五步全部完成（2026-11-29，PUSH-53）：插件与公钥已接好（第 1、3 步），`TAURI_SIGNING_PRIVATE_KEY` Secret 已由本机加密上传（第 2 步），工作流四处 `includeUpdaterJson` 已全部改成 `true`（第 4 步），`tauri.conf.json` 已加 `createUpdaterArtifacts: true`（第 5 步）；前端「检查更新」按钮已做好（2026-11-28，PUSH-34：`@tauri-apps/plugin-updater` 2.14.1，检查出新版本才启用「下载并安装」，带下载进度，浏览器预览下只提示不可用）。待验证：本地 `tauri build` 已确认产出 3 个 `.sig` 且离线验签通过（见 PUSH-53）；随后打 tag 发版后检查 Release 里是否同时有 `latest.json` 与 `.sig`，再在真机 Tauri 应用内点按验证更新全流程。
 
 ## 签名说明（现状：工作流已是真打包，签名尚未配置）
 

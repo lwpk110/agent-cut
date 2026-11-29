@@ -26,6 +26,7 @@
     "longDescription": "Agent-native video editor. Rust core, TypeScript frontend, Tauri 2 packaging. Timeline is the single source of truth. Local export only, no publishing.",
     "shortDescription": "Agent-native video editor, local-first.",
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "resources": {
       "../../../assets/music/monkeys-spinning-monkeys.mp3": "music/monkeys-spinning-monkeys.mp3",
       "../../../assets/music/industrial-revolution.mp3": "music/industrial-revolution.mp3",

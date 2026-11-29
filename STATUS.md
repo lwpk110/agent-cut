@@ -366,3 +366,12 @@
 - 门禁终态：本轮无 Rust 改动，Rust 门禁未重跑；`shiftSubtitles` 纯函数 node 断言 11/11 通过；`npm run build`（tsc + vite build）通过；`npm run test:e2e`（17/17）通过。
 - 远程核查（本轮）：PUSH-51 的 Release run 46215888656 在本轮开始时仍 in_progress，PUSH-52 的 dev 预发布重打须等它跑完再做，避免删正在上传的 Release。
 - 未做：等 Release run 46215888656 跑完后，核查该 Release 是否产出 `latest.json` 与 `.sig`（PUSH-51 待验证项），再把 v0.1.0-dev 重打到 PUSH-52 的新提交；再下一个功能待定（转场类型选择，或字幕批量操作再补一条：按片段边界对齐字幕）。
+
+## 更新器产物缺失根因修复（PUSH-53，2026-11-29）
+
+- 核查结果：PUSH-51 的 Release run 46215888656 与 CI run 46215877533 均 completed success，但 Release v0.1.0-dev（id 462019879，target cf4ea7c2，2026-11-29T02:33:42Z 发布）只有 7 个安装包，没有 `latest.json` 与 `.sig`——更新器还是没接通。
+- 根因定位（拉了三路构建日志，job 141200696242 / 141200696233 / 141200696262）：密钥已配（三路日志都印着“更新器签名密钥：已配置”）、`includeUpdaterJson: true` 已生效，但打包阶段没有任何签名动作，`target/release/bundle/` 下一个 `.sig` 都没有；tauri-action 随后报 `Signature not found for the updater JSON. Skipping upload...`。读 tauri-action 源码确认链路：`build.ts` 的 `getArtifacts` 按构造路径列出 `.sig` 再用 `existsSync` 过滤——文件不存在就被滤掉；`upload-version-json.ts` 里 `signatureFiles` 为空时只打一行 warning 就跳过，不让构建失败，所以四路 job 全是 success、Release 里却缺文件。读 Tauri v2 官方更新器文档确认：`bundle.createUpdaterArtifacts` 设 `true` 才告诉打包器生成更新器产物；我们的 `tauri.conf.json` 的 `bundle` 里没有这一项。缺的是这一项，不是密钥、不是工作流。日志拉取本身也修了两个坑：GitHub 日志接口 302 到 Azure 预签名地址，`Authorization` 头会被带过去报 401——改成捕获 302 的 Location 再无认证拉取；单 job 日志返回的是纯文本不是 zip。
+- 修复：`tauri.conf.json` 的 `bundle` 加 `"createUpdaterArtifacts": true`（一行，`plugins.updater` 的 endpoints 与 pubkey 未动）；docs/RELEASE.md 更新器准备第 4 步更正（旧说法“`tauri build` 才会产出 `.sig` 与 `latest.json`”是错的）并新增第 5 步；CHANGELOG.md 补根因与修复条目。
+- 环境修复：本地构建前 Tauri dev 包又丢了（环境重启后第五次复发）；已重装 libgtk-3-dev、libwebkit2gtk-4.1-dev、libsoup-3.0-dev、librsvg2-dev、libayatana-appindicator3-dev、libdbus-1-dev，libzstd-dev 仍需重打包放宽 libzstd1 版本依赖（系统 `+hatch2` 版未降级），临时解包目录已删。
+- 本地验证（已确认）：`tauri.conf.json` 经 JSON 解析核对（`bundle.createUpdaterArtifacts = true`）；本地 `tauri build`（增量构建，6 分 07 秒，`TAURI_SIGNING_PRIVATE_KEY` 取本机 `~/.tauri/agent-cut-updater.key` 路径）跑完明确印出 `Finished 3 updater signatures`，`target/release/bundle/` 下新增 `.deb.sig`（432 字节）、`.rpm.sig`（436 字节）、`.AppImage.sig`（440 字节）；随后用 minisign-verify 同款算法（BLAKE2b-512 预哈希 + Ed25519，另验全局签名）离线验签：3 个 `.sig` 全部通过，key_id `e54ef65b178910c1` 与 `tauri.conf.json` 里的公钥一致、trusted comment 里的文件名与版本（0.1.0）无误。注意：v2 模式下 Linux 更新器产物是 AppImage + AppImage.sig（没有 `.tar.gz`，那是 v1 兼容模式的东西）；tauri-action 的 `unzippedSigs` 逻辑与此一致。
+- 未做：推 PUSH-53、把 v0.1.0-dev 重打到新提交，发版构建跑完再核查 Release 里是否同时有 `latest.json` 与 `.sig`；再下一个功能待定（转场类型选择，或字幕按片段边界对齐）。
