@@ -33,7 +33,7 @@
 //     素材相同、时长各为原时长一半，总时长不变（片段时长
 //     之和不变，转场列表不新增；放在批量测试之后）。
 // 11. 批量缩放片段时长：在批量条里填倍数 0.5 点「按比例缩放」，
-//     每行时长都变成原来的一半（四舍五入到 0.1 秒），行数不
+//     每行时长都变成原来的一半（毫秒取整），行数不
 //     变，总时长按“各片段时长之和 − 转场重叠”同步变化；再
 //     填 0 点按钮，总时长不变并给出提示（放在分割测试之后）。
 // 12. 片段时长微调：点第 2 个片段的「+0.5s」，该行时长 +0.5 秒，
@@ -68,6 +68,10 @@
 //     总时长不变（10.5 秒）、校验通过、摘要与轨道标记同步；再改
 //     成淡入黑场同样不变；点两次撤销依次回到左擦除、交叉淡化
 //     （放在撤销 / 重做测试之后）。
+// 18. 拖拽毫秒精度：重载示例时间线；第 1 个片段手柄右移 5px
+//     （≈ +0.104 秒），时长应变成 3.104 秒、总时长 10.604 秒——
+//     不再吸附到 0.1 秒网格（旧行为会变成 3.1 秒，总时长 10.6 秒）
+//     （放在转场类型测试之后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -509,7 +513,7 @@ async function main() {
     );
 
     // 11. 批量缩放片段时长：填倍数 0.5 点「按比例缩放」，每行
-    //     时长都变成原来的一半（四舍五入到 0.1 秒），行数不变，
+    //     时长都变成原来的一半（毫秒取整），行数不变，
     //     总时长按“各片段时长之和 − 转场重叠”同步变化；再填 0
     //     点按钮，总时长不变并给出提示。期望值按改前各行时长
     //     与转场重叠动态算，不写死。
@@ -539,9 +543,9 @@ async function main() {
     );
     await setScale("0.5");
     await page.click("#batch-scale-btn");
-    // 每行时长 × 0.5（四舍五入到 0.1 秒）：总时长 = 缩放后各行
+    // 每行时长 × 0.5（毫秒取整）：总时长 = 缩放后各行
     // 时长之和 − 转场重叠。
-    const scaledDurs = dursBeforeScale.map((d) => Math.round(d * 0.5 * 10) / 10);
+    const scaledDurs = dursBeforeScale.map((d) => Math.round(d * 0.5 * 1000) / 1000);
     const expectedScaleTotal = formatSecs(scaledDurs.reduce((a, b) => a + b, 0) - overlapBeforeScale);
     await page.waitForFunction(
       (expected) => document.querySelector("#total-duration")?.textContent === expected,
@@ -716,7 +720,7 @@ async function main() {
         dur2AfterStep1 === dur2BeforeStep + 1 &&
         dur2AfterStep1Back === dur2BeforeStep &&
         !minus01Disabled &&
-        dur2AfterStep01 === Math.round((dur2BeforeStep + 0.1) * 10) / 10 &&
+        dur2AfterStep01 === Math.round((dur2BeforeStep + 0.1) * 1000) / 1000 &&
         dur2AfterStep01Back === dur2BeforeStep,
       `步进 1 秒：按钮文案「${step1Label}」，第 3 行「−1s」置灰：${minus1Disabled}；第 2 行 +1s：时长 ${dur2BeforeStep} → ${dur2AfterStep1}，总时长 ${totalBeforeStep} → ${expectedStep1Total}，−1s 改回 ${dur2AfterStep1Back}；步进 0.1 秒：第 3 行「−0.1s」置灰：${minus01Disabled}；第 2 行 +0.1s：时长 ${dur2BeforeStep} → ${dur2AfterStep01}，总时长 → ${expectedStep01Total}，−0.1s 改回 ${dur2AfterStep01Back}`,
     );
@@ -1063,6 +1067,30 @@ async function main() {
         extraAfterUndo1.includes("wipe-left") &&
         extraAfterUndo2.includes("cross-fade"),
       `下拉框选项：${typeOptions.join("/")}；改左擦除：摘要 ${extraAfterWipe}，轨道标记 ${markAfterWipe}，${validationAfterWipe.slice(0, 20)}；改淡入黑场：摘要 ${extraAfterBlack}，总时长 ${totalAfterBlack}；两次撤销 → ${extraAfterUndo1} → ${extraAfterUndo2}`,
+    );
+
+    // 18. 拖拽毫秒精度：重载示例时间线；第 1 个片段手柄右移 5px
+    //     （≈ +0.104 秒），时长应变成 3.104 秒、总时长 10.604 秒——
+    //     不再吸附到 0.1 秒网格（旧行为会变成 3.1 秒）。
+    await page.click("#sample-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    const handle18 = await page.$('[data-handle="0"]');
+    await handle18.scrollIntoView();
+    const box18 = await handle18.boundingBox();
+    await page.mouse.move(box18.x + box18.width / 2, box18.y + box18.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box18.x + box18.width / 2 + 5, box18.y + box18.height / 2, { steps: 12 });
+    await page.mouse.up();
+    await sleep(700); // 等 400ms 防抖校验跑完
+    const totalAfterMsDrag = await page.$eval("#total-duration", (e) => e.textContent);
+    const durInput18 = await page.$eval('input[data-clip="0"][data-field="duration"]', (e) => e.value);
+    record(
+      "拖拽毫秒精度",
+      totalAfterMsDrag === "10.604 秒" && durInput18 === "3.104",
+      `总时长 10.5 秒 → ${totalAfterMsDrag}，表格时长输入框 = ${durInput18}（期望 10.604 秒 / 3.104）`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});

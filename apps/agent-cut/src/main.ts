@@ -47,7 +47,7 @@
 //     的 start / end 按同一倍数缩放（先停预览，改时长会让预览
 //     序号错位），刷新片段表、字幕表、总时长、轨道并触发重校验；
 //     倍数 ≤ 0 或非数字时不做任何事，只给一句提示，不静默截断、
-//     不自动修正；缩放后片段四舍五入到 0.1 秒、字幕毫秒取整（避免浮点尾巴），若有
+//     不自动修正；缩放后片段与字幕都毫秒取整（避免浮点尾巴），若有
 //     片段被缩到 0 秒、或缩放后任一条字幕超出新总时长，整批拒
 //     绝并提示换更大倍数或先改字幕；新时长若不大于转场时长，校
 //     验会按后端同规则报错，由用户自己改转场。界面上所有时长显
@@ -55,8 +55,8 @@
 //     用 formatSecsNum / formatSecsShort 格式化（最多 3 位小数、去尾零），不再出现多位小数的浮点尾巴。
 // 15. 片段时长微调：片段表每行有「−步进 / +步进」按钮，点后把该
 //     片段的 duration 按当前微调步进加减（先停预览，改时长会让预览序号
-//     错位），刷新片段表、总时长、轨道并触发重校验；四舍五入到
-//     0.1 秒（避免浮点尾巴）；时长 ≤ 步进时「−步进」置灰、≥ 60
+//     错位），刷新片段表、总时长、轨道并触发重校验；毫秒取整
+//     （避免浮点尾巴）；时长 ≤ 步进时「−步进」置灰、≥ 60
 //     秒时「+步进」置灰（与 ↑ / ↓ 边界置灰同一模式），不写非法
 //     时长进时间线；新时长若不大于转场时长，校验会按后端同规则
 //     报错，由用户自己改转场。
@@ -1137,7 +1137,7 @@ function onDragMove(e: PointerEvent): void {
   const clip = timeline.clips[dragState.index];
   if (!clip) return;
   const raw = dragState.startDuration + (e.clientX - dragState.startX) / PX_PER_SEC;
-  const next = Math.min(60, Math.max(0.1, Math.round(raw * 10) / 10));
+  const next = Math.min(60, Math.max(0.1, Math.round(raw * 1000) / 1000));
   clip.duration = next;
   // 拖动中只改 DOM，不重建轨道，避免打断 pointer capture。
   const block = document.querySelector(
@@ -1640,7 +1640,7 @@ async function setAllClipDurations(): Promise<void> {
 }
 
 /** 批量缩放片段时长：把全部片段的 duration 都乘以批量缩放
- *  输入框里的倍数，四舍五入到 0.1 秒（避免浮点尾巴），同时把
+ *  输入框里的倍数，毫秒取整（避免浮点尾巴），同时把
  *  全部字幕的 start / end 按同一倍数缩放（纯函数 scaleSubtitles，
  *  见 timeline.ts；演示 2 的教训：只缩片段不缩字幕，字幕会超出
  *  缩短后的总时长、校验失败）。先停预览（预览按序号推进，改
@@ -1663,7 +1663,7 @@ async function scaleAllClipDurations(): Promise<void> {
     return;
   }
   const scaled = timeline.clips.map(
-    (clip) => Math.round(clip.duration * factor * 10) / 10,
+    (clip) => Math.round(clip.duration * factor * 1000) / 1000,
   );
   if (scaled.some((d) => d <= 0)) {
     msg.textContent = "缩放后有片段时长会变成 0 秒，请用更大的倍数。";
@@ -1701,7 +1701,7 @@ async function scaleAllClipDurations(): Promise<void> {
 }
 
 /** 字幕批量平移：把全部字幕的 start / end 一起加减输入框里的秒数
- *  （前移传 -1、后移传 +1，四舍五入到 0.1 秒）。字幕只影响字幕
+ *  （前移传 -1、后移传 +1，毫秒取整）。字幕只影响字幕
  *  列表与校验，不影响预览的片段推进，所以不用先停预览。输入
  *  ≤ 0 或非数字、无字幕、平移后任一条字幕超出 [0, 总时长] 时
  *  整批拒绝，只在字幕批量条上给一句提示，不静默截断、不自动
@@ -1739,7 +1739,7 @@ async function shiftAllSubtitles(dir: 1 | -1): Promise<void> {
 /** 片段时长微调：把第 index（0 起）个片段的 duration 加减
  *  delta 秒（调用方只传 ±0.5）。先停预览（预览按序号推进，
  *  改时长会错位），再刷新片段表、总时长、轨道并触发重校验。
- *  结果四舍五入到 0.1 秒（避免浮点尾巴）；结果 ≤ 0 时不做
+ *  结果毫秒取整（避免浮点尾巴）；结果 ≤ 0 时不做
  *  任何事（渲染时「−0.5s」在时长 ≤ 0.5 秒时已置灰，正常点按
  *  到不了这里），结果 > 60 秒时截到 60 秒（与轨道拖拽上限
  *  一致；渲染时「+0.5s」在时长 ≥ 60 秒时已置灰）。序号非法
@@ -1748,7 +1748,7 @@ async function shiftAllSubtitles(dir: 1 | -1): Promise<void> {
 async function nudgeClipDuration(index: number, delta: number): Promise<void> {
   if (!timeline) return;
   if (!Number.isInteger(index) || !timeline.clips[index]) return;
-  const next = Math.round((timeline.clips[index].duration + delta) * 10) / 10;
+  const next = Math.round((timeline.clips[index].duration + delta) * 1000) / 1000;
   if (next <= 0) return;
   const outcome = await applyTimelineCommand({
     op: "set_clip_duration",
