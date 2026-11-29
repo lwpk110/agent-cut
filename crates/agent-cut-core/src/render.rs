@@ -180,7 +180,8 @@ fn fmt_ass_time(t: Tick) -> String {
 mod tests {
     use super::*;
     use crate::timeline::{
-        Aspect, Bgm, Clip, Subtitle, Transition, TransitionKind, PROJECT_FORMAT_VERSION,
+        Aspect, Bgm, Clip, Subtitle, Track, Transition, TransitionKind, DEFAULT_TRACK_ID,
+        PROJECT_FORMAT_VERSION,
     };
 
     fn sample() -> Timeline {
@@ -189,16 +190,19 @@ mod tests {
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
+            tracks: vec![Track::main()],
             clips: vec![
                 Clip {
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(3.0),
+                    track: DEFAULT_TRACK_ID.into(),
                     caption: Some("青溪雪夜".into()),
                     extra: Default::default(),
                 },
                 Clip {
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(3.0),
+                    track: DEFAULT_TRACK_ID.into(),
                     caption: None,
                     extra: Default::default(),
                 },

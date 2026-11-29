@@ -238,6 +238,9 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             timeline.clips.push(Clip {
                 src: src.clone(),
                 duration: *duration,
+                // New clips land on the main track; moving a clip
+                // to another track is a later P1-3 step.
+                track: timeline.main_track_id().to_string(),
                 caption: caption.clone(),
                 extra: Default::default(),
             });
@@ -584,7 +587,9 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::timeline::{Aspect, Subtitle, Transition, PROJECT_FORMAT_VERSION};
+    use crate::timeline::{
+        Aspect, Subtitle, Track, Transition, DEFAULT_TRACK_ID, PROJECT_FORMAT_VERSION,
+    };
 
     fn base_timeline() -> Timeline {
         Timeline {
@@ -592,16 +597,19 @@ mod tests {
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
+            tracks: vec![Track::main()],
             clips: vec![
                 Clip {
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(3.0),
+                    track: DEFAULT_TRACK_ID.into(),
                     caption: Some("青溪雪夜".into()),
                     extra: Default::default(),
                 },
                 Clip {
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(3.0),
+                    track: DEFAULT_TRACK_ID.into(),
                     caption: None,
                     extra: Default::default(),
                 },

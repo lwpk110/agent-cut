@@ -9,6 +9,12 @@ use crate::tick::{tick_seconds, Tick};
 /// (see `Timeline::from_json`).
 pub const PROJECT_FORMAT_VERSION: u32 = 1;
 
+/// Id of the default (main) video track. Old single-track files
+/// have no `tracks` field and no per-clip `track`, so they migrate
+/// to one video track with this id (see `default_tracks` and
+/// `default_clip_track`).
+pub const DEFAULT_TRACK_ID: &str = "v1";
+
 /// Timeline JSON format.
 ///
 /// Compatible with the Python prototype in
@@ -18,6 +24,18 @@ pub const PROJECT_FORMAT_VERSION: u32 = 1;
 /// Field names are kept byte-for-byte the same so an old timeline
 /// still parses here and a Rust timeline still renders with the
 /// Python `render.py`.
+///
+/// Multi-track (P1-3 step 1, core model only): a timeline has
+/// `tracks` (video / audio / title) and every clip names its
+/// track. Files without `tracks` get one default video track
+/// (`"v1"`, name `"V1"`), and clips without a `track` field land
+/// on it, so every old single-track file loads unchanged. The
+/// total duration is the main track's length (first video track,
+/// else first track); overlay tracks do not stretch it. The
+/// frontend and the render planner do not use tracks yet — a
+/// transition joining clips on different tracks is rejected by
+/// `validate`, so an overlay clip can never silently reach
+/// render as a sequential clip.
 ///
 /// Unknown fields are NOT dropped: unknown top-level fields land in
 /// `extra` and unknown clip fields in `Clip::extra`, and both are
@@ -35,6 +53,8 @@ pub struct Timeline {
     pub aspect: Aspect,
     #[serde(default = "default_fps")]
     pub fps: u32,
+    #[serde(default = "default_tracks")]
+    pub tracks: Vec<Track>,
     pub clips: Vec<Clip>,
     #[serde(default)]
     pub transitions: Vec<Transition>,
@@ -49,6 +69,10 @@ pub struct Timeline {
 
 fn default_project_version() -> u32 {
     PROJECT_FORMAT_VERSION
+}
+
+fn default_tracks() -> Vec<Track> {
+    vec![Track::main()]
 }
 
 fn default_aspect() -> Aspect {
@@ -77,6 +101,62 @@ impl Aspect {
     }
 }
 
+/// What a track holds. Video tracks stack visually (the main
+/// track is the base, later video tracks overlay it); audio
+/// tracks mix; title tracks hold text overlays. Kind is a
+/// plain string in timeline.json (`"video"` / `"audio"` /
+/// `"title"`); anything else is rejected at parse time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrackKind {
+    #[serde(rename = "video")]
+    Video,
+    #[serde(rename = "audio")]
+    Audio,
+    #[serde(rename = "title")]
+    Title,
+}
+
+fn default_track_kind() -> TrackKind {
+    TrackKind::Video
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// One lane of the timeline. `id` is referenced by
+/// `Clip::track`; it must be non-empty and unique within the
+/// timeline.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Track {
+    pub id: String,
+    #[serde(default = "default_track_kind")]
+    pub kind: TrackKind,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+impl Track {
+    /// The track every old single-track file migrates to.
+    pub fn main() -> Self {
+        Track {
+            id: DEFAULT_TRACK_ID.into(),
+            kind: TrackKind::Video,
+            name: "V1".into(),
+            visible: true,
+            muted: false,
+        }
+    }
+}
+
+fn default_clip_track() -> String {
+    DEFAULT_TRACK_ID.into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Clip {
     pub src: String,
@@ -85,6 +165,11 @@ pub struct Clip {
     /// Must be > 0.
     #[serde(with = "tick_seconds")]
     pub duration: Tick,
+    /// Id of the track this clip sits on. Missing in old files:
+    /// defaults to the main track (`"v1"`). Must name a track
+    /// in `Timeline::tracks` (checked by `validate`).
+    #[serde(default = "default_clip_track")]
+    pub track: String,
     #[serde(default)]
     pub caption: Option<String>,
     /// Unknown clip fields, kept verbatim and written back on save.
@@ -191,6 +276,16 @@ pub enum TimelineError {
     BadSubtitle(usize, Tick, Tick),
     #[error("fps must be > 0, got {0}")]
     BadFps(u32),
+    #[error("timeline has no tracks")]
+    EmptyTracks,
+    #[error("track {0} has an empty id")]
+    EmptyTrackId(usize),
+    #[error("duplicate track id \"{0}\"")]
+    DuplicateTrackId(String),
+    #[error("clip {0} names unknown track \"{1}\"")]
+    UnknownClipTrack(usize, String),
+    #[error("transition {0} joins clips on different tracks")]
+    CrossTrackTransition(usize),
     #[error("unsupported agent-cut project version {0} (this build supports version 1)")]
     UnsupportedProjectVersion(u32),
     #[error("failed to parse timeline JSON: {0}")]
@@ -211,6 +306,17 @@ impl Timeline {
         if self.fps == 0 {
             return Err(TimelineError::BadFps(self.fps));
         }
+        if self.tracks.is_empty() {
+            return Err(TimelineError::EmptyTracks);
+        }
+        for (i, t) in self.tracks.iter().enumerate() {
+            if t.id.trim().is_empty() {
+                return Err(TimelineError::EmptyTrackId(i));
+            }
+            if self.tracks[..i].iter().any(|u| u.id == t.id) {
+                return Err(TimelineError::DuplicateTrackId(t.id.clone()));
+            }
+        }
         if self.clips.is_empty() {
             return Err(TimelineError::EmptyClips);
         }
@@ -221,10 +327,19 @@ impl Timeline {
             if !c.duration.is_positive() {
                 return Err(TimelineError::BadClipDuration(i, c.duration));
             }
+            if !self.tracks.iter().any(|t| t.id == c.track) {
+                return Err(TimelineError::UnknownClipTrack(i, c.track.clone()));
+            }
         }
         for (i, t) in self.transitions.iter().enumerate() {
             if !t.duration.is_positive() {
                 return Err(TimelineError::BadTransition(i, t.duration));
+            }
+            // A transition joins clip i and clip i+1; both must
+            // sit on the same track, otherwise the join is
+            // meaningless (an overlay clip is not sequential).
+            if i + 1 < self.clips.len() && self.clips[i].track != self.clips[i + 1].track {
+                return Err(TimelineError::CrossTrackTransition(i));
             }
             // A transition joins clip i and clip i+1; it must be
             // shorter than both, matching the prototype rule.
@@ -251,18 +366,53 @@ impl Timeline {
         Ok(())
     }
 
+    /// Id of the main track: the first video track, else the
+    /// first track. Falls back to the default id when the
+    /// timeline has no tracks at all (only possible for a
+    /// hand-built struct that skipped `validate`).
+    pub fn main_track_id(&self) -> &str {
+        self.tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Video)
+            .or_else(|| self.tracks.first())
+            .map(|t| t.id.as_str())
+            .unwrap_or(DEFAULT_TRACK_ID)
+    }
+
+    /// `(index, clip)` pairs sitting on the given track, in
+    /// timeline order.
+    pub fn clips_on_track(&self, track_id: &str) -> Vec<(usize, &Clip)> {
+        self.clips
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.track == track_id)
+            .collect()
+    }
+
     /// Real output length, as exact integer ticks.
     ///
-    /// xfade overlaps clips, so total = sum(clips) - sum(transitions),
-    /// exactly like the Python prototype.
+    /// xfade overlaps clips, so total = sum(main-track clips) -
+    /// sum(transitions joining two main-track clips), exactly
+    /// like the Python prototype for a single track. Clips on
+    /// overlay tracks do not stretch the output: they play
+    /// inside the main track's span.
     pub fn total_duration(&self) -> Tick {
-        let sum: Tick = self.clips.iter().map(|c| c.duration).sum();
-        let overlap: Tick = self
-            .transitions
+        let main = self.main_track_id();
+        let sum: Tick = self
+            .clips
             .iter()
-            .take(self.clips.len().saturating_sub(1))
-            .map(|t| t.duration.min(Tick::SECOND))
+            .filter(|c| c.track == main)
+            .map(|c| c.duration)
             .sum();
+        let mut overlap = Tick::ZERO;
+        for (i, t) in self.transitions.iter().enumerate() {
+            if i + 1 < self.clips.len()
+                && self.clips[i].track == main
+                && self.clips[i + 1].track == main
+            {
+                overlap += t.duration.min(Tick::SECOND);
+            }
+        }
         sum.saturating_sub(overlap).max(Tick::ZERO)
     }
 
@@ -308,6 +458,13 @@ mod tests {
         assert_eq!(t.aspect.size(), (1080, 1920));
         // No "agent-cut-project" field in an old file: treated as version 1.
         assert_eq!(t.project_version, PROJECT_FORMAT_VERSION);
+        // No "tracks" field either: one default video track, and
+        // every clip lands on it.
+        assert_eq!(t.tracks.len(), 1);
+        assert_eq!(t.tracks[0].id, DEFAULT_TRACK_ID);
+        assert_eq!(t.tracks[0].kind, TrackKind::Video);
+        assert_eq!(t.main_track_id(), DEFAULT_TRACK_ID);
+        assert!(t.clips.iter().all(|c| c.track == DEFAULT_TRACK_ID));
         // 3 + 3 - 0.5 = 5.5, matching the Python total formula.
         assert_eq!(t.total_duration(), Tick::from_seconds(5.5));
     }
@@ -403,6 +560,7 @@ mod tests {
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
+            tracks: default_tracks(),
             clips: vec![],
             transitions: vec![],
             bgm: None,
@@ -412,22 +570,180 @@ mod tests {
         assert!(t.validate().is_err());
     }
 
+    #[test]
+    fn two_track_file_loads_and_total_is_main_track_only() {
+        // v1: 3 + 3 with a 0.5 cross-fade = 5.5; the v2 overlay
+        // clip (2 s) must not stretch the output.
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "tracks": [
+                {"id": "v1", "kind": "video", "name": "V1"},
+                {"id": "v2", "kind": "video", "name": "画中画"}
+            ],
+            "clips": [
+                {"src": "a.webp", "duration": 3, "track": "v1"},
+                {"src": "b.webp", "duration": 3, "track": "v1"},
+                {"src": "pip.webp", "duration": 2, "track": "v2"}
+            ],
+            "transitions": [{"type": "cross-fade", "duration": 0.5}]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.tracks.len(), 2);
+        assert_eq!(t.tracks[1].kind, TrackKind::Video);
+        assert_eq!(t.main_track_id(), "v1");
+        assert_eq!(t.total_duration(), Tick::from_seconds(5.5));
+        assert_eq!(t.clips_on_track("v2").len(), 1);
+        assert_eq!(t.clips_on_track("v2")[0].0, 2);
+        assert_eq!(t.clips_on_track("v1").len(), 2);
+        // Round-trip keeps the tracks and the clip assignments.
+        let out = serde_json::to_string(&t).unwrap();
+        let t2 = Timeline::from_json(&out).unwrap();
+        assert_eq!(t2.tracks.len(), 2);
+        assert_eq!(t2.clips[2].track, "v2");
+        assert_eq!(t2.total_duration(), Tick::from_seconds(5.5));
+    }
+
+    #[test]
+    fn clip_without_track_field_lands_on_main_track() {
+        // Explicit tracks, but a clip that omits "track": it
+        // still defaults to v1, not to the first listed track.
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "tracks": [
+                {"id": "a1", "kind": "audio", "name": "A1"},
+                {"id": "v1", "kind": "video", "name": "V1"}
+            ],
+            "clips": [{"src": "a.webp", "duration": 3}]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.clips[0].track, "v1");
+        // Main track is the first *video* track, not the first track.
+        assert_eq!(t.main_track_id(), "v1");
+    }
+
+    #[test]
+    fn rejects_unknown_clip_track() {
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "tracks": [{"id": "v1", "kind": "video"}],
+            "clips": [{"src": "a.webp", "duration": 3, "track": "v9"}]
+        }"#;
+        assert!(matches!(
+            Timeline::from_json(json),
+            Err(TimelineError::UnknownClipTrack(0, _))
+        ));
+    }
+
+    #[test]
+    fn rejects_duplicate_track_ids() {
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "tracks": [
+                {"id": "v1", "kind": "video"},
+                {"id": "v1", "kind": "audio"}
+            ],
+            "clips": [{"src": "a.webp", "duration": 3}]
+        }"#;
+        assert!(matches!(
+            Timeline::from_json(json),
+            Err(TimelineError::DuplicateTrackId(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_empty_tracks_and_bad_kinds() {
+        let empty = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "tracks": [],
+            "clips": [{"src": "a.webp", "duration": 3}]
+        }"#;
+        assert!(matches!(
+            Timeline::from_json(empty),
+            Err(TimelineError::EmptyTracks)
+        ));
+        // Unknown track kind is a parse error, not a silent fallback.
+        let bad_kind = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "tracks": [{"id": "v1", "kind": "3d"}],
+            "clips": [{"src": "a.webp", "duration": 3}]
+        }"#;
+        assert!(Timeline::from_json(bad_kind).is_err());
+        // Empty track id is rejected too.
+        let empty_id = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "tracks": [{"id": "", "kind": "video"}],
+            "clips": [{"src": "a.webp", "duration": 3}]
+        }"#;
+        assert!(matches!(
+            Timeline::from_json(empty_id),
+            Err(TimelineError::EmptyTrackId(0))
+        ));
+    }
+
+    #[test]
+    fn rejects_cross_track_transition() {
+        // The transition joins clip 0 (v1) and clip 1 (v2): the
+        // join is meaningless, so it is rejected, not rendered
+        // as a sequential cut.
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "tracks": [
+                {"id": "v1", "kind": "video"},
+                {"id": "v2", "kind": "video"}
+            ],
+            "clips": [
+                {"src": "a.webp", "duration": 3, "track": "v1"},
+                {"src": "b.webp", "duration": 3, "track": "v2"}
+            ],
+            "transitions": [{"type": "cross-fade", "duration": 0.5}]
+        }"#;
+        assert!(matches!(
+            Timeline::from_json(json),
+            Err(TimelineError::CrossTrackTransition(0))
+        ));
+    }
+
+    #[test]
+    fn track_kinds_parse_and_serialize() {
+        for (name, kind) in [
+            ("video", TrackKind::Video),
+            ("audio", TrackKind::Audio),
+            ("title", TrackKind::Title),
+        ] {
+            let json = format!(
+                r#"{{"title": "x", "aspect": "9:16", "fps": 30,
+                    "tracks": [{{"id": "t1", "kind": "{name}"}}],
+                    "clips": [{{"src": "a.webp", "duration": 3, "track": "t1"}}]}}"#
+            );
+            let t = Timeline::from_json(&json).unwrap();
+            assert_eq!(t.tracks[0].kind, kind, "parsing {name}");
+            let out = serde_json::to_string(&t.tracks[0]).unwrap();
+            assert!(
+                out.contains(&format!("\"kind\":\"{name}\"")),
+                "serializing {name}: {out}"
+            );
+        }
+    }
+
     fn base_timeline() -> Timeline {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
+            tracks: default_tracks(),
             clips: vec![
                 Clip {
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(3.0),
+                    track: DEFAULT_TRACK_ID.into(),
                     caption: None,
                     extra: Default::default(),
                 },
                 Clip {
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(3.0),
+                    track: DEFAULT_TRACK_ID.into(),
                     caption: None,
                     extra: Default::default(),
                 },

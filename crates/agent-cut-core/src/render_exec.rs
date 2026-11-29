@@ -319,7 +319,8 @@ mod tests {
     use super::*;
     use crate::tick::Tick;
     use crate::timeline::{
-        Aspect, Clip, Subtitle, Transition, TransitionKind, PROJECT_FORMAT_VERSION,
+        Aspect, Clip, Subtitle, Track, Transition, TransitionKind, DEFAULT_TRACK_ID,
+        PROJECT_FORMAT_VERSION,
     };
 
     fn sample_timeline() -> Timeline {
@@ -328,16 +329,19 @@ mod tests {
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
+            tracks: vec![Track::main()],
             clips: vec![
                 Clip {
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(3.0),
+                    track: DEFAULT_TRACK_ID.into(),
                     caption: Some("青溪雪夜".into()),
                     extra: Default::default(),
                 },
                 Clip {
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(3.0),
+                    track: DEFAULT_TRACK_ID.into(),
                     caption: None,
                     extra: Default::default(),
                 },
@@ -552,9 +556,11 @@ mod tests {
             title: "minimal".into(),
             aspect: Aspect::Portrait,
             fps: 30,
+            tracks: vec![Track::main()],
             clips: vec![Clip {
                 src: src.to_string_lossy().into_owned(),
                 duration: Tick::from_seconds(0.5),
+                track: DEFAULT_TRACK_ID.into(),
                 caption: None,
                 extra: Default::default(),
             }],
