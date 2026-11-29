@@ -1,6 +1,6 @@
 # agent-cut App（Tauri 2）
 
-桌面 + 移动端同一套代码：Rust 后端 + React / TypeScript 前端。
+桌面 + 移动端同一套代码：Rust 后端 + 原生 HTML / CSS / TypeScript 前端（无框架）。
 
 ## 前端（时间轴界面，最小可用版）
 
