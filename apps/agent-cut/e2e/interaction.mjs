@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 十四件事：
+// 十五件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -53,6 +53,12 @@
 //     「整体后移」1 秒改回；再点一次「整体后移」时第 4 条会超
 //     出总时长，整批拒绝、字幕不变并提示；平移秒数填 0 点按
 //     同样只提示不改（放在微调步进测试之后）。
+// 15. 批量缩放同步缩放字幕：重载示例时间线，先批量设 4 秒
+//     （总时长 14.5 秒），再 ×0.5 缩放：片段都变 2 秒、总时长
+//     6.5 秒，字幕同步减半（开始 0/1.5/3/4.5、结束 1.5/3/4.5/
+//     5.3），校验通过；界面上所有时长显示都最多 1 位小数；再
+//     ×0.5 时第 4 条字幕会超出新总时长 2.5 秒，整批拒绝、片段
+//     与字幕都不变并提示（放在字幕平移测试之后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -159,8 +165,8 @@ async function main() {
     const durInput = await page.$eval('input[data-clip="0"][data-field="duration"]', (e) => e.value);
     record(
       "拖拽改时长",
-      totalAfter === "11.5 秒" && durInput === "4",
-      `总时长 ${totalBefore} → ${totalAfter}，表格时长输入框 = ${durInput}（期望 11.5 秒 / 4）`,
+      totalAfter === "11.5 秒" && durInput === "4.0",
+      `总时长 ${totalBefore} → ${totalAfter}，表格时长输入框 = ${durInput}（期望 11.5 秒 / 4.0）`,
     );
 
     // 2. BGM 选择 + 波形：点 CC BY 曲目，署名行出现；解码后画布有真实波形。
@@ -380,8 +386,8 @@ async function main() {
     record(
       "转场时长编辑",
       totalAfterTr1 === expectedTrTotal &&
-        extraAfterTr1.includes("1. fade 1s") &&
-        markAfterTr1.includes("1s") &&
+        extraAfterTr1.includes("1. fade 1.0s") &&
+        markAfterTr1.includes("1.0s") &&
         validationBad.includes("校验未通过") &&
         validationBad.includes("必须小于相邻片段时长") &&
         totalAfterTrBack === totalBeforeTr &&
@@ -444,7 +450,7 @@ async function main() {
       rowsAfterBatch === rowsBeforeBatch &&
         totalAfterBatch === expectedBatchTotal &&
         dursAfterBatch.length === rowsBeforeBatch &&
-        dursAfterBatch.every((v) => v === "4") &&
+        dursAfterBatch.every((v) => v === "4.0") &&
         metaAfterBatch.includes(`${rowsBeforeBatch} 个片段`) &&
         totalAfterZero === totalAfterBatch &&
         batchMsgZero.includes("大于 0") &&
@@ -730,14 +736,14 @@ async function main() {
     const subsBefore = await readSubStarts();
     await page.click("#shift-subtitles-back-btn");
     await page.waitForFunction(
-      () => document.querySelector('input[data-sub="0"][data-field="start"]')?.value === "0",
+      () => document.querySelector('input[data-sub="0"][data-field="start"]')?.value === "0.0",
       { timeout: 5000 },
     );
     const subsAfterBack = await readSubStarts();
     const endsAfterBack = await readSubEnds();
     await page.click("#shift-subtitles-forward-btn");
     await page.waitForFunction(
-      () => document.querySelector('input[data-sub="0"][data-field="start"]')?.value === "1",
+      () => document.querySelector('input[data-sub="0"][data-field="start"]')?.value === "1.0",
       { timeout: 5000 },
     );
     const subsAfterForward = await readSubStarts();
@@ -767,6 +773,96 @@ async function main() {
         JSON.stringify(subsAfterZero) === "[1,3,6,9]" &&
         shiftMsgZero.includes("大于 0"),
       `改第 1 条开始为 1 秒后：${JSON.stringify(subsBefore)}；前移 1 秒：开始 ${JSON.stringify(subsAfterBack)}、结束 ${JSON.stringify(endsAfterBack)}；后移 1 秒改回：开始 ${JSON.stringify(subsAfterForward)}、结束 ${JSON.stringify(endsAfterForward)}；再后移被拒：${JSON.stringify(subsAfterReject)}，提示「${shiftMsg}」；秒数填 0：${JSON.stringify(subsAfterZero)}，提示「${shiftMsgZero}」`,
+    );
+
+    // 15. 批量缩放同步缩放字幕：重载示例时间线，先批量设 4 秒
+    //     （总时长 14.5 秒），再 ×0.5：片段 2 秒、总时长 6.5 秒，
+    //     字幕同步减半且校验通过；界面时长显示最多 1 位小数；
+    //     再 ×0.5 时第 4 条字幕会超出新总时长 2.5 秒，整批拒绝。
+    await page.click("#sample-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    const setBatch15 = (value) =>
+      page.$eval(
+        "#batch-duration-input",
+        (input, v) => {
+          const setter = Object.getOwnPropertyDescriptor(
+            window.HTMLInputElement.prototype,
+            "value",
+          ).set;
+          setter.call(input, v);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        },
+        value,
+      );
+    await setBatch15("4");
+    await page.click("#batch-all-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "14.5 秒",
+      { timeout: 5000 },
+    );
+    await setScale("0.5");
+    await page.click("#batch-scale-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "6.5 秒",
+      { timeout: 5000 },
+    );
+    const dursAfterScaleSubs = await page.$$eval(
+      'input[data-field="duration"]',
+      (inputs) => inputs.map((input) => Number(input.value)),
+    );
+    const subsStartsAfterScale = await readSubStarts();
+    const subsEndsAfterScale = await readSubEnds();
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#validate-result")?.textContent.includes("校验通过") &&
+        document.querySelector("#validate-result")?.textContent.includes("总时长 6.5 秒"),
+      { timeout: 5000 },
+    );
+    const validationAfterScale = await page.$eval("#validate-result", (e) => e.textContent);
+    // 界面上所有时长显示：片段/转场/字幕输入框、轨道时长标记、
+    // 转场摘要、总时长——都不应出现 2 位以上小数。
+    const shownDurations = await page.$$eval(
+      'input[data-field="duration"], input[data-transition], #subtitle-rows input[data-field="start"], #subtitle-rows input[data-field="end"]',
+      (inputs) => inputs.map((i) => i.value),
+    );
+    const trackDurTexts = await page.$$eval(".clip-dur", (els) =>
+      els.map((e) => e.textContent),
+    );
+    const extraSummaryAfterScale = await page.$eval("#extra-summary", (e) => e.textContent);
+    const totalAfterScaleSubs = await page.$eval("#total-duration", (e) => e.textContent);
+    const badFormat = [...shownDurations, ...trackDurTexts, extraSummaryAfterScale, totalAfterScaleSubs].filter(
+      (s) => /\d+\.\d{2,}/.test(s),
+    );
+    // 再 ×0.5：片段会变 1 秒、总时长 2.5 秒，第 4 条字幕按倍数
+    // 缩放后末尾 2.7 秒（5.3 × 0.5 → 2.7）> 2.5 秒，整批拒绝。
+    await setScale("0.5");
+    await page.click("#batch-scale-btn");
+    await sleep(700);
+    const dursAfterRejectScale = await page.$$eval(
+      'input[data-field="duration"]',
+      (inputs) => inputs.map((input) => Number(input.value)),
+    );
+    const totalAfterRejectScale = await page.$eval("#total-duration", (e) => e.textContent);
+    const subsStartsAfterReject = await readSubStarts();
+    const subsEndsAfterReject = await readSubEnds();
+    const scaleRejectMsg = await page.$eval("#batch-msg", (e) => e.textContent);
+    record(
+      "批量缩放同步缩放字幕",
+      JSON.stringify(dursAfterScaleSubs) === "[2,2,2,2]" &&
+        JSON.stringify(subsStartsAfterScale) === "[0,1.5,3,4.5]" &&
+        JSON.stringify(subsEndsAfterScale) === "[1.5,3,4.5,5.3]" &&
+        validationAfterScale.includes("校验通过") &&
+        validationAfterScale.includes("总时长 6.5 秒") &&
+        badFormat.length === 0 &&
+        JSON.stringify(dursAfterRejectScale) === "[2,2,2,2]" &&
+        totalAfterRejectScale === "6.5 秒" &&
+        JSON.stringify(subsStartsAfterReject) === "[0,1.5,3,4.5]" &&
+        JSON.stringify(subsEndsAfterReject) === "[1.5,3,4.5,5.3]" &&
+        scaleRejectMsg.includes("超出总时长"),
+      `批量设 4 秒后 ×0.5：片段 ${JSON.stringify(dursAfterScaleSubs)}，总时长 ${totalAfterScaleSubs}，字幕开始 ${JSON.stringify(subsStartsAfterScale)}、结束 ${JSON.stringify(subsEndsAfterScale)}，校验「${validationAfterScale.trim().slice(0, 20)}」，超 1 位小数显示：${JSON.stringify(badFormat)}；再 ×0.5 被拒：片段 ${JSON.stringify(dursAfterRejectScale)}、总时长 ${totalAfterRejectScale}、字幕不变，提示「${scaleRejectMsg}」`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});

@@ -43,13 +43,16 @@
 //     切后两段若不大于相邻转场时长，校验会按后端同规则报错，
 //     由用户自己改转场，这里不自动改转场。
 // 14. 批量缩放片段时长：片段表上方输入一个倍数，点「按比例
-//     缩放」把全部片段的 duration 都乘以该倍数（先停预览，改
-//     时长会让预览序号错位），刷新片段表、总时长、轨道并触发
-//     重校验；倍数 ≤ 0 或非数字时不做任何事，只给一句提示，
-//     不静默截断、不自动修正；缩放后四舍五入到 0.1 秒（避免
-//     浮点尾巴），若有片段被缩到 0 秒则整批拒绝并提示换更大
-//     倍数；新时长若不大于转场时长，校验会按后端同规则报错，
-//     由用户自己改转场。
+//     缩放」把全部片段的 duration 都乘以该倍数，同时把全部字幕
+//     的 start / end 按同一倍数缩放（先停预览，改时长会让预览
+//     序号错位），刷新片段表、字幕表、总时长、轨道并触发重校验；
+//     倍数 ≤ 0 或非数字时不做任何事，只给一句提示，不静默截断、
+//     不自动修正；缩放后四舍五入到 0.1 秒（避免浮点尾巴），若有
+//     片段被缩到 0 秒、或缩放后任一条字幕超出新总时长，整批拒
+//     绝并提示换更大倍数或先改字幕；新时长若不大于转场时长，校
+//     验会按后端同规则报错，由用户自己改转场。界面上所有时长显
+//     示（片段表、转场行、字幕行、轨道、信息区、校验结果）统一
+//     用 toFixed(1) 格式化，不再出现多位小数的浮点尾巴。
 // 15. 片段时长微调：片段表每行有「−步进 / +步进」按钮，点后把该
 //     片段的 duration 按当前微调步进加减（先停预览，改时长会让预览序号
 //     错位），刷新片段表、总时长、轨道并触发重校验；四舍五入到
@@ -75,6 +78,7 @@ import {
   defaultClipDuration,
   formatSecs,
   parseTimeline,
+  scaleSubtitles,
   serializeTimeline,
   shiftSubtitles,
   totalDuration,
@@ -551,7 +555,7 @@ function renderExtraSummary(): void {
   if (!timeline) return;
   el("extra-summary").textContent =
     timeline.transitions.length > 0
-      ? `转场：${timeline.transitions.map((t, i) => `${i + 1}. ${t.type} ${t.duration}s`).join("； ")}`
+      ? `转场：${timeline.transitions.map((t, i) => `${i + 1}. ${t.type} ${t.duration.toFixed(1)}s`).join("； ")}`
       : "无转场";
 }
 
@@ -568,7 +572,7 @@ function renderTransitions(): void {
     .map(
       (t, i) => `<div class="sub-row">
         <span>转场 ${i + 1}（片段 ${i + 1} → ${i + 2}）· ${esc(t.type)}</span>
-        <input type="number" min="0.1" step="0.1" value="${t.duration}"
+        <input type="number" min="0.1" step="0.1" value="${t.duration.toFixed(1)}"
           data-transition="${i}" aria-label="转场 ${i + 1} 时长（秒）" /> 秒
       </div>`,
     )
@@ -593,7 +597,7 @@ function renderClips(): void {
       (c, i) => `<tr>
         <td>${i + 1}</td>
         <td><span class="src" title="${esc(c.src)}">${esc(fileNameOf(c.src))}</span></td>
-        <td><input type="number" min="0.1" step="0.1" value="${c.duration}"
+        <td><input type="number" min="0.1" step="0.1" value="${c.duration.toFixed(1)}"
              data-clip="${i}" data-field="duration" aria-label="片段 ${i + 1} 时长" /></td>
         <td><input type="text" value="${esc(c.caption ?? "")}"
              data-clip="${i}" data-field="caption" placeholder="无字幕"
@@ -615,9 +619,9 @@ function renderSubtitles(): void {
     .map(
       (s, i) => `<div class="sub-row">
         <span>${i + 1}.</span>
-        <input type="number" min="0" step="0.1" value="${s.start}"
+        <input type="number" min="0" step="0.1" value="${s.start.toFixed(1)}"
           data-sub="${i}" data-field="start" aria-label="字幕 ${i + 1} 开始时间" /> —
-        <input type="number" min="0" step="0.1" value="${s.end}"
+        <input type="number" min="0" step="0.1" value="${s.end.toFixed(1)}"
           data-sub="${i}" data-field="end" aria-label="字幕 ${i + 1} 结束时间" />
         <input type="text" value="${esc(s.text)}"
           data-sub="${i}" data-field="text" placeholder="字幕文本"
@@ -721,7 +725,7 @@ function renderTrack(): void {
     if (i < t.transitions.length) {
       const tr = t.transitions[i];
       parts.push(
-        `<div class="transition-mark" title="转场 ${esc(tr.type)}">${esc(tr.type)}<br>${tr.duration}s</div>`,
+        `<div class="transition-mark" title="转场 ${esc(tr.type)}">${esc(tr.type)}<br>${tr.duration.toFixed(1)}s</div>`,
       );
     }
   });
@@ -1151,14 +1155,20 @@ function setAllClipDurations(): void {
 }
 
 /** 批量缩放片段时长：把全部片段的 duration 都乘以批量缩放
- *  输入框里的倍数，四舍五入到 0.1 秒（避免浮点尾巴）。先停
- *  预览（预览按序号推进，改时长会错位），再刷新片段表、总
- *  时长、轨道并触发重校验。倍数 ≤ 0 或非数字时不做任何事，
- *  只在批量条上给一句提示，不静默截断、不自动修正；若有片
- *  段按该倍数缩放后会变成 0 秒，整批拒绝并提示换更大的倍数
- *  （不写 0 秒片段进时间线）；新时长若不大于转场时长，本地
- *  校验会按后端同规则报错，由用户自己去改转场时长，这里不
- *  自动改转场。 */
+ *  输入框里的倍数，四舍五入到 0.1 秒（避免浮点尾巴），同时把
+ *  全部字幕的 start / end 按同一倍数缩放（纯函数 scaleSubtitles，
+ *  见 timeline.ts；演示 2 的教训：只缩片段不缩字幕，字幕会超出
+ *  缩短后的总时长、校验失败）。先停预览（预览按序号推进，改
+ *  时长会错位），再刷新片段表、字幕表、总时长、轨道并触发重校
+ *  验。倍数 ≤ 0 或非数字时不做任何事，只在批量条上给一句提示，
+ *  不静默截断、不自动修正；若有片段按该倍数缩放后会变成 0 秒，
+ *  或缩放后任一条字幕超出新总时长，整批拒绝并提示（片段与字
+ *  幕一个都不改；注意转场重叠不缩放，所以总时长不按倍数变，
+ *  字幕按倍数缩放后仍可能越界——例如示例时间线 3/3/3/3 秒、
+ *  字幕 9–10.5 秒 ×0.5 后总时长只有 4.5 秒、字幕末尾 5.3 秒
+ *  会越界，这时请先改字幕或转场）；新时长若不大于转场时长，
+ *  本地校验会按后端同规则报错，由用户自己去改转场时长，这
+ *  里不自动改转场。 */
 function scaleAllClipDurations(): void {
   if (!timeline) return;
   const msg = el("batch-msg");
@@ -1174,12 +1184,25 @@ function scaleAllClipDurations(): void {
     msg.textContent = "缩放后有片段时长会变成 0 秒，请用更大的倍数。";
     return;
   }
+  // 先算新总时长（转场重叠不缩放），再校验字幕缩放是否越界：
+  // 任一条件不满足都整批拒绝，片段与字幕一个都不改。
+  const nextTotal = totalDuration({
+    ...timeline,
+    clips: timeline.clips.map((clip, i) => ({ ...clip, duration: scaled[i] })),
+  });
+  const subRes = scaleSubtitles(timeline.subtitles, nextTotal, factor);
+  if (!subRes.ok || !subRes.scaled) {
+    msg.textContent = subRes.error ?? "缩放失败。";
+    return;
+  }
   msg.textContent = "";
   stopPreview();
   timeline.clips.forEach((clip, i) => {
     clip.duration = scaled[i];
   });
+  timeline.subtitles = subRes.scaled;
   renderClips();
+  renderSubtitles();
   renderMeta();
   renderTrack();
   scheduleValidation();

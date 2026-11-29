@@ -153,6 +153,46 @@ export function shiftSubtitles(
   return { ok: true, shifted };
 }
 
+/** 字幕批量缩放：把全部字幕的 start / end 都乘以 factor（与片段
+ *  批量缩放同一倍数），结果四舍五入到 0.1 秒（避免浮点尾巴）。
+ *  返回新数组，不改原数组。整批拒绝、不静默截断：factor 不是有
+ *  限正数、缩放后任一条字幕 start < 0、start >= end 或 end > 总
+ *  时长时返回 ok:false 并说明原因，调用方只提示（与 shiftSubtitles
+ *  同一模式；无字幕时返回空数组、ok:true，缩放片段照常进行）。
+ *  注意总时长不按倍数变（转场重叠不缩放），所以字幕按倍数缩放
+ *  后仍可能越界——越界就整批拒绝，由用户先改字幕或转场。 */
+export function scaleSubtitles(
+  subtitles: Subtitle[],
+  total: number,
+  factor: number,
+): { ok: boolean; error?: string; scaled?: Subtitle[] } {
+  if (!Number.isFinite(factor) || factor <= 0) {
+    return { ok: false, error: "请输入大于 0 的缩放倍数。" };
+  }
+  if (subtitles.length === 0) {
+    return { ok: true, scaled: [] };
+  }
+  const scaled = subtitles.map((s) => ({
+    ...s,
+    start: Math.round(s.start * factor * 10) / 10,
+    end: Math.round(s.end * factor * 10) / 10,
+  }));
+  const bad = scaled.findIndex(
+    (s) => s.start < 0 || s.start >= s.end || s.end > total,
+  );
+  if (bad >= 0) {
+    const s = scaled[bad];
+    return {
+      ok: false,
+      error:
+        s.start < 0 || s.start >= s.end
+          ? `第 ${bad + 1} 条字幕缩放后时间范围无效（${s.start.toFixed(1)}..${s.end.toFixed(1)}），整批未缩放。`
+          : `第 ${bad + 1} 条字幕缩放后会超出总时长 ${total.toFixed(1)} 秒，整批未缩放。`,
+    };
+  }
+  return { ok: true, scaled };
+}
+
 /** 浏览器预览模式下的本地校验（与后端 Rust validate() 同规则）。
  *  在 Tauri 里优先调 validate_timeline 命令；只有调不到命令时才用它。 */
 export function validateLocally(t: Timeline): ValidationResult {
@@ -162,16 +202,16 @@ export function validateLocally(t: Timeline): ValidationResult {
   t.clips.forEach((c, i) => {
     if (!c.src || !c.src.trim()) errors.push(`片段 ${i + 1} 的 src 为空`);
     if (!Number.isFinite(c.duration) || c.duration <= 0) {
-      errors.push(`片段 ${i + 1} 的时长必须大于 0，当前 ${c.duration}`);
+      errors.push(`片段 ${i + 1} 的时长必须大于 0，当前 ${Number.isFinite(c.duration) ? c.duration.toFixed(1) : c.duration}`);
     }
   });
   t.transitions.forEach((tr, i) => {
     if (!Number.isFinite(tr.duration) || tr.duration <= 0) {
-      errors.push(`转场 ${i + 1} 的时长必须大于 0，当前 ${tr.duration}`);
+      errors.push(`转场 ${i + 1} 的时长必须大于 0，当前 ${Number.isFinite(tr.duration) ? tr.duration.toFixed(1) : tr.duration}`);
     } else if (i + 1 < t.clips.length) {
       const limit = Math.min(t.clips[i].duration, t.clips[i + 1].duration);
       if (tr.duration >= limit) {
-        errors.push(`转场 ${i + 1} 的时长 ${tr.duration} 必须小于相邻片段时长（${limit}）`);
+        errors.push(`转场 ${i + 1} 的时长 ${tr.duration.toFixed(1)} 必须小于相邻片段时长（${limit.toFixed(1)}）`);
       }
     }
   });
@@ -190,7 +230,7 @@ export function validateLocally(t: Timeline): ValidationResult {
       s.start >= s.end ||
       s.end > total
     ) {
-      errors.push(`字幕 ${i + 1} 的时间范围无效（${s.start}..${s.end}，总时长 ${total.toFixed(1)} 秒）`);
+      errors.push(`字幕 ${i + 1} 的时间范围无效（${s.start.toFixed(1)}..${s.end.toFixed(1)}，总时长 ${total.toFixed(1)} 秒）`);
     }
   });
   return {
