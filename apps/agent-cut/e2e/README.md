@@ -9,6 +9,13 @@ npm run build
 npm run test:e2e
 ```
 
+`timeline-format.mjs` 是项目文件格式（版本与未知字段）的纯函数
+node 断言，直接 import `src/timeline.ts`，不用浏览器，跑法：
+
+```bash
+npm run test:timeline
+```
+
 ## 为什么不用 Playwright
 
 本机出口代理拦了浏览器下载 CDN：`cdn.playwright.dev` 与

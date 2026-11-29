@@ -1,15 +1,25 @@
 // Timeline JSON 格式（与后端 Rust 结构、Python 原型保持一致，字段名不改）：
-// { title, aspect, fps, clips[{src, duration, caption}],
+// { "agent-cut-project": 1, title, aspect, fps, clips[{src, duration, caption}],
 //   transitions[{type, duration}], bgm{src, volume} | null,
 //   subtitles[{start, end, text}] }
 //
+// 格式版本：顶层 `"agent-cut-project"` 是项目文件格式版本，当前为 1。
+// 旧文件缺失该字段时按版本 1 加载；版本号不是 1 时加载直接报错拒绝
+// （请升级应用后再打开）。未知字段不丢：未知顶层字段与未知 clip 字段
+// 解析时收进 `extra`，序列化时原样写回，新版应用的字段不会被旧版保存丢掉。
+//
 // 注意：后端 bgm 是单个对象或 null，不是数组。加载时若遇到数组形式
 // （旧版写法），取第一项并在序列化时写回对象形式。
+
+/** 当前项目文件格式版本（timeline.json 顶层 "agent-cut-project"）。 */
+export const PROJECT_FORMAT_VERSION = 1;
 
 export interface Clip {
   src: string;
   duration: number;
   caption?: string | null;
+  /** 未知 clip 字段，解析时收进、序列化时原样写回。 */
+  extra?: Record<string, unknown>;
 }
 
 export interface Transition {
@@ -29,6 +39,8 @@ export interface Subtitle {
 }
 
 export interface Timeline {
+  /** 项目文件格式版本，见文件头注释。 */
+  "agent-cut-project": number;
   title: string;
   aspect: "9:16" | "16:9";
   fps: number;
@@ -36,6 +48,8 @@ export interface Timeline {
   transitions: Transition[];
   bgm: Bgm | null;
   subtitles: Subtitle[];
+  /** 未知顶层字段，解析时收进、序列化时原样写回。 */
+  extra?: Record<string, unknown>;
 }
 
 export interface ValidationResult {
@@ -249,12 +263,24 @@ export function validateLocally(t: Timeline): ValidationResult {
   };
 }
 
-/** 宽容解析：bgm 数组取第一项；缺失的可选字段补默认值；不改字段名。 */
+/** 宽容解析：bgm 数组取第一项；缺失的可选字段补默认值；不改字段名。
+ *  版本：缺失 "agent-cut-project" 时按版本 1 加载；版本号不是 1 时
+ *  抛错拒绝（请升级应用后再打开）。未知顶层字段与未知 clip 字段收进
+ *  `extra`，序列化时原样写回。 */
 export function parseTimeline(raw: unknown): Timeline {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new Error("timeline.json 顶层必须是一个对象");
   }
   const obj = raw as Record<string, unknown>;
+  const rawVersion = obj["agent-cut-project"];
+  if (
+    rawVersion !== undefined &&
+    (typeof rawVersion !== "number" || rawVersion !== PROJECT_FORMAT_VERSION)
+  ) {
+    throw new Error(
+      `不支持的 agent-cut 项目版本 ${String(rawVersion)}（本版本只支持版本 ${PROJECT_FORMAT_VERSION}），请升级应用后再打开。`,
+    );
+  }
   const clips = Array.isArray(obj.clips) ? obj.clips : [];
   const transitions = Array.isArray(obj.transitions) ? obj.transitions : [];
   const subtitles = Array.isArray(obj.subtitles) ? obj.subtitles : [];
@@ -266,17 +292,39 @@ export function parseTimeline(raw: unknown): Timeline {
     bgm = obj.bgm as Bgm;
   }
 
+  const KNOWN_TOP = new Set([
+    "agent-cut-project",
+    "title",
+    "aspect",
+    "fps",
+    "clips",
+    "transitions",
+    "bgm",
+    "subtitles",
+  ]);
+  const extra: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (!KNOWN_TOP.has(k)) extra[k] = v;
+  }
+  const KNOWN_CLIP = new Set(["src", "duration", "caption"]);
+
   return {
+    "agent-cut-project": PROJECT_FORMAT_VERSION,
     title: typeof obj.title === "string" ? obj.title : "未命名时间线",
     aspect: obj.aspect === "16:9" ? "16:9" : "9:16",
     fps: typeof obj.fps === "number" ? obj.fps : 30,
     clips: clips.map((c) => {
       const clip = c as Record<string, unknown>;
+      const clipExtra: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(clip)) {
+        if (!KNOWN_CLIP.has(k)) clipExtra[k] = v;
+      }
       return {
         src: typeof clip.src === "string" ? clip.src : "",
         duration: typeof clip.duration === "number" ? clip.duration : 0,
         caption:
           typeof clip.caption === "string" ? clip.caption : undefined,
+        ...(Object.keys(clipExtra).length > 0 ? { extra: clipExtra } : {}),
       };
     }),
     transitions: transitions.map((tr) => {
@@ -295,12 +343,15 @@ export function parseTimeline(raw: unknown): Timeline {
         text: typeof sub.text === "string" ? sub.text : "",
       };
     }),
+    ...(Object.keys(extra).length > 0 ? { extra } : {}),
   };
 }
 
-/** 序列化回 JSON：字段名与后端一致，bgm 写回对象或 null。 */
+/** 序列化回 JSON：字段名与后端一致，bgm 写回对象或 null；
+ *  顶层先写 "agent-cut-project" 版本号，未知字段（extra）原样写回。 */
 export function serializeTimeline(t: Timeline): string {
   const out: Record<string, unknown> = {
+    "agent-cut-project": t["agent-cut-project"],
     title: t.title,
     aspect: t.aspect,
     fps: t.fps,
@@ -308,10 +359,12 @@ export function serializeTimeline(t: Timeline): string {
       src: c.src,
       duration: c.duration,
       ...(c.caption !== undefined && c.caption !== null ? { caption: c.caption } : {}),
+      ...(c.extra ?? {}),
     })),
     transitions: t.transitions,
     bgm: t.bgm,
     subtitles: t.subtitles,
+    ...(t.extra ?? {}),
   };
   return JSON.stringify(out, null, 2);
 }
@@ -320,6 +373,7 @@ export function serializeTimeline(t: Timeline): string {
  *  同内容（《长生纪年》第一卷推书视频测试版），src 为示例图片的本地路径，
  *  仅用于界面演示，不联网、不改原文件。 */
 export const SAMPLE_TIMELINE: Timeline = {
+  "agent-cut-project": PROJECT_FORMAT_VERSION,
   title: "《长生纪年》第一卷推书视频（测试版，10.5 秒）",
   aspect: "9:16",
   fps: 30,

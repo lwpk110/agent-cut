@@ -1,6 +1,12 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Project file format version, written as `"agent-cut-project": 1`
+/// at the top of timeline.json. Old files without the field are
+/// treated as version 1; any other version is rejected outright
+/// (see `Timeline::from_json`).
+pub const PROJECT_FORMAT_VERSION: u32 = 1;
+
 /// Timeline JSON format.
 ///
 /// Compatible with the Python prototype in
@@ -11,9 +17,17 @@ use thiserror::Error;
 /// still parses here and a Rust timeline still renders with the
 /// Python `render.py`.
 ///
+/// Unknown fields are NOT dropped: unknown top-level fields land in
+/// `extra` and unknown clip fields in `Clip::extra`, and both are
+/// written back on serialize, so a newer app's fields survive a
+/// save by this build (forward compatibility, Concat's Residual
+/// idea, original implementation).
+///
 /// 字幕策略：字幕起止必须在总时长内，越界直接报错，由调用方修数据，不静默钳制。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Timeline {
+    #[serde(rename = "agent-cut-project", default = "default_project_version")]
+    pub project_version: u32,
     pub title: String,
     #[serde(default = "default_aspect")]
     pub aspect: Aspect,
@@ -26,6 +40,13 @@ pub struct Timeline {
     pub bgm: Option<Bgm>,
     #[serde(default)]
     pub subtitles: Vec<Subtitle>,
+    /// Unknown top-level fields, kept verbatim and written back on save.
+    #[serde(flatten, default)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+fn default_project_version() -> u32 {
+    PROJECT_FORMAT_VERSION
 }
 
 fn default_aspect() -> Aspect {
@@ -61,6 +82,9 @@ pub struct Clip {
     pub duration: f64,
     #[serde(default)]
     pub caption: Option<String>,
+    /// Unknown clip fields, kept verbatim and written back on save.
+    #[serde(flatten, default)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,6 +152,8 @@ pub enum TimelineError {
     BadSubtitle(usize, f64, f64),
     #[error("fps must be > 0, got {0}")]
     BadFps(u32),
+    #[error("unsupported agent-cut project version {0} (this build supports version 1)")]
+    UnsupportedProjectVersion(u32),
     #[error("failed to parse timeline JSON: {0}")]
     Parse(#[from] serde_json::Error),
 }
@@ -135,6 +161,9 @@ pub enum TimelineError {
 impl Timeline {
     pub fn from_json(text: &str) -> Result<Self, TimelineError> {
         let t: Timeline = serde_json::from_str(text)?;
+        if t.project_version != PROJECT_FORMAT_VERSION {
+            return Err(TimelineError::UnsupportedProjectVersion(t.project_version));
+        }
         t.validate()?;
         Ok(t)
     }
@@ -243,13 +272,100 @@ mod tests {
         let t = Timeline::from_json(json).unwrap();
         assert_eq!(t.clips.len(), 2);
         assert_eq!(t.aspect.size(), (1080, 1920));
+        // No "agent-cut-project" field in an old file: treated as version 1.
+        assert_eq!(t.project_version, PROJECT_FORMAT_VERSION);
         // 3 + 3 - 0.5 = 5.5, matching the Python total formula.
         assert!((t.total_duration() - 5.5).abs() < 1e-9);
     }
 
     #[test]
+    fn version_one_loads() {
+        let json = r#"{
+            "agent-cut-project": 1,
+            "title": "test",
+            "aspect": "9:16",
+            "fps": 30,
+            "clips": [{"src": "a.webp", "duration": 3}]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.project_version, 1);
+    }
+
+    #[test]
+    fn version_two_is_rejected() {
+        let json = r#"{
+            "agent-cut-project": 2,
+            "title": "test",
+            "aspect": "9:16",
+            "fps": 30,
+            "clips": [{"src": "a.webp", "duration": 3}]
+        }"#;
+        assert!(matches!(
+            Timeline::from_json(json),
+            Err(TimelineError::UnsupportedProjectVersion(2))
+        ));
+    }
+
+    #[test]
+    fn version_zero_is_rejected() {
+        let json = r#"{
+            "agent-cut-project": 0,
+            "title": "test",
+            "aspect": "9:16",
+            "fps": 30,
+            "clips": [{"src": "a.webp", "duration": 3}]
+        }"#;
+        assert!(matches!(
+            Timeline::from_json(json),
+            Err(TimelineError::UnsupportedProjectVersion(0))
+        ));
+    }
+
+    #[test]
+    fn unknown_fields_survive_round_trip() {
+        // A newer app's fields must survive a load + save by this build.
+        let json = r#"{
+            "agent-cut-project": 1,
+            "title": "test",
+            "aspect": "9:16",
+            "fps": 30,
+            "future-flag": true,
+            "notes": {"author": "future-app"},
+            "clips": [
+                {"src": "a.webp", "duration": 3, "effect": "glow", "effect-strength": 0.8}
+            ]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.extra.get("future-flag"), Some(&serde_json::json!(true)));
+        assert_eq!(
+            t.extra.get("notes"),
+            Some(&serde_json::json!({"author": "future-app"}))
+        );
+        assert_eq!(
+            t.clips[0].extra.get("effect"),
+            Some(&serde_json::json!("glow"))
+        );
+        // Serialize and check the unknown fields are written back.
+        let out = serde_json::to_string(&t).unwrap();
+        assert!(out.contains("\"agent-cut-project\":1"));
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["future-flag"], serde_json::json!(true));
+        assert_eq!(v["notes"]["author"], serde_json::json!("future-app"));
+        assert_eq!(v["clips"][0]["effect"], serde_json::json!("glow"));
+        assert_eq!(v["clips"][0]["effect-strength"], serde_json::json!(0.8));
+        // And a re-parse keeps them too.
+        let t2 = Timeline::from_json(&out).unwrap();
+        assert_eq!(t2.extra.get("future-flag"), Some(&serde_json::json!(true)));
+        assert_eq!(
+            t2.clips[0].extra.get("effect"),
+            Some(&serde_json::json!("glow"))
+        );
+    }
+
+    #[test]
     fn rejects_empty_clips() {
         let t = Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -257,12 +373,14 @@ mod tests {
             transitions: vec![],
             bgm: None,
             subtitles: vec![],
+            extra: Default::default(),
         };
         assert!(t.validate().is_err());
     }
 
     fn base_timeline() -> Timeline {
         Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -271,11 +389,13 @@ mod tests {
                     src: "a.webp".into(),
                     duration: 3.0,
                     caption: None,
+                    extra: Default::default(),
                 },
                 Clip {
                     src: "b.webp".into(),
                     duration: 3.0,
                     caption: None,
+                    extra: Default::default(),
                 },
             ],
             transitions: vec![Transition {
@@ -284,6 +404,7 @@ mod tests {
             }],
             bgm: None,
             subtitles: vec![],
+            extra: Default::default(),
         }
     }
 

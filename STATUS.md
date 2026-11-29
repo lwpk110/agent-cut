@@ -397,3 +397,11 @@
 - e2e 新增第 19 项断言（放最后）：重载示例时间线，初载入两按钮置灰、空栈 Ctrl+Z 无操作；移除第 2 个片段后撤销回到 4 行、10.5 秒，重做回到 3 行、8.0 秒；Ctrl+Z / Ctrl+Shift+Z 同样生效；撤销后新复制操作清空重做栈（重做重新置灰）；轨道拖拽 +1 秒后撤销回到改前总时长。新测试首跑即通过。
 - 门禁终态：本轮无 Rust 改动，Rust 门禁未重跑；`npm run build`（tsc + vite build）通过；`npm run test:e2e` 19/19 通过。
 - 未做：推 PUSH-55、把 v0.1.0-dev 重打到新提交并核查 Release；再下一个功能按 Concat 计划 P0 顺序：P0-3 项目文件版本化与未知字段容忍。
+
+## 项目文件版本化与未知字段容忍（PUSH-56，2026-11-29）
+
+- 本轮先核查远程：PUSH-55 的 Release run（3585ad28）与 CI run 均已 completed success；Release v0.1.0-dev（target 3585ad28，2026-11-29T04:48:26Z 发布）为 Pre-release，共 14 个产物：7 个安装包 + 6 个 `.sig` + `latest.json`——更新器链路持续闭合。
+- 按 Concat 计划 P0-3：timeline.json 顶层新增 `"agent-cut-project": 1`（`PROJECT_FORMAT_VERSION` 常量，Rust 与前端各一份）；旧文件缺失该字段时按版本 1 加载，版本 2 / 0 / 字符串等非法值明确报错拒绝（Rust：`TimelineError::UnsupportedProjectVersion`；前端：加载框显示“不支持的 agent-cut 项目版本 X（本版本只支持版本 1），请升级应用后再打开。”）。
+- 未知字段不再丢弃：Rust 侧 `Timeline` 与 `Clip` 各加 `#[serde(flatten)] extra: serde_json::Map`，解析收进、序列化原样写回；前端 `parseTimeline` 把未知顶层字段与未知 clip 字段收进 `extra`，`serializeTimeline` 写回（顶层首字段即版本号）；校验仍严格拒绝非法值。复制/分割片段用对象展开，未知 clip 字段自动跟随；内置示例时间线自带版本 1。
+- 门禁终态：`cargo fmt --check` 通过；`cargo clippy -p agent-cut-core -p agent-cut-mcp --all-targets` 干净；`cargo test -p agent-cut-core` 38/38（新增 4 项：缺失版本默认 1、版本 1 加载、版本 2/0 拒绝、未知字段往返保留）；`cargo test -p agent-cut-mcp` 14 单元 + 1 stdio 通过；前端 node 断言 `npm run test:timeline` 10/10（新文件 `apps/agent-cut/e2e/timeline-format.mjs`，直接 import `src/timeline.ts`）；`npm run build`（tsc + vite build）通过；`npm run test:e2e` 19/19 通过。
+- 未做：推 PUSH-56、把 v0.1.0-dev 重打到新提交并核查 Release；再下一个功能按 Concat 计划 P0 顺序：P0-4 转场类型选择（cross-fade / fade-black / fade-white / wipe）。

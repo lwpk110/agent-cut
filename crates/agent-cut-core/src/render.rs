@@ -173,10 +173,13 @@ fn fmt_ass_time(t: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::timeline::{Aspect, Bgm, Clip, Subtitle, Transition, TransitionKind};
+    use crate::timeline::{
+        Aspect, Bgm, Clip, Subtitle, Transition, TransitionKind, PROJECT_FORMAT_VERSION,
+    };
 
     fn sample() -> Timeline {
         Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -185,11 +188,13 @@ mod tests {
                     src: "a.webp".into(),
                     duration: 3.0,
                     caption: Some("青溪雪夜".into()),
+                    extra: Default::default(),
                 },
                 Clip {
                     src: "b.webp".into(),
                     duration: 3.0,
                     caption: None,
+                    extra: Default::default(),
                 },
             ],
             transitions: vec![Transition {
@@ -205,6 +210,7 @@ mod tests {
                 end: 3.0,
                 text: "雪夜青溪".into(),
             }],
+            extra: Default::default(),
         }
     }
 

@@ -317,10 +317,13 @@ fn truncate(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::timeline::{Aspect, Clip, Subtitle, Transition, TransitionKind};
+    use crate::timeline::{
+        Aspect, Clip, Subtitle, Transition, TransitionKind, PROJECT_FORMAT_VERSION,
+    };
 
     fn sample_timeline() -> Timeline {
         Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -329,11 +332,13 @@ mod tests {
                     src: "a.webp".into(),
                     duration: 3.0,
                     caption: Some("青溪雪夜".into()),
+                    extra: Default::default(),
                 },
                 Clip {
                     src: "b.webp".into(),
                     duration: 3.0,
                     caption: None,
+                    extra: Default::default(),
                 },
             ],
             transitions: vec![Transition {
@@ -346,6 +351,7 @@ mod tests {
                 end: 3.0,
                 text: "雪夜青溪".into(),
             }],
+            extra: Default::default(),
         }
     }
 
@@ -541,6 +547,7 @@ mod tests {
             return;
         }
         let timeline = Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
             title: "minimal".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -548,10 +555,12 @@ mod tests {
                 src: src.to_string_lossy().into_owned(),
                 duration: 0.5,
                 caption: None,
+                extra: Default::default(),
             }],
             transitions: vec![],
             bgm: None,
             subtitles: vec![],
+            extra: Default::default(),
         };
         let out = dir.join("mini.mp4");
         let result = render(&timeline, &out, true).unwrap();
