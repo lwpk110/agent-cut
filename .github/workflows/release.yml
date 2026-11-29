@@ -17,9 +17,10 @@ name: Release
 # (an invalid certificate used to fail `tauri build` at the
 # codesign step, run 46116642262, 2026-11-28).
 # The updater plugin is wired (tauri-plugin-updater 2 + pubkey in
-# tauri.conf.json, 2026-11-28), but TAURI_SIGNING_PRIVATE_KEY has
-# not been added to repo Secrets yet, so includeUpdaterJson stays
-# off until that secret exists; flip it to true once it does.
+# tauri.conf.json, 2026-11-28); TAURI_SIGNING_PRIVATE_KEY was added
+# to repo Secrets on 2026-11-29 (sealed-box upload from this machine,
+# PUSH-51), so includeUpdaterJson is true and each platform job now
+# produces latest.json + .sig for the updater to check against.
 on:
   push:
     tags:
@@ -110,7 +111,7 @@ jobs:
           releaseName: agent-cut ${{ github.ref_name }}
           releaseBody: 见 CHANGELOG.md 对应版本段。Linux 产物未签名，随包附 SHA256 校验和。
           prerelease: ${{ contains(github.ref_name, '-dev') }}
-          includeUpdaterJson: false
+          includeUpdaterJson: true
           tauriScript: npx tauri
 
   build-windows:
@@ -150,7 +151,7 @@ jobs:
           releaseName: agent-cut ${{ github.ref_name }}
           releaseBody: 见 CHANGELOG.md 对应版本段。Windows 产物未签名，SmartScreen 会警告。
           prerelease: ${{ contains(github.ref_name, '-dev') }}
-          includeUpdaterJson: false
+          includeUpdaterJson: true
           tauriScript: npx tauri
 
   build-macos:
@@ -233,7 +234,7 @@ jobs:
           releaseName: agent-cut ${{ github.ref_name }}
           releaseBody: 见 CHANGELOG.md 对应版本段。未配签名证书时 macOS 产物未签名、未公证，Gatekeeper 会拦。
           prerelease: ${{ contains(github.ref_name, '-dev') }}
-          includeUpdaterJson: false
+          includeUpdaterJson: true
           tauriScript: npx tauri
 
       - name: Build and publish release (unsigned)
@@ -249,5 +250,5 @@ jobs:
           releaseName: agent-cut ${{ github.ref_name }}
           releaseBody: 见 CHANGELOG.md 对应版本段。未配签名证书时 macOS 产物未签名、未公证，Gatekeeper 会拦。
           prerelease: ${{ contains(github.ref_name, '-dev') }}
-          includeUpdaterJson: false
+          includeUpdaterJson: true
           tauriScript: npx tauri

@@ -346,4 +346,14 @@
 - 文件头注释“做十五件事”补为“做十六件事”并加第 16 条，第 15 条改述为“按当前微调步进加减”；e2e 文件头“十二件事”补为“十三件事”并加第 13 条；点击委托注释里的「−0.5s / +0.5s」同步改成「−步进 / +步进」。
 - e2e 新增第 16 项断言（放最后，微调测试之后）：示例时间线经拖拽/换位/移除/复制/转场/批量/分割/缩放/微调后剩 5 个片段（2/1/0.5/2/2 秒）、总时长 6.0 秒，步进改 1 秒后第 2 行按钮文案变「+1s」、第 3 行「−1s」置灰（0.5 ≤ 1），+1s 后时长 1 → 2、总时长 6.0 → 7.0 秒，−1s 改回；步进改 0.1 秒后第 3 行「−0.1s」恢复可用（0.5 > 0.1），+0.1s 后时长 1 → 1.1、总时长 6.0 → 6.1 秒，−0.1s 改回；最后步进恢复 0.5 秒。新测试首跑即通过。
 - 门禁终态：本轮无 Rust 改动，Rust 门禁未重跑；`npm run build`（tsc + vite build）通过；`npm run test:e2e`（16/16）通过。
-- 未做：dev 预发布需再打一次 v0.1.0-dev 把步进选择带进去；真机验证与 `TAURI_SIGNING_PRIVATE_KEY`、`APPLE_CERTIFICATE` 同前。再下一个功能：待定（可考虑字幕批量操作，或转场类型选择）。
+- dev 预发布已再打（本轮核查）：删旧 Release（id 461969769）与 tag 后重打 v0.1.0-dev 到 89303fff，Release run 46211968287 与 CI run 46211934042 均 completed success，Release 为 Pre-release，7 个产物齐全（Linux .deb/.rpm/AppImage、Windows .msi/.exe、macOS .dmg/.app.tar.gz），已含步进选择。注意：两步 DELETE 返回空体时 github.py 会报 JSON 解析 traceback，属 204 正常响应，删没删掉以后续 GET 404 为准，不要因此重复删。
+- 未做：真机验证与 `TAURI_SIGNING_PRIVATE_KEY`、`APPLE_CERTIFICATE` 同前。再下一个功能：待定（可考虑字幕批量操作，或转场类型选择）。
+
+## 自动更新器接通（PUSH-51，2026-11-29）
+
+- `TAURI_SIGNING_PRIVATE_KEY` 已由本机经 sealed-box 加密上传为仓库 Secret：本机 venv 装 PyNaCl 1.6.2（pypi 可下），读仓库 Secrets 公钥（key_id 3380204578043523366），`SealedBox` 加密 `~/.tauri/agent-cut-updater.key` 全文后经 GitHub API PUT，返回 201，GET 核查确认 Secret 存在（created_at 2026-11-29T02:26:05Z）。之前“本机无法代传加密 Secret”的说法已过时——缺的只是 PyNaCl，装上就能传。
+- 工作流四处 `includeUpdaterJson: false` 全部改成 `true`（Linux、Windows、macOS 签名构建、macOS 无签名兜底各一处；文档之前写“三处”是数错了，macOS 有两个 tauri-action 步骤）；文件头注释同步更新；YAML 校验通过。
+- `APPLE_CERTIFICATE`：GET 查无此 Secret（404），仓库 Secrets 列表现仅剩 `TAURI_SIGNING_PRIVATE_KEY` 一个——无效证书 Secret 已不在仓库里（用户此前可能已自行删掉，或从未以该名存入），macOS 任务走无签名兜底即可，无需再决定替换或删除。
+- docs/RELEASE.md 更新器准备第 2、4 步标记完成，「目前状态」段更新为四步全部完成。
+- 门禁终态：本轮无 Rust 与前端代码改动，cargo / npm 门禁未重跑；工作流 YAML 校验通过。
+- 未做：打 tag 发版后检查 Release 里是否产出 `latest.json` 与 `.sig`；真机验证与下一个功能待定（字幕批量操作，或转场类型选择）。
