@@ -1,12 +1,11 @@
 # 移动端（Android / iOS）
 
-## 现状：接线已写好，真机未验证
+## 现状：Android 工程已生成、CI 出 debug APK；真机未验证
 
-移动端媒体选择的代码接线已完成，但**从未在真机或模拟器上跑过**。
-本机是 Linux，没有 Android SDK / Xcode，`cargo tauri android init` /
-`cargo tauri ios init` 都没跑过，`src-tauri/gen/android/` 与
-`src-tauri/gen/ios/` 均不存在。本文件写清：接了什么、怎么验证、
-缺什么。
+- `src-tauri/gen/android/` 已生成（2026-11-29，PUSH-59，`cargo tauri android init --ci`，包名 `com.lwpk110.agent_cut`，Gradle 9.6.1 / AGP 9.3.1 / compileSdk 37 / minSdk 24），并已进仓库；release 工作流的 `build-android` 任务每次发版编一个 arm64 debug APK（`agent-cut_0.1.0_arm64-debug.apk`）上传到 `v0.1.0-dev` Release，见 `docs/RELEASE.md` 的 Android APK 一节。
+- 移动端媒体选择的代码接线已完成，但**从未在真机或模拟器上跑过**。
+- `src-tauri/gen/ios/` 仍不存在（需 macOS + Xcode 才能 `cargo tauri ios init`）。
+- 本机已有 JDK 17、Android SDK（cmdline-tools + platform-tools + platforms;android-34 + build-tools;34.0.0）与 NDK r27c（`~/Android/`），`cargo check -p agent-cut --target aarch64-linux-android` 通过；但本机沙箱禁了 JVM 的直接 TCP，Gradle 发行版与 AGP 依赖在本地下载不到，`tauri android build` 本地会在 gradlew 下载处失败——Android 产物以 CI 的 Release run 为准，见下节“本机 Android 环境与已知限制”。本文件写清：接了什么、怎么验证、缺什么。
 
 ## 接了什么
 
@@ -74,18 +73,15 @@ Android 选择器可能返回 `content://` URI 而不是文件路径。
 
 ### Android
 
-1. 装 Android Studio（含 SDK、NDK）与 JDK 17；设 `ANDROID_HOME` /
-   `NDK_HOME`；装 Rust 的 `aarch64-linux-android` 等 target：
-   `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`。
-2. 在 `apps/agent-cut` 下跑 `cargo tauri android init`（生成
-   `src-tauri/gen/android/`，按提示填包名等；生成物是否进仓库，
-   按 Tauri 官方建议决定）。
+1. 本机环境已就绪（2026-11-29，PUSH-59）：JDK 17（`openjdk-17-jdk-headless`）、Android SDK 在 `~/Android/sdk`（cmdline-tools 13114758 + platform-tools + platforms;android-34 + build-tools;34.0.0）、NDK r27c 在 `~/Android/android-ndk-r27c`；`ANDROID_HOME` / `NDK_HOME` / `JAVA_HOME` 需在构建前导出。Rust target `aarch64-linux-android` 已装。
+2. `gen/android/` 已生成并进仓库，无需再跑 `cargo tauri android init`；若删了重建：`cargo tauri android init --ci --skip-targets-install`（构建时再生的文件不进仓库，见 `docs/RELEASE.md`）。
 3. 连一台 Android 真机（开 USB 调试）或启动模拟器。
 4. `cargo tauri android dev`：打开应用 → 媒体卡片 → 「从手机相册选择」→
    在系统选择器里挑一个视频和一张图片 → 确认界面列出所选文件，
    路径可用；再取消一次，确认返回空列表不报错。
 5. 另测一个点：选一个不在本机存储、只在云端（Google 相册）的项目，
    看返回的是路径还是 `content://`，记录结果。
+6. 快捷验证（不用 dev）：从 `v0.1.0-dev` Release 下载 `agent-cut_0.1.0_arm64-debug.apk`，`adb install` 到 arm64 真机/模拟器，打开能加载示例时间线即可（debug 包未签名，见 `docs/RELEASE.md`）。
 
 ### iOS（仅 macOS 机器）
 
@@ -116,3 +112,38 @@ Android 选择器可能返回 `content://` URI 而不是文件路径。
 - PUSH-35 复查：`copy_mobile_media_to_local`（fs 插件 `app.fs().open`
   + 流式复制）同样跑过 `cargo check -p agent-cut --target
   aarch64-linux-android`，通过，退出码 0。
+- PUSH-59 复查（`gen/android/` 已生成后）：同样命令再次通过，
+  退出码 0。注意 NDK 的 clang 不在默认 PATH 里，须把
+  `~/Android/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin`
+  加进 PATH，否则 `cc-rs` 报 `failed to find tool
+  "aarch64-linux-android-clang"`。
+
+## 本机 Android 环境与已知限制（2026-11-29，PUSH-59）
+
+- 已装：JDK 17（`openjdk-17-jdk-headless`，apt）；Android SDK
+  `~/Android/sdk`（cmdline-tools 13114758 解压到
+  `cmdline-tools/latest`，再装 platform-tools、platforms;android-34、
+  build-tools;34.0.0）；NDK r27c（`~/Android/android-ndk-r27c`，
+  之前轮次已下载）。
+- **JVM 发不出网**：本机沙箱禁了 JVM 进程的直接 TCP（Java
+  socket 直连代理端口会收到沙箱的拦截提示文本而非 HTTP 响应）。
+  已实测三处：`sdkmanager` 安装包时 `doTunneling` 报
+  `NoSuchElementException`；独立 Java 程序 `HttpsURLConnection`
+  到 `dl.google.com` 同样失败；`curl`（同代理、同地址）返回 200。
+  给 JVM 配代理系统属性（`https.proxyHost/Port/User/Password` +
+  `javax.net.ssl.trustStore` 导入出口 CA）也无济于事——拦的是
+  TCP 本身，不是认证或证书。SDK 包最终是 `curl` 下载、
+  `sdkmanager` 只用来列出已装包（读本地仓库信息不走网）。
+- 因此本地 `cargo tauri android build --debug --apk --target
+  aarch64` 会在 gradlew 下载 Gradle 9.6.1 发行版处失败
+  （`org.gradle.wrapper.Download.download` → `HttpsURLConnection`
+  → 同一拦截），Rust 侧在此之前已就绪：Tauri CLI 按 `NDK_HOME`
+  配好了四路 ABI 的 linker（`CARGO_TARGET_*_LINKER` 指向 NDK
+  clang），`cargo check --target aarch64-linux-android` 通过。
+- 结论：**本地不产 APK，CI 产**。GitHub Actions 的 runner 不受
+  本机沙箱限制，`build-android` 任务用 `setup-java` + `setup-android`
+  + `sdkmanager "ndk;27.2.12479018"` 装全套工具链，验证以该任务的
+  Release run 为准。不要在本机反复重试 Gradle 下载——失败点不在
+  配置，在沙箱网络策略；改策略需用户在 Muse 设置里把
+  Direct network protocols 的 `other_tcp` 从 Deny 改为 Ask，
+  该决定留给用户，本轮不追。

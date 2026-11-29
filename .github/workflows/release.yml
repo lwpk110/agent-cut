@@ -21,6 +21,18 @@ name: Release
 # to repo Secrets on 2026-11-29 (sealed-box upload from this machine,
 # PUSH-51), so includeUpdaterJson is true and each platform job now
 # produces latest.json + .sig for the updater to check against.
+# Android (PUSH-59): a separate job builds a DEBUG arm64 APK with
+# `tauri android build` and uploads it to the same Release with
+# `gh release upload`. It runs after build-linux so the Release
+# already exists (tauri-action creates it; uploading to a missing
+# release would fail). Debug first by design: no keystore is
+# configured yet, so the APK is unsigned and installable only via
+# `adb install` / side-loading; a signed release build is P2-5.
+# The APK is NOT part of latest.json — the updater is desktop-only.
+# Known local gap: on this dev machine the sandbox blocks JVM TCP,
+# so Gradle cannot download its distribution or AGP there; the
+# Android job is verified by the CI Release run, not locally
+# (see docs/MOBILE.md).
 on:
   push:
     tags:
@@ -252,3 +264,63 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-dev') }}
           includeUpdaterJson: true
           tauriScript: npx tauri
+
+  build-android:
+    name: Build Android APK (debug, arm64)
+    needs: [verify, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/agent-cut/package-lock.json
+
+      # Installs the Android SDK (cmdline-tools, platform-tools,
+      # platforms;android-34, build-tools) and sets ANDROID_HOME.
+      - name: Install Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK r27c
+        run: |
+          sdkmanager "ndk;27.2.12479018"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Install frontend dependencies
+        working-directory: apps/agent-cut
+        run: npm ci
+
+      # Debug first by design (no keystore configured yet): unsigned
+      # APK, arm64 only. `tauri android build` sets the NDK linkers
+      # itself from NDK_HOME; --apk writes a universal debug APK.
+      # gradlew lands as mode 100644 via the API push (the push
+      # helper cannot set +x), so restore the exec bit first.
+      - name: Restore gradlew exec bit
+        working-directory: apps/agent-cut/src-tauri/gen/android
+        run: chmod +x gradlew
+
+      - name: Build debug APK (arm64)
+        working-directory: apps/agent-cut
+        run: npx tauri android build --debug --apk --target aarch64
+
+      # The Release already exists (build-linux created it via
+      # tauri-action); --clobber overwrites the APK on re-publish.
+      - name: Upload APK to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK=apps/agent-cut/src-tauri/gen/android/app/build/outputs/apk/debug/app-debug.apk
+          test -f "$APK" || { echo "::error::APK not found at $APK"; find apps/agent-cut/src-tauri/gen/android/app/build/outputs -name '*.apk'; exit 1; }
+          cp "$APK" "agent-cut_0.1.0_arm64-debug.apk"
+          gh release upload "${{ github.ref_name }}" "agent-cut_0.1.0_arm64-debug.apk" --clobber

@@ -423,6 +423,16 @@
 - 环境：重启后 Tauri 开发库第 6 次丢失，4 条 `.so` 符号链接已手工补回。
 - 未做：推 PUSH-58、把 v0.1.0-dev 重打到新提交并核查 Release（重点看 macOS job 是否复现失败）；再下一个功能按 Concat 计划 P0 顺序：P0-6 Android APK 进发版流程。
 
+## Android APK 进发版流程（PUSH-59，2026-11-29）
+
+- 本轮先核查远程：PUSH-58 已着陆——最新提交 b48462cc（docs 同步）/ 70c15a92（功能）；Release v0.1.0-dev（target b48462cc，2026-11-29T12:07:37Z 发布）为 Pre-release，共 14 个产物：7 个安装包 + 6 个 `.sig` + `latest.json`——更新器链路持续闭合。
+- 按 Concat 计划 P0-6：`cargo tauri android init --ci --skip-targets-install` 生成 `src-tauri/gen/android/` 并进仓库（Gradle 9.6.1 / AGP 9.3.1 / compileSdk 37 / minSdk 24，包名 `com.lwpk110.agent_cut`）。构建时再生的文件不进仓库：`tauri.settings.gradle`（含本机 cargo registry 绝对路径）、`app/tauri.build.gradle.kts`、`app/tauri.properties`、`app/proguard-tauri.pro`、`app/src/main/assets/tauri.conf.json` 与 `assets/music/*.mp3`（构建时 CLI 按 `bundle.resources` 从仓库 `assets/music/` 重新同步，本地验证 md5 一致）。
+- release 工作流新增 `build-android` 任务（`needs: [verify, build-linux]`，保证 `gh release upload` 时 Release 已存在）：JDK 17 + `setup-android` 装 SDK + `sdkmanager "ndk;27.2.12479018"` → `chmod +x gradlew`（API 推送写死 100644）→ `npx tauri android build --debug --apk --target aarch64` → `gh release upload --clobber` 上传 `agent-cut_0.1.0_arm64-debug.apk`。只编 arm64、未签名 debug 包；APK 不进 `latest.json`。
+- 本机环境：新装 JDK 17 与 Android SDK（cmdline-tools + platform-tools + platforms;android-34 + build-tools;34.0.0），NDK r27c 已有；`cargo check -p agent-cut --target aarch64-linux-android` 通过（NDK clang 目录须进 PATH）。
+- 本机已知限制（已定位到沙箱策略，不是配置问题）：沙箱禁了 JVM 的直接 TCP，`sdkmanager` 与独立 Java 程序到 `dl.google.com` 均在 `doTunneling` 处失败（收到沙箱拦截文本而非 HTTP 响应），`curl` 同代理同地址返回 200；配代理系统属性与信任库均无效。本地 `tauri android build` 在 gradlew 下载 Gradle 发行版处失败，**本地不产 APK，CI 产**；改策略需用户在 Muse 设置里把 `other_tcp` 从 Deny 改为 Ask，该决定留给用户。Tauri 开发库 4 条 `.so` 符号链接第 7 次丢失，已手工补回。
+- 门禁终态：`cargo fmt --check` 通过；`cargo test --workspace` 全过——core 43/43、MCP 18 单元 + 1 stdio、Tauri 15/15；`cargo clippy --workspace --all-targets` 干净；前端未改动，`npm run build` 通过，node 断言 12/12，e2e 20/20；`release.yml` / `ci.yml` YAML 校验通过。
+- 未做：推 PUSH-59、把 v0.1.0-dev 重打到新提交并核查 Release（重点：`build-android` 是否成功、是否出现 `.apk`，macOS job 是否复现 PUSH-57 的失败）；再下一个功能按 Concat 计划：P1-1 命令模型进 core。
+
 ## 文档索引
 
 仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-58 功能清单，共 58 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。

@@ -19,7 +19,7 @@
    - `git tag v0.1.0`
    - `git push origin v0.1.0`
    - 注意：本仓库的推送走 GitHub API 的按功能提交流程，tag 推送前先确认 main 上所有功能都已上库。
-4. CI 跑 `.github/workflows/release.yml`（tag 触发）：先跑 `verify` 任务（fmt、clippy `-D warnings`、`cargo test --workspace`、前端构建），通过后再由 `tauri-action` 在 Linux / Windows / macOS 三台机器上分别打包，产物自动上传到该 tag 的 GitHub Release。三台打包任务共用同一个 tag，`tauri-action` 会复用已创建的 Release，不会重复建。
+4. CI 跑 `.github/workflows/release.yml`（tag 触发）：先跑 `verify` 任务（fmt、clippy `-D warnings`、`cargo test --workspace`、前端构建），通过后再由 `tauri-action` 在 Linux / Windows / macOS 三台机器上分别打包，产物自动上传到该 tag 的 GitHub Release。三台打包任务共用同一个 tag，`tauri-action` 会复用已创建的 Release，不会重复建。Android 另有一路 `build-android` 任务（见下），在 Linux 打包完成后用 `gh release upload` 把 debug APK 追加到同一个 Release。
 5. 在 GitHub Releases 里写发布说明，贴 CHANGELOG 对应段，注明已知未完成与签名状态（未签名时写清楚各平台会有什么警告）。
 
 ## dev 预发布（可覆盖，用于看效果）
@@ -36,7 +36,18 @@
 
 - 桌面：Windows（`.msi` / `.exe`）、macOS（`.dmg` / `.app`）、Linux（AppImage / `.deb` / `.rpm`），用 `cargo tauri build`。
 - 移动端：Android（`cargo tauri android build`）、iOS（`cargo tauri ios build`，仅 macOS 机器）。
-- 打包前必须先装好对应平台的系统依赖和 SDK，Linux 依赖见 `STATUS.md`，移动端目前走 CI，不在本地装全套 SDK。
+- 打包前必须先装好对应平台的系统依赖和 SDK，Linux 依赖见 `STATUS.md`，移动端见 `docs/MOBILE.md`。
+
+## Android APK（debug，2026-11-29，PUSH-59）
+
+`v0.1.0-dev` Release 里除 7 个桌面安装包 + 6 个 `.sig` + `latest.json` 外，还有一个 `agent-cut_0.1.0_arm64-debug.apk`，由 release 工作流的 `build-android` 任务产出：
+
+- 构建命令：`npx tauri android build --debug --apk --target aarch64`（只编 arm64，绝大多数现代 Android 手机都是 arm64；x86_64 / armv7 模拟器暂不支持）。
+- 产物是**未签名 debug 包**（无 keystore，见下节 Android 签名准备清单）：安装需在手机上允许“安装未知应用”，或用 `adb install agent-cut_0.1.0_arm64-debug.apk`；debug 包可与将来签名后的正式包共存（包名同为 `com.lwpk110.agent_cut`，签名不同时覆盖安装会报签名冲突，需先卸载其一）。
+- 任务排在 Linux 打包之后（`needs: [verify, build-linux]`）：`gh release upload` 要求 Release 已存在，Linux 任务先由 `tauri-action` 把 Release 建出来；重发时 `--clobber` 覆盖旧 APK。
+- `gen/android/` 已进仓库（`cargo tauri android init --ci` 生成，Gradle 9.6.1 / AGP 9.3.1 / compileSdk 37 / minSdk 24）；构建时再生的文件不进仓库：`tauri.settings.gradle`（含本机 cargo registry 绝对路径）、`app/tauri.build.gradle.kts`、`app/tauri.properties`、`app/proguard-tauri.pro`、`app/src/main/assets/tauri.conf.json` 与 `assets/music/*.mp3`（构建时由 CLI 按 `tauri.conf.json` 的 `bundle.resources` 从仓库 `assets/music/` 重新同步，本地已验证 md5 一致）。
+- `gradlew` 经 GitHub API 推送后权限位是 100644（推送脚本写死该模式），工作流里先 `chmod +x gradlew` 再构建；本地从仓库重新检出后同样要先恢复执行位。
+- 本机已知限制（见 `docs/MOBILE.md`）：开发沙箱禁了 JVM 的直接 TCP，Gradle 发行版与 AGP 依赖在本地下载不到，`tauri android build` 本地会在 gradlew 下载处失败；Android 产物以 CI 的 Release run 为准，不以本地构建为准。
 
 ## Linux 首次打包实录（2026-11-28，v0.1.0）
 
