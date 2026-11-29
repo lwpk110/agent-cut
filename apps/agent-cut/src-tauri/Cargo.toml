@@ -3,7 +3,7 @@ name = "agent-cut"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "agent-cut Tauri 2 shell: Rust commands for timeline validation and render planning only."
+description = "agent-cut Tauri 2 shell: Rust commands for timeline validation, history-backed editing and render planning."
 
 [lib]
 name = "agent_cut_lib"

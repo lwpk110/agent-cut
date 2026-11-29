@@ -471,7 +471,14 @@
 - 修复：`release.yml` 的上传步骤不再硬编码文件名，改为 `find outputs/apk -name 'app-*-debug.apk'` 找产物（找不到时仍报错并列出全部 `*.apk`），再 `cp` 成 `agent-cut_0.1.0_arm64-debug.apk` 后 `gh release upload --clobber`；这样将来改 `--split-per-abi` 产出 `app-aarch64-debug.apk` 也能用。`docs/RELEASE.md` 补第三次失败记录。
 - 验证：`release.yml` YAML 校验通过；无代码改动，不跑 cargo / npm 门禁。本机无法验证 Android 构建（沙箱禁 JVM 直接 TCP），以 CI 的 `build-android` 任务为准——重打 v0.1.0-dev 后看该 job 是否 success、Release 是否出现 `agent-cut_0.1.0_arm64-debug.apk`（预期 15 个产物）。
 - 未做：核查 PUSH-64 的新 Release run；P1-1 第三步：前端 `main.ts` 的 mutation 逐步改走 core `History`；用户待定：日志 blob 域名审批（两条待审批，2026-11-29 18:29 / 21:27 CST 发起，23:26 轮确认仍未批准）、本机 JVM 直连 TCP 的 `other_tcp` Deny → Ask。
+- 本轮核查结果（2026-11-30 00:26 轮）：PUSH-64 的 Release run 46279349994（head 72df201a）已完成，结论 **success**；CI run 46279292870 同样 success。Release v0.1.0-dev 现为 **15 个产物**，`agent-cut_0.1.0_arm64-debug.apk`（178.9 MB）已在列——Android APK 首次成功进发版，Concat P0 六项全部落地且发版链闭合。
+
+## Tauri 历史命令层（PUSH-65，2026-11-30）
+
+- P1-1 第三步的后端层：`apps/agent-cut/src-tauri/src/lib.rs` 新增 `init_timeline_history` / `apply_timeline_command` / `timeline_undo` / `timeline_redo` 四个命令（命令总数 10 → 14），状态为 Tauri 托管的 `Mutex<Option<History>>`。`apply_timeline_command` 解析一个 core `Command` JSON、经 `History::apply` 执行，一次真改动 = 一步；拒绝的命令与无操作不进栈、时间线与栈都不变；`Batch` 整批原子。返回 `HistoryState`：当前时间线 + 中文提交描述 + `can_undo` / `can_redo` + 栈深，前端据此开关撤销按钮无需二次往返。未初始化先调命令时明确报错“尚未加载时间线”；空栈撤销/重做报错“没有可撤销/重做的操作”，不静默无操作。实现沿用本文件既有模式：可测的纯 `*_impl` 函数 + 只加锁的薄命令层；`src-tauri/Cargo.toml` 描述同步更新。
+- 验证：`cargo fmt --check` 通过；`cargo test --workspace` 全过——core 54/54、MCP 21 单元 + 1 stdio、Tauri 19/19（新增 4 项：未初始化报错、非法 JSON 拒绝且不建历史、重加载清空栈、提交/无操作/拒绝/撤销/重做往返、Batch 原子性）；`cargo clippy --workspace --all-targets` 干净；前端未改动，`npm run build` 通过，node 断言 12/12，e2e 20/20。本轮 Tauri 开发库未丢失（`~/.tauri-libs/` 22 个链接仍在），无需恢复脚本。
+- 未做：前端 `main.ts` 的 mutation 改走这四个命令（PUSH-66 候选，先迁片段类操作：增/删/移/复制/分割/改时长/批量/缩放/微调/拖拽；字幕增删改与标题/比例/帧率不在 Command 枚举内，需另议——是扩命令还是保留本地编辑）；用户待定：日志 blob 域名审批（两条待审批）、本机 JVM 直连 TCP 的 `other_tcp` Deny → Ask。
 
 ## 文档索引
 
-仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-64 功能清单，共 64 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。
+仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-65 功能清单，共 65 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。

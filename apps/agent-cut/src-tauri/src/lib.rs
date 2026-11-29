@@ -1,8 +1,19 @@
 //! Tauri 2 shell for agent-cut.
 //!
-//! Ten commands:
+//! Fourteen commands:
 //! - `get_timeline`: parse a timeline JSON string and return it normalised.
 //! - `validate_timeline`: check a timeline and return errors, if any.
+//! - `init_timeline_history`: load a timeline into the editing
+//!   history (core `History`), discarding previous undo/redo.
+//! - `apply_timeline_command`: apply one core `Command` JSON
+//!   through the history — one real change is one undo step;
+//!   a rejected command or a no-op leaves the timeline and
+//!   the stack untouched.
+//! - `timeline_undo` / `timeline_redo`: step the history back
+//!   / forward, returning the current timeline plus undo/redo
+//!   availability. (P1-1 step 3: the frontend's mutations move
+//!   to these commands, one group at a time; the JS snapshot
+//!   stack stays until the last group moves.)
 //! - `plan_render`: return the ffmpeg argv that *would* render it.
 //! - `render_timeline`: run the render and verify the output with
 //!   ffprobe, but only when `confirm` is `true`.
@@ -37,6 +48,7 @@ use agent_cut_core::media::{IndexReport, MediaItem, MediaKind, MediaLibrary};
 use agent_cut_core::render::plan_ffmpeg;
 use agent_cut_core::render_exec::{render, RenderResult};
 use agent_cut_core::timeline::{Timeline, TimelineError};
+use agent_cut_core::{Command, History};
 use serde::Serialize;
 use std::sync::Mutex;
 use tauri::Manager;
@@ -84,6 +96,117 @@ fn validate_timeline(json: String) -> ValidationResult {
             shot_list: vec![],
         },
     }
+}
+
+/// What the frontend needs after every history step: the
+/// current timeline plus undo/redo availability, so the
+/// buttons can enable/disable without a second round trip.
+/// `description` is the one-line Chinese summary of the last
+/// applied command, if this step applied one.
+#[derive(Debug, Clone, Serialize)]
+pub struct HistoryState {
+    pub timeline: Timeline,
+    pub description: Option<String>,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+}
+
+fn history_state(history: &History, description: Option<String>) -> HistoryState {
+    HistoryState {
+        timeline: history.current().clone(),
+        description,
+        can_undo: history.can_undo(),
+        can_redo: history.can_redo(),
+        undo_depth: history.undo_depth(),
+        redo_depth: history.redo_depth(),
+    }
+}
+
+fn require_history(history: &mut Option<History>) -> Result<&mut History, String> {
+    history
+        .as_mut()
+        .ok_or_else(|| "尚未加载时间线，请先调用 init_timeline_history".to_string())
+}
+
+/// Load a timeline into the editing history, discarding any
+/// previous history. Plain function so tests can call it
+/// without a Tauri `State` handle; the command below only
+/// adds the lock.
+fn init_timeline_history_impl(
+    history: &mut Option<History>,
+    json: &str,
+) -> Result<HistoryState, String> {
+    let timeline = Timeline::from_json(json).map_err(|e: TimelineError| e.to_string())?;
+    let fresh = History::new(timeline);
+    let state = history_state(&fresh, None);
+    *history = Some(fresh);
+    Ok(state)
+}
+
+/// Apply one core command through the history (P1-1 step 3):
+/// one real change is one undo step; a rejected command or a
+/// no-op leaves the timeline and the stack untouched. Plain
+/// function; the command below only adds the lock.
+fn apply_timeline_command_impl(
+    history: &mut Option<History>,
+    command_json: &str,
+) -> Result<HistoryState, String> {
+    let history = require_history(history)?;
+    let command = Command::from_json(command_json).map_err(|e| e.to_string())?;
+    let commit = history.apply(command).map_err(|e| e.to_string())?;
+    Ok(history_state(history, commit.map(|c| c.description)))
+}
+
+fn timeline_undo_impl(history: &mut Option<History>) -> Result<HistoryState, String> {
+    let history = require_history(history)?;
+    if !history.undo() {
+        return Err("没有可撤销的操作".to_string());
+    }
+    Ok(history_state(history, None))
+}
+
+fn timeline_redo_impl(history: &mut Option<History>) -> Result<HistoryState, String> {
+    let history = require_history(history)?;
+    if !history.redo() {
+        return Err("没有可重做的操作".to_string());
+    }
+    Ok(history_state(history, None))
+}
+
+#[tauri::command]
+fn init_timeline_history(
+    json: String,
+    history: tauri::State<'_, Mutex<Option<History>>>,
+) -> Result<HistoryState, String> {
+    let mut history = history.lock().map_err(|e| format!("历史记录锁失败: {e}"))?;
+    init_timeline_history_impl(&mut history, &json)
+}
+
+#[tauri::command]
+fn apply_timeline_command(
+    command: String,
+    history: tauri::State<'_, Mutex<Option<History>>>,
+) -> Result<HistoryState, String> {
+    let mut history = history.lock().map_err(|e| format!("历史记录锁失败: {e}"))?;
+    apply_timeline_command_impl(&mut history, &command)
+}
+
+#[tauri::command]
+fn timeline_undo(
+    history: tauri::State<'_, Mutex<Option<History>>>,
+) -> Result<HistoryState, String> {
+    let mut history = history.lock().map_err(|e| format!("历史记录锁失败: {e}"))?;
+    timeline_undo_impl(&mut history)
+}
+
+#[tauri::command]
+fn timeline_redo(
+    history: tauri::State<'_, Mutex<Option<History>>>,
+) -> Result<HistoryState, String> {
+    let mut history = history.lock().map_err(|e| format!("历史记录锁失败: {e}"))?;
+    timeline_redo_impl(&mut history)
 }
 
 #[tauri::command]
@@ -260,9 +383,14 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Mutex::new(MediaLibrary::new()))
+        .manage(Mutex::new(Option::<History>::None))
         .invoke_handler(tauri::generate_handler![
             get_timeline,
             validate_timeline,
+            init_timeline_history,
+            apply_timeline_command,
+            timeline_undo,
+            timeline_redo,
             plan_render,
             render_timeline,
             add_media_root,
@@ -334,6 +462,126 @@ mod tests {
         assert_eq!(argv.first().map(String::as_str), Some("ffmpeg"));
         assert!(argv.iter().any(|a| a == "out.mp4"));
         assert!(plan_render(INVALID_JSON.to_string(), "out.mp4".to_string()).is_err());
+    }
+
+    const HISTORY_JSON: &str = r#"{"title": "test", "aspect": "9:16", "fps": 30, "clips": [{"src": "a.webp", "duration": 3}, {"src": "b.webp", "duration": 3}], "transitions": [{"type": "cross-fade", "duration": 0.5}], "bgm": null, "subtitles": [{"start": 0, "end": 3, "text": "雪夜青溪"}]}"#;
+
+    #[test]
+    fn history_commands_need_init_first() {
+        let mut history: Option<History> = None;
+        for result in [
+            apply_timeline_command_impl(
+                &mut history,
+                r#"{"op": "add_clip", "src": "c.webp", "duration": 2}"#,
+            ),
+            timeline_undo_impl(&mut history),
+            timeline_redo_impl(&mut history),
+        ] {
+            let err = result.unwrap_err();
+            assert!(err.contains("尚未加载时间线"), "error was: {err}");
+        }
+    }
+
+    #[test]
+    fn history_init_rejects_invalid_json_and_resets() {
+        let mut history: Option<History> = None;
+        assert!(init_timeline_history_impl(&mut history, INVALID_JSON).is_err());
+        assert!(history.is_none());
+
+        let state = init_timeline_history_impl(&mut history, HISTORY_JSON).unwrap();
+        assert_eq!(state.timeline.clips.len(), 2);
+        assert!(!state.can_undo);
+        assert_eq!(state.undo_depth, 0);
+        // One commit, then re-init discards the stack.
+        apply_timeline_command_impl(
+            &mut history,
+            r#"{"op": "add_clip", "src": "c.webp", "duration": 2}"#,
+        )
+        .unwrap();
+        let state = init_timeline_history_impl(&mut history, HISTORY_JSON).unwrap();
+        assert_eq!(state.timeline.clips.len(), 2);
+        assert!(!state.can_undo);
+        assert_eq!(state.undo_depth, 0);
+        assert_eq!(state.redo_depth, 0);
+    }
+
+    #[test]
+    fn history_apply_undo_redo_round_trip() {
+        let mut history: Option<History> = None;
+        let state = init_timeline_history_impl(&mut history, HISTORY_JSON).unwrap();
+        assert_eq!(state.redo_depth, 0);
+
+        // Real change: one undo step, Chinese description.
+        let state = apply_timeline_command_impl(
+            &mut history,
+            r#"{"op": "add_clip", "src": "c.webp", "duration": 2}"#,
+        )
+        .unwrap();
+        assert_eq!(state.timeline.clips.len(), 3);
+        assert!(state.description.as_deref().unwrap().contains("c.webp"));
+        assert!(state.can_undo);
+        assert_eq!(state.undo_depth, 1);
+
+        // No-op: same transition type — no commit, no new step.
+        let state = apply_timeline_command_impl(
+            &mut history,
+            r#"{"op": "set_transition_type", "index": 0, "type": "cross-fade"}"#,
+        )
+        .unwrap();
+        assert!(state.description.is_none());
+        assert_eq!(state.undo_depth, 1);
+
+        // Rejected: out-of-range index — error, timeline and stack untouched.
+        let err = apply_timeline_command_impl(&mut history, r#"{"op": "remove_clip", "index": 9}"#)
+            .unwrap_err();
+        assert!(err.contains("remove_clip"), "error was: {err}");
+        let state = apply_timeline_command_impl(
+            &mut history,
+            r#"{"op": "set_clip_duration", "index": 0, "duration": 4}"#,
+        )
+        .unwrap();
+        assert_eq!(state.undo_depth, 2);
+
+        // Undo twice, redo twice; empty undo/redo are errors,
+        // not silent no-ops.
+        let state = timeline_undo_impl(&mut history).unwrap();
+        assert!((state.timeline.clips[0].duration - 3.0).abs() < 1e-9);
+        assert!(state.can_redo);
+        let state = timeline_undo_impl(&mut history).unwrap();
+        assert_eq!(state.timeline.clips.len(), 2);
+        assert!(!state.can_undo);
+        assert!(timeline_undo_impl(&mut history)
+            .unwrap_err()
+            .contains("没有可撤销"));
+        let state = timeline_redo_impl(&mut history).unwrap();
+        assert_eq!(state.timeline.clips.len(), 3);
+        let state = timeline_redo_impl(&mut history).unwrap();
+        assert!((state.timeline.clips[0].duration - 4.0).abs() < 1e-9);
+        assert!(!state.can_redo);
+        assert!(timeline_redo_impl(&mut history)
+            .unwrap_err()
+            .contains("没有可重做"));
+    }
+
+    #[test]
+    fn history_batch_apply_is_atomic() {
+        let mut history: Option<History> = None;
+        init_timeline_history_impl(&mut history, HISTORY_JSON).unwrap();
+        let err = apply_timeline_command_impl(
+            &mut history,
+            r#"{"op": "batch", "commands": [{"op": "add_clip", "src": "c.webp", "duration": 2}, {"op": "remove_clip", "index": 99}]}"#,
+        )
+        .unwrap_err();
+        assert!(!err.is_empty());
+        // Nothing applied, no undo step: the next real change is
+        // still depth 1 on a 2-clip timeline.
+        let state = apply_timeline_command_impl(
+            &mut history,
+            r#"{"op": "set_clip_duration", "index": 0, "duration": 4}"#,
+        )
+        .unwrap();
+        assert_eq!(state.timeline.clips.len(), 2);
+        assert_eq!(state.undo_depth, 1);
     }
 
     #[test]
