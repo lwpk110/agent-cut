@@ -405,3 +405,7 @@
 - 未知字段不再丢弃：Rust 侧 `Timeline` 与 `Clip` 各加 `#[serde(flatten)] extra: serde_json::Map`，解析收进、序列化原样写回；前端 `parseTimeline` 把未知顶层字段与未知 clip 字段收进 `extra`，`serializeTimeline` 写回（顶层首字段即版本号）；校验仍严格拒绝非法值。复制/分割片段用对象展开，未知 clip 字段自动跟随；内置示例时间线自带版本 1。
 - 门禁终态：`cargo fmt --check` 通过；`cargo clippy -p agent-cut-core -p agent-cut-mcp --all-targets` 干净；`cargo test -p agent-cut-core` 38/38（新增 4 项：缺失版本默认 1、版本 1 加载、版本 2/0 拒绝、未知字段往返保留）；`cargo test -p agent-cut-mcp` 14 单元 + 1 stdio 通过；前端 node 断言 `npm run test:timeline` 10/10（新文件 `apps/agent-cut/e2e/timeline-format.mjs`，直接 import `src/timeline.ts`）；`npm run build`（tsc + vite build）通过；`npm run test:e2e` 19/19 通过。
 - 未做：推 PUSH-56、把 v0.1.0-dev 重打到新提交并核查 Release；再下一个功能按 Concat 计划 P0 顺序：P0-4 转场类型选择（cross-fade / fade-black / fade-white / wipe）。
+
+## 文档索引
+
+仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-56 功能清单，共 56 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。

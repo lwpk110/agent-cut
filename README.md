@@ -34,7 +34,7 @@ Rust 核心（crates/agent-cut-core）
 ```
 
 打包：Tauri 2。一套 Rust + Web 前端代码，打包 Windows、macOS、Linux、Android、iOS 五端。
-前端是 React + TypeScript + Vite，后端是 Rust。
+前端是原生 HTML/CSS/TypeScript（无框架）+ Vite，后端是 Rust。
 
 ## 用户控制权原则
 
@@ -67,14 +67,16 @@ Rust 核心（crates/agent-cut-core）
 ## 仓库结构
 
 ```
-agent-cut-work/
+agent-cut/
   README.md
   Cargo.toml                  # workspace
   crates/agent-cut-core/      # Rust 核心：timeline / render / media
-  apps/agent-cut/             # Tauri 2 应用：src-tauri + React/TS 前端
+  apps/agent-cut/             # Tauri 2 应用：src-tauri + 原生 HTML/CSS/TS 前端（无框架）
   config/llm.example.toml     # 大模型配置示例（无真实 key）
   skills/                     # Agent skill：rea / grill / tdd / video-edit / media-search / llm-config
   docs/ARCHITECTURE.md
+  docs/research/              # 第三方项目研究（Concat / CLI-Anything）
+  docs/history/               # 每功能一份 PUSH 清单
   .github/workflows/ci.yml
 ```
 
