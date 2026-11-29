@@ -95,6 +95,68 @@ impl Tick {
     pub fn saturating_sub(self, other: Tick) -> Tick {
         Tick(self.0.saturating_sub(other.0))
     }
+
+    /// Exact half, truncating toward zero on odd tick counts
+    /// (used by split: two halves of an odd tick count lose
+    /// one tick, 0.1 µs — invisible, and validation still holds).
+    pub fn half(self) -> Tick {
+        Tick(self.0 / 2)
+    }
+}
+
+impl std::iter::Sum for Tick {
+    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+        iter.fold(Tick::ZERO, |acc, t| acc + t)
+    }
+}
+
+/// Serde adapter: a `Tick` field reads and writes as decimal
+/// seconds (`f64`) in timeline.json, so old files load unchanged
+/// and the wire format never sees raw tick counts. A non-finite
+/// or out-of-range number is a parse error, not a silent clamp.
+pub mod tick_seconds {
+    use super::Tick;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(tick: &Tick, serializer: S) -> Result<S::Ok, S::Error> {
+        tick.to_seconds().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Tick, D::Error> {
+        let secs = f64::deserialize(deserializer)?;
+        Tick::try_from_seconds(secs).ok_or_else(|| {
+            serde::de::Error::custom(format!("时间秒数必须有限且在可表示范围内，得到 {secs}"))
+        })
+    }
+}
+
+/// Same as [`tick_seconds`], for `Option<Tick>` fields
+/// (e.g. `Command::SetSubtitle`'s partial `start` / `end`).
+pub mod tick_seconds_opt {
+    use super::Tick;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        value: &Option<Tick>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(tick) => serializer.serialize_some(&tick.to_seconds()),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Tick>, D::Error> {
+        let secs: Option<f64> = Option::deserialize(deserializer)?;
+        match secs {
+            Some(secs) => Tick::try_from_seconds(secs).map(Some).ok_or_else(|| {
+                serde::de::Error::custom(format!("时间秒数必须有限且在可表示范围内，得到 {secs}"))
+            }),
+            None => Ok(None),
+        }
+    }
 }
 
 impl Add for Tick {
@@ -236,10 +298,55 @@ mod tests {
         assert_eq!(serde_json::from_str::<Tick>("8000000").unwrap(), t);
     }
 
-    // `Iterator::sum` for `[Tick; N]` used in the tests above.
-    impl std::iter::Sum for Tick {
-        fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
-            iter.fold(Tick::ZERO, |acc, t| acc + t)
+    #[test]
+    fn half_truncates_odd_ticks() {
+        assert_eq!(Tick::from_seconds(3.0).half(), Tick::from_seconds(1.5));
+        assert_eq!(Tick(3).half(), Tick(1));
+    }
+
+    #[test]
+    fn tick_seconds_adapter_roundtrips_decimals() {
+        // The adapter is what timeline.json fields use: decimal
+        // seconds on the wire, exact ticks inside.
+        #[derive(Serialize, Deserialize, PartialEq, Debug)]
+        struct Holder {
+            #[serde(with = "super::tick_seconds")]
+            t: Tick,
         }
+        let h = Holder {
+            t: Tick::from_seconds(0.8),
+        };
+        assert_eq!(serde_json::to_string(&h).unwrap(), r#"{"t":0.8}"#);
+        assert_eq!(
+            serde_json::from_str::<Holder>(r#"{"t":3}"#).unwrap(),
+            Holder {
+                t: Tick::from_seconds(3.0)
+            }
+        );
+        // Non-finite input is a parse error, not a silent value.
+        assert!(serde_json::from_str::<Holder>(r#"{"t":1e400}"#).is_err());
+    }
+
+    #[test]
+    fn tick_seconds_opt_adapter_handles_missing_fields() {
+        #[derive(Serialize, Deserialize, PartialEq, Debug)]
+        struct Holder {
+            #[serde(default, with = "super::tick_seconds_opt")]
+            start: Option<Tick>,
+        }
+        assert_eq!(
+            serde_json::from_str::<Holder>(r#"{"start": 1.5}"#).unwrap(),
+            Holder {
+                start: Some(Tick::from_seconds(1.5))
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Holder>(r#"{}"#).unwrap(),
+            Holder { start: None }
+        );
+        assert_eq!(
+            serde_json::to_string(&Holder { start: None }).unwrap(),
+            r#"{"start":null}"#
+        );
     }
 }

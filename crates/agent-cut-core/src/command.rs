@@ -20,8 +20,8 @@
 //! `validate`, and the caller fixes it — nothing is silently
 //! rewritten); split cuts at the exact midpoint with the same
 //! src and caption; scale multiplies clip durations and
-//! subtitle bounds by the same factor, rounded to 0.1 s.
-//! Bounds and value errors are reported, never clamped.
+//! subtitle bounds by the same factor, rounding to the nearest
+//! tick. Bounds and value errors are reported, never clamped.
 //!
 //! The set is complete for the frontend: every edit the UI
 //! offers has a command, including clip captions, subtitles
@@ -35,13 +35,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::tick::{tick_seconds, tick_seconds_opt, Tick};
 use crate::timeline::{Aspect, Bgm, Clip, Subtitle, Timeline, TransitionKind};
-
-/// Round to 0.1 s, the display and batch-edit precision used
-/// by the frontend (avoids float tails like 0.8000000119).
-fn round1(value: f64) -> f64 {
-    (value * 10.0).round() / 10.0
-}
 
 /// One timeline edit, as data.
 ///
@@ -54,7 +49,8 @@ pub enum Command {
     /// Append a clip at the end of the timeline.
     AddClip {
         src: String,
-        duration: f64,
+        #[serde(with = "tick_seconds")]
+        duration: Tick,
         #[serde(default)]
         caption: Option<String>,
     },
@@ -67,7 +63,11 @@ pub enum Command {
     /// Split the clip at `index` into two exact halves.
     SplitClip { index: usize },
     /// Set one clip's duration.
-    SetClipDuration { index: usize, duration: f64 },
+    SetClipDuration {
+        index: usize,
+        #[serde(with = "tick_seconds")]
+        duration: Tick,
+    },
     /// Set one clip's caption (`null` clears it).
     SetClipCaption {
         index: usize,
@@ -75,9 +75,16 @@ pub enum Command {
         caption: Option<String>,
     },
     /// Set every clip to the same duration.
-    SetAllClipDurations { duration: f64 },
+    SetAllClipDurations {
+        #[serde(with = "tick_seconds")]
+        duration: Tick,
+    },
     /// Set one transition's duration.
-    SetTransitionDuration { index: usize, duration: f64 },
+    SetTransitionDuration {
+        index: usize,
+        #[serde(with = "tick_seconds")]
+        duration: Tick,
+    },
     /// Set one transition's kind (`cross-fade`, `fade-black`,
     /// `fade-white`, `wipe-left`, `wipe-right`, `dissolve`;
     /// the legacy `fade` still parses as cross-fade).
@@ -88,8 +95,10 @@ pub enum Command {
     },
     /// Append a subtitle.
     AddSubtitle {
-        start: f64,
-        end: f64,
+        #[serde(with = "tick_seconds")]
+        start: Tick,
+        #[serde(with = "tick_seconds")]
+        end: Tick,
         #[serde(default)]
         text: String,
     },
@@ -99,10 +108,10 @@ pub enum Command {
     /// in the JSON change (`start` / `end` / `text`).
     SetSubtitle {
         index: usize,
-        #[serde(default)]
-        start: Option<f64>,
-        #[serde(default)]
-        end: Option<f64>,
+        #[serde(default, with = "tick_seconds_opt")]
+        start: Option<Tick>,
+        #[serde(default, with = "tick_seconds_opt")]
+        end: Option<Tick>,
         #[serde(default)]
         text: Option<String>,
     },
@@ -117,10 +126,14 @@ pub enum Command {
     /// there is no BGM.
     SetBgmVolume { volume: f64 },
     /// Multiply every clip duration and subtitle bound by
-    /// `factor`, rounded to 0.1 s.
+    /// `factor`, rounding to the nearest tick (no more 0.1 s
+    /// rounding: tick arithmetic is exact).
     ScaleClips { factor: f64 },
     /// Shift every subtitle by `seconds` (positive = later).
-    ShiftSubtitles { seconds: f64 },
+    ShiftSubtitles {
+        #[serde(with = "tick_seconds")]
+        seconds: Tick,
+    },
     /// Set (or replace) the background music.
     SetBgm {
         src: String,
@@ -217,7 +230,7 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             if src.trim().is_empty() {
                 return Err(reject("add_clip: src 不能为空"));
             }
-            if !duration.is_finite() || *duration <= 0.0 {
+            if !duration.is_positive() {
                 return Err(reject(format!(
                     "add_clip: duration 必须大于 0，得到 {duration}"
                 )));
@@ -228,7 +241,7 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
                 caption: caption.clone(),
                 extra: Default::default(),
             });
-            Ok(format!("添加片段 {src}（{duration:.1}s）"))
+            Ok(format!("添加片段 {src}（{duration}）"))
         }
         Command::RemoveClip { index } => {
             let _ = clip_at(timeline, *index, "remove_clip")?;
@@ -254,7 +267,7 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
         }
         Command::SplitClip { index } => {
             let _ = clip_at(timeline, *index, "split_clip")?;
-            let half = timeline.clips[*index].duration / 2.0;
+            let half = timeline.clips[*index].duration.half();
             timeline.clips[*index].duration = half;
             let mut second = timeline.clips[*index].clone();
             second.duration = half;
@@ -264,7 +277,7 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
         Command::SetClipDuration { index, duration } => {
             let _ = clip_at(timeline, *index, "set_clip_duration")?;
             timeline.clips[*index].duration = *duration;
-            Ok(format!("第 {} 个片段时长设为 {duration:.1}s", index + 1))
+            Ok(format!("第 {} 个片段时长设为 {duration}", index + 1))
         }
         Command::SetClipCaption { index, caption } => {
             let _ = clip_at(timeline, *index, "set_clip_caption")?;
@@ -275,7 +288,7 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             })
         }
         Command::SetAllClipDurations { duration } => {
-            if !duration.is_finite() || *duration <= 0.0 {
+            if !duration.is_positive() {
                 return Err(reject(format!(
                     "set_all_clip_durations: duration 必须大于 0，得到 {duration}"
                 )));
@@ -283,7 +296,7 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             for clip in timeline.clips.iter_mut() {
                 clip.duration = *duration;
             }
-            Ok(format!("全部片段时长设为 {duration:.1}s"))
+            Ok(format!("全部片段时长设为 {duration}"))
         }
         Command::SetTransitionDuration { index, duration } => {
             if *index >= timeline.transitions.len() {
@@ -293,7 +306,7 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
                 )));
             }
             timeline.transitions[*index].duration = *duration;
-            Ok(format!("第 {} 个转场时长设为 {duration:.1}s", index + 1))
+            Ok(format!("第 {} 个转场时长设为 {duration}", index + 1))
         }
         Command::SetTransitionType { index, kind } => {
             if *index >= timeline.transitions.len() {
@@ -306,7 +319,7 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             Ok(format!("第 {} 个转场类型设为 {:?}", index + 1, kind))
         }
         Command::AddSubtitle { start, end, text } => {
-            if !start.is_finite() || !end.is_finite() || start >= end {
+            if start >= end {
                 return Err(reject(format!(
                     "add_subtitle: 需要 0 <= start < end，得到 {start}..{end}"
                 )));
@@ -316,7 +329,7 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
                 end: *end,
                 text: text.clone(),
             });
-            Ok(format!("添加字幕 {start:.1}–{end:.1}s"))
+            Ok(format!("添加字幕 {start}–{end}"))
         }
         Command::RemoveSubtitle { index } => {
             if *index >= timeline.subtitles.len() {
@@ -327,7 +340,7 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             }
             let removed = timeline.subtitles.remove(*index);
             Ok(format!(
-                "删除第 {} 条字幕 {start:.1}–{end:.1}s",
+                "删除第 {} 条字幕 {start}–{end}",
                 index + 1,
                 start = removed.start,
                 end = removed.end
@@ -390,12 +403,12 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
                     "scale_clips: factor 必须大于 0，得到 {factor}"
                 )));
             }
-            let scaled: Vec<f64> = timeline
+            let scaled: Vec<Tick> = timeline
                 .clips
                 .iter()
-                .map(|c| round1(c.duration * factor))
+                .map(|c| c.duration.scale(*factor))
                 .collect();
-            if scaled.iter().any(|d| *d <= 0.0) {
+            if scaled.iter().any(|d| !d.is_positive()) {
                 return Err(reject(
                     "scale_clips: 缩放后有片段时长会变成 0 秒，请用更大的倍数",
                 ));
@@ -404,23 +417,24 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
                 clip.duration = duration;
             }
             for sub in timeline.subtitles.iter_mut() {
-                sub.start = round1(sub.start * factor);
-                sub.end = round1(sub.end * factor);
+                sub.start = sub.start.scale(*factor);
+                sub.end = sub.end.scale(*factor);
             }
             Ok(format!("全部片段按 ×{factor} 缩放"))
         }
         Command::ShiftSubtitles { seconds } => {
-            if !seconds.is_finite() || *seconds == 0.0 {
-                return Err(reject("shift_subtitles: seconds 必须是非零有限数"));
+            if seconds.is_zero() {
+                return Err(reject("shift_subtitles: seconds 不能为 0"));
             }
             if timeline.subtitles.is_empty() {
                 return Err(reject("shift_subtitles: 暂无字幕可平移"));
             }
             for sub in timeline.subtitles.iter_mut() {
-                sub.start = round1(sub.start + seconds);
-                sub.end = round1(sub.end + seconds);
+                sub.start = sub.start.saturating_add(*seconds);
+                sub.end = sub.end.saturating_add(*seconds);
             }
-            Ok(format!("全部字幕平移 {seconds:+.1}s"))
+            let sign = if seconds.is_positive() { "+" } else { "" };
+            Ok(format!("全部字幕平移 {sign}{seconds}"))
         }
         Command::SetBgm { src, volume } => {
             if src.trim().is_empty() {
@@ -581,25 +595,25 @@ mod tests {
             clips: vec![
                 Clip {
                     src: "a.webp".into(),
-                    duration: 3.0,
+                    duration: Tick::from_seconds(3.0),
                     caption: Some("青溪雪夜".into()),
                     extra: Default::default(),
                 },
                 Clip {
                     src: "b.webp".into(),
-                    duration: 3.0,
+                    duration: Tick::from_seconds(3.0),
                     caption: None,
                     extra: Default::default(),
                 },
             ],
             transitions: vec![Transition {
                 kind: TransitionKind::CrossFade,
-                duration: 0.5,
+                duration: Tick::from_seconds(0.5),
             }],
             bgm: None,
             subtitles: vec![Subtitle {
-                start: 0.0,
-                end: 3.0,
+                start: Tick::ZERO,
+                end: Tick::from_seconds(3.0),
                 text: "雪夜青溪".into(),
             }],
             extra: Default::default(),
@@ -613,7 +627,7 @@ mod tests {
             &mut t,
             Command::AddClip {
                 src: "c.webp".into(),
-                duration: 2.0,
+                duration: Tick::from_seconds(2.0),
                 caption: None,
             },
         )
@@ -655,7 +669,7 @@ mod tests {
             &mut t,
             Command::SetClipDuration {
                 index: 0,
-                duration: 0.0
+                duration: Tick::ZERO
             }
         )
         .is_err());
@@ -664,7 +678,7 @@ mod tests {
             &mut t,
             Command::SetClipDuration {
                 index: 0,
-                duration: 0.5
+                duration: Tick::from_seconds(0.5)
             }
         )
         .is_err());
@@ -673,7 +687,7 @@ mod tests {
             &mut t,
             Command::AddClip {
                 src: "  ".into(),
-                duration: 1.0,
+                duration: Tick::from_seconds(1.0),
                 caption: None
             }
         )
@@ -713,7 +727,7 @@ mod tests {
                 commands: vec![
                     Command::AddClip {
                         src: "c.webp".into(),
-                        duration: 2.0,
+                        duration: Tick::from_seconds(2.0),
                         caption: None,
                     },
                     Command::RemoveClip { index: 99 },
@@ -731,7 +745,7 @@ mod tests {
                     Command::DuplicateClip { index: 0 },
                     Command::SetClipDuration {
                         index: 2,
-                        duration: 4.0,
+                        duration: Tick::from_seconds(4.0),
                     },
                 ],
             },
@@ -739,7 +753,7 @@ mod tests {
         .unwrap()
         .expect("batch commits");
         assert_eq!(t.clips.len(), 3);
-        assert!((t.clips[2].duration - 4.0).abs() < 1e-9);
+        assert_eq!(t.clips[2].duration, Tick::from_seconds(4.0));
         assert!(commit.description.contains("复制"));
     }
 
@@ -748,10 +762,51 @@ mod tests {
         let mut t = base_timeline();
         // 3s clips, subtitle 0..3, total 5.5.
         apply(&mut t, Command::ScaleClips { factor: 0.5 }).unwrap();
-        assert!((t.clips[0].duration - 1.5).abs() < 1e-9);
-        assert!((t.subtitles[0].end - 1.5).abs() < 1e-9);
+        assert_eq!(t.clips[0].duration, Tick::from_seconds(1.5));
+        assert_eq!(t.subtitles[0].end, Tick::from_seconds(1.5));
         // The old float-noise case: 1.5s displayed as 0.8s is gone.
-        assert!((t.total_duration() - 2.5).abs() < 1e-9);
+        assert_eq!(t.total_duration(), Tick::from_seconds(2.5));
+    }
+
+    #[test]
+    fn scale_by_a_third_and_shift_by_tenths_are_exact() {
+        // 3s × 1/3 = 1s exactly in ticks.
+        let mut t = base_timeline();
+        apply(&mut t, Command::ScaleClips { factor: 1.0 / 3.0 }).unwrap();
+        assert_eq!(t.clips[0].duration, Tick::from_seconds(1.0));
+        assert_eq!(t.subtitles[0].end, Tick::from_seconds(1.0));
+        // Shift by 0.1 eight times: exactly 0.8 in ticks, while
+        // f64 would have drifted to 0.7999999999999999.
+        let mut t = base_timeline();
+        for _ in 0..8 {
+            apply(
+                &mut t,
+                Command::ShiftSubtitles {
+                    seconds: Tick::from_seconds(0.1),
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(t.subtitles[0].start, Tick::from_seconds(0.8));
+        assert_eq!(t.subtitles[0].end, Tick::from_seconds(3.8));
+    }
+
+    #[test]
+    fn command_json_keeps_decimal_seconds() {
+        // The MCP/JSON contract is unchanged: decimal seconds on
+        // the wire, exact ticks inside.
+        let cmd = Command::AddClip {
+            src: "a.webp".into(),
+            duration: Tick::from_seconds(0.8),
+            caption: None,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert!(json.contains("\"duration\":0.8"), "{json}");
+        let back = Command::from_json(&json).unwrap();
+        assert!(matches!(
+            back,
+            Command::AddClip { duration, .. } if duration == Tick::from_seconds(0.8)
+        ));
     }
 
     #[test]
@@ -759,10 +814,10 @@ mod tests {
         let mut t = base_timeline();
         apply(&mut t, Command::SplitClip { index: 0 }).unwrap();
         assert_eq!(t.clips.len(), 3);
-        assert!((t.clips[0].duration - 1.5).abs() < 1e-9);
-        assert!((t.clips[1].duration - 1.5).abs() < 1e-9);
+        assert_eq!(t.clips[0].duration, Tick::from_seconds(1.5));
+        assert_eq!(t.clips[1].duration, Tick::from_seconds(1.5));
         assert_eq!(t.clips[1].caption.as_deref(), Some("青溪雪夜"));
-        assert!((t.total_duration() - 5.5).abs() < 1e-9);
+        assert_eq!(t.total_duration(), Tick::from_seconds(5.5));
     }
 
     #[test]
@@ -771,13 +826,13 @@ mod tests {
         assert!(!h.can_undo());
         h.apply(Command::AddClip {
             src: "c.webp".into(),
-            duration: 2.0,
+            duration: Tick::from_seconds(2.0),
             caption: None,
         })
         .unwrap();
         h.apply(Command::SetClipDuration {
             index: 0,
-            duration: 4.0,
+            duration: Tick::from_seconds(4.0),
         })
         .unwrap();
         assert_eq!(h.current().clips.len(), 3);
@@ -786,7 +841,7 @@ mod tests {
 
         assert!(h.undo());
         assert_eq!(h.current().clips.len(), 3);
-        assert!((h.current().clips[0].duration - 3.0).abs() < 1e-9);
+        assert_eq!(h.current().clips[0].duration, Tick::from_seconds(3.0));
         assert!(h.undo());
         assert_eq!(h.current().clips.len(), 2);
         assert!(!h.undo());
@@ -853,8 +908,8 @@ mod tests {
         apply(
             &mut t,
             Command::AddSubtitle {
-                start: 3.0,
-                end: 5.5,
+                start: Tick::from_seconds(3.0),
+                end: Tick::from_seconds(5.5),
                 text: "第二句".into(),
             },
         )
@@ -871,19 +926,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(t.subtitles[1].text, "改过的第二句");
-        assert!((t.subtitles[1].start - 3.0).abs() < 1e-9);
+        assert_eq!(t.subtitles[1].start, Tick::from_seconds(3.0));
         apply(
             &mut t,
             Command::SetSubtitle {
                 index: 1,
-                start: Some(3.5),
-                end: Some(5.0),
+                start: Some(Tick::from_seconds(3.5)),
+                end: Some(Tick::from_seconds(5.0)),
                 text: None,
             },
         )
         .unwrap();
-        assert!((t.subtitles[1].start - 3.5).abs() < 1e-9);
-        assert!((t.subtitles[1].end - 5.0).abs() < 1e-9);
+        assert_eq!(t.subtitles[1].start, Tick::from_seconds(3.5));
+        assert_eq!(t.subtitles[1].end, Tick::from_seconds(5.0));
         apply(&mut t, Command::RemoveSubtitle { index: 1 }).unwrap();
         assert_eq!(t.subtitles.len(), 1);
         // 标题 / 比例 / 帧率。
@@ -957,8 +1012,8 @@ mod tests {
         assert!(apply(
             &mut t,
             Command::AddSubtitle {
-                start: 2.0,
-                end: 2.0,
+                start: Tick::from_seconds(2.0),
+                end: Tick::from_seconds(2.0),
                 text: "x".into()
             }
         )
@@ -967,7 +1022,7 @@ mod tests {
             &mut t,
             Command::SetSubtitle {
                 index: 0,
-                start: Some(4.0),
+                start: Some(Tick::from_seconds(4.0)),
                 end: None,
                 text: None,
             }
@@ -1071,7 +1126,7 @@ mod tests {
             let cmd = match next_rand() % 8 {
                 0 => Command::AddClip {
                     src: format!("r{}.webp", next_rand() % 5),
-                    duration: 0.5 + (next_rand() % 10) as f64 * 0.5,
+                    duration: Tick::from_seconds(0.5 + (next_rand() % 10) as f64 * 0.5),
                     caption: None,
                 },
                 1 => Command::RemoveClip {
@@ -1085,7 +1140,7 @@ mod tests {
                 },
                 4 => Command::SetClipDuration {
                     index: next_rand() % (n_clips + 1),
-                    duration: 0.5 + (next_rand() % 8) as f64,
+                    duration: Tick::from_seconds(0.5 + (next_rand() % 8) as f64),
                 },
                 5 => Command::MoveClip {
                     index: next_rand() % (n_clips + 1),
@@ -1096,7 +1151,7 @@ mod tests {
                 },
                 _ => Command::SetTransitionDuration {
                     index: 0,
-                    duration: 0.5,
+                    duration: Tick::from_seconds(0.5),
                 },
             };
             match apply(&mut t, cmd) {

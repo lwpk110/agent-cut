@@ -68,7 +68,7 @@ fn validation_of(t: &Timeline) -> ValidationResult {
         Ok(()) => ValidationResult {
             ok: true,
             errors: vec![],
-            total_duration_secs: Some(t.total_duration()),
+            total_duration_secs: Some(t.total_duration().to_seconds()),
             shot_list: t.shot_list(),
         },
         Err(e) => ValidationResult {
@@ -425,6 +425,7 @@ fn copy_mobile_media_to_local(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_cut_core::tick::Tick;
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -545,7 +546,7 @@ mod tests {
         // Undo twice, redo twice; empty undo/redo are errors,
         // not silent no-ops.
         let state = timeline_undo_impl(&mut history).unwrap();
-        assert!((state.timeline.clips[0].duration - 3.0).abs() < 1e-9);
+        assert_eq!(state.timeline.clips[0].duration, Tick::from_seconds(3.0));
         assert!(state.can_redo);
         let state = timeline_undo_impl(&mut history).unwrap();
         assert_eq!(state.timeline.clips.len(), 2);
@@ -556,7 +557,7 @@ mod tests {
         let state = timeline_redo_impl(&mut history).unwrap();
         assert_eq!(state.timeline.clips.len(), 3);
         let state = timeline_redo_impl(&mut history).unwrap();
-        assert!((state.timeline.clips[0].duration - 4.0).abs() < 1e-9);
+        assert_eq!(state.timeline.clips[0].duration, Tick::from_seconds(4.0));
         assert!(!state.can_redo);
         assert!(timeline_redo_impl(&mut history)
             .unwrap_err()

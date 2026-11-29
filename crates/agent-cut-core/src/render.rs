@@ -1,3 +1,4 @@
+use crate::tick::Tick;
 use crate::timeline::{Timeline, TimelineError};
 
 /// Pure ffmpeg command-line planner.
@@ -31,7 +32,7 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
             cmd.push("-loop".to_string());
             cmd.push("1".to_string());
             cmd.push("-t".to_string());
-            cmd.push(format!("{}", clip.duration));
+            cmd.push(format!("{}", clip.duration.to_seconds()));
             cmd.push("-i".to_string());
             cmd.push(clip.src.clone());
         } else {
@@ -53,7 +54,7 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
             w = w,
             h = h,
             fps = fps,
-            dur = clip.duration,
+            dur = clip.duration.to_seconds(),
         ));
     }
     let mut cur = "v0".to_string();
@@ -62,7 +63,7 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
         if i + 1 >= timeline.clips.len() {
             break;
         }
-        let d = t.duration.min(1.0);
+        let d = t.duration.min(Tick::SECOND);
         let kind = t.kind.xfade_name();
         let nxt = format!("x{i}");
         filters.push(format!(
@@ -70,20 +71,21 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
             cur = cur,
             i1 = i + 1,
             kind = kind,
-            d = d,
-            off = offset - d,
+            d = d.to_seconds(),
+            off = (offset - d).to_seconds(),
             nxt = nxt,
         ));
         cur = nxt;
         offset += timeline.clips[i + 1].duration - d;
     }
     // Overall fade in/out, 0.5s each, clamped to total length.
-    let fade = 0.5f64.min(total / 4.0);
+    let total_secs = total.to_seconds();
+    let fade = 0.5f64.min(total_secs / 4.0);
     filters.push(format!(
         "[{cur}]fade=t=in:st=0:d={fade},fade=t=out:st={out:.3}:d={fade}[vout]",
         cur = cur,
         fade = fade,
-        out = total - fade,
+        out = total_secs - fade,
     ));
 
     let mut last_v = "vout".to_string();
@@ -102,8 +104,8 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
         filters.push(format!(
             "[{bgm_idx}:a]atrim=0:{total:.3},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=1,afade=t=out:st={out:.3}:d=1,volume={vol}[aout]",
             bgm_idx = bgm_idx,
-            total = total,
-            out = total - 1.0,
+            total = total.to_seconds(),
+            out = total.to_seconds() - 1.0,
             vol = bgm.volume,
         ));
         audio_maps.push("-map".to_string());
@@ -163,11 +165,15 @@ pub fn build_ass(timeline: &Timeline) -> String {
     lines.join("\n")
 }
 
-fn fmt_ass_time(t: f64) -> String {
-    let h = (t / 3600.0) as u64;
-    let m = ((t % 3600.0) / 60.0) as u64;
-    let sec = t % 60.0;
-    format!("{h}:{m:02}:{sec:05.2}")
+fn fmt_ass_time(t: Tick) -> String {
+    // Exact integer math: one centisecond is 100_000 ticks, so
+    // the ASS timestamp can never carry float noise.
+    let cs = t.0.div_euclid(100_000);
+    let h = cs / 360_000;
+    let m = (cs / 6_000) % 60;
+    let s = (cs / 100) % 60;
+    let c = cs % 100;
+    format!("{h}:{m:02}:{s:02}.{c:02}")
 }
 
 #[cfg(test)]
@@ -186,28 +192,28 @@ mod tests {
             clips: vec![
                 Clip {
                     src: "a.webp".into(),
-                    duration: 3.0,
+                    duration: Tick::from_seconds(3.0),
                     caption: Some("青溪雪夜".into()),
                     extra: Default::default(),
                 },
                 Clip {
                     src: "b.webp".into(),
-                    duration: 3.0,
+                    duration: Tick::from_seconds(3.0),
                     caption: None,
                     extra: Default::default(),
                 },
             ],
             transitions: vec![Transition {
                 kind: TransitionKind::CrossFade,
-                duration: 0.5,
+                duration: Tick::from_seconds(0.5),
             }],
             bgm: Some(Bgm {
                 src: "music.mp3".into(),
                 volume: 0.3,
             }),
             subtitles: vec![Subtitle {
-                start: 0.0,
-                end: 3.0,
+                start: Tick::ZERO,
+                end: Tick::from_seconds(3.0),
                 text: "雪夜青溪".into(),
             }],
             extra: Default::default(),
@@ -246,7 +252,7 @@ mod tests {
         ] {
             let mut t = sample();
             t.transitions[0].kind = kind;
-            assert!((t.total_duration() - 5.5).abs() < 1e-9, "{name} total");
+            assert_eq!(t.total_duration(), Tick::from_seconds(5.5), "{name} total");
             let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
             assert!(
                 cmd.join(" ").contains(&format!("xfade=transition={name}")),
@@ -261,7 +267,7 @@ mod tests {
         // 3 + 3 - 0.5 = 5.5 total; xfade offset is 3 - 0.5 = 2.5;
         // fade-out starts at 5.5 - 0.5 = 5.0.
         let t = sample();
-        assert!((t.total_duration() - 5.5).abs() < 1e-9);
+        assert_eq!(t.total_duration(), Tick::from_seconds(5.5));
         let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
         let joined = cmd.join(" ");
         assert!(joined.contains("offset=2.500"));

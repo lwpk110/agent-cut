@@ -317,6 +317,7 @@ fn truncate(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tick::Tick;
     use crate::timeline::{
         Aspect, Clip, Subtitle, Transition, TransitionKind, PROJECT_FORMAT_VERSION,
     };
@@ -330,25 +331,25 @@ mod tests {
             clips: vec![
                 Clip {
                     src: "a.webp".into(),
-                    duration: 3.0,
+                    duration: Tick::from_seconds(3.0),
                     caption: Some("青溪雪夜".into()),
                     extra: Default::default(),
                 },
                 Clip {
                     src: "b.webp".into(),
-                    duration: 3.0,
+                    duration: Tick::from_seconds(3.0),
                     caption: None,
                     extra: Default::default(),
                 },
             ],
             transitions: vec![Transition {
                 kind: TransitionKind::CrossFade,
-                duration: 0.5,
+                duration: Tick::from_seconds(0.5),
             }],
             bgm: None,
             subtitles: vec![Subtitle {
-                start: 0.0,
-                end: 3.0,
+                start: Tick::ZERO,
+                end: Tick::from_seconds(3.0),
                 text: "雪夜青溪".into(),
             }],
             extra: Default::default(),
@@ -400,7 +401,7 @@ mod tests {
         let dir = test_dir("invalid");
         let out = dir.join("out.mp4");
         let mut bad = sample_timeline();
-        bad.clips[0].duration = 0.0;
+        bad.clips[0].duration = Tick::ZERO;
         let err = render(&bad, &out, true).unwrap_err();
         assert!(matches!(err, RenderError::InvalidTimeline(_)));
         assert!(!out.exists());
@@ -553,7 +554,7 @@ mod tests {
             fps: 30,
             clips: vec![Clip {
                 src: src.to_string_lossy().into_owned(),
-                duration: 0.5,
+                duration: Tick::from_seconds(0.5),
                 caption: None,
                 extra: Default::default(),
             }],

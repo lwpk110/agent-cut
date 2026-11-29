@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::tick::{tick_seconds, Tick};
+
 /// Project file format version, written as `"agent-cut-project": 1`
 /// at the top of timeline.json. Old files without the field are
 /// treated as version 1; any other version is rejected outright
@@ -78,8 +80,11 @@ impl Aspect {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Clip {
     pub src: String,
-    /// Duration in seconds. Must be > 0.
-    pub duration: f64,
+    /// Duration as integer [`Tick`]s. On the wire (timeline.json)
+    /// this is still decimal seconds, so old files load unchanged.
+    /// Must be > 0.
+    #[serde(with = "tick_seconds")]
+    pub duration: Tick,
     #[serde(default)]
     pub caption: Option<String>,
     /// Unknown clip fields, kept verbatim and written back on save.
@@ -100,9 +105,11 @@ pub struct Transition {
     /// never reach render).
     #[serde(rename = "type", default = "default_transition_kind")]
     pub kind: TransitionKind,
-    /// Duration in seconds. Must be shorter than the clips it joins.
+    /// Duration as integer [`Tick`]s (decimal seconds on the wire).
+    /// Must be shorter than the clips it joins.
     /// Clamped to 1.0 in render planning, matching the Python prototype.
-    pub duration: f64,
+    #[serde(with = "tick_seconds")]
+    pub duration: Tick,
 }
 
 fn default_transition_kind() -> TransitionKind {
@@ -161,8 +168,10 @@ fn default_bgm_volume() -> f64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Subtitle {
-    pub start: f64,
-    pub end: f64,
+    #[serde(with = "tick_seconds")]
+    pub start: Tick,
+    #[serde(with = "tick_seconds")]
+    pub end: Tick,
     pub text: String,
 }
 
@@ -171,15 +180,15 @@ pub enum TimelineError {
     #[error("timeline has no clips")]
     EmptyClips,
     #[error("clip {0} has non-positive duration {1}")]
-    BadClipDuration(usize, f64),
+    BadClipDuration(usize, Tick),
     #[error("clip {0} has empty src")]
     EmptyClipSrc(usize),
     #[error("transition {0} duration {1} must be > 0 and shorter than neighbouring clips")]
-    BadTransition(usize, f64),
+    BadTransition(usize, Tick),
     #[error("bgm volume {0} must be between 0 and 1")]
     BadBgmVolume(f64),
     #[error("subtitle {0} must have start < end (got {1}..{2})")]
-    BadSubtitle(usize, f64, f64),
+    BadSubtitle(usize, Tick, Tick),
     #[error("fps must be > 0, got {0}")]
     BadFps(u32),
     #[error("unsupported agent-cut project version {0} (this build supports version 1)")]
@@ -209,12 +218,12 @@ impl Timeline {
             if c.src.trim().is_empty() {
                 return Err(TimelineError::EmptyClipSrc(i));
             }
-            if c.duration <= 0.0 || !c.duration.is_finite() {
+            if !c.duration.is_positive() {
                 return Err(TimelineError::BadClipDuration(i, c.duration));
             }
         }
         for (i, t) in self.transitions.iter().enumerate() {
-            if t.duration <= 0.0 || !t.duration.is_finite() {
+            if !t.duration.is_positive() {
                 return Err(TimelineError::BadTransition(i, t.duration));
             }
             // A transition joins clip i and clip i+1; it must be
@@ -235,31 +244,26 @@ impl Timeline {
             }
         }
         for (i, s) in self.subtitles.iter().enumerate() {
-            if s.start >= s.end
-                || !s.start.is_finite()
-                || !s.end.is_finite()
-                || s.start < 0.0
-                || s.end > self.total_duration()
-            {
+            if s.start >= s.end || s.start < Tick::ZERO || s.end > self.total_duration() {
                 return Err(TimelineError::BadSubtitle(i, s.start, s.end));
             }
         }
         Ok(())
     }
 
-    /// Real output length in seconds.
+    /// Real output length, as exact integer ticks.
     ///
     /// xfade overlaps clips, so total = sum(clips) - sum(transitions),
     /// exactly like the Python prototype.
-    pub fn total_duration(&self) -> f64 {
-        let sum: f64 = self.clips.iter().map(|c| c.duration).sum();
-        let overlap: f64 = self
+    pub fn total_duration(&self) -> Tick {
+        let sum: Tick = self.clips.iter().map(|c| c.duration).sum();
+        let overlap: Tick = self
             .transitions
             .iter()
             .take(self.clips.len().saturating_sub(1))
-            .map(|t| t.duration.min(1.0))
+            .map(|t| t.duration.min(Tick::SECOND))
             .sum();
-        (sum - overlap).max(0.0)
+        sum.saturating_sub(overlap).max(Tick::ZERO)
     }
 
     /// Human-readable shot list, shown to the user before rendering.
@@ -270,9 +274,9 @@ impl Timeline {
             .map(|(i, c)| {
                 let cap = c.caption.as_deref().unwrap_or("").trim();
                 if cap.is_empty() {
-                    format!("{}: {} ({:.1}s)", i + 1, c.src, c.duration)
+                    format!("{}: {} ({})", i + 1, c.src, c.duration)
                 } else {
-                    format!("{}: {} ({:.1}s) — {}", i + 1, c.src, c.duration, cap)
+                    format!("{}: {} ({}) — {}", i + 1, c.src, c.duration, cap)
                 }
             })
             .collect()
@@ -305,7 +309,7 @@ mod tests {
         // No "agent-cut-project" field in an old file: treated as version 1.
         assert_eq!(t.project_version, PROJECT_FORMAT_VERSION);
         // 3 + 3 - 0.5 = 5.5, matching the Python total formula.
-        assert!((t.total_duration() - 5.5).abs() < 1e-9);
+        assert_eq!(t.total_duration(), Tick::from_seconds(5.5));
     }
 
     #[test]
@@ -417,20 +421,20 @@ mod tests {
             clips: vec![
                 Clip {
                     src: "a.webp".into(),
-                    duration: 3.0,
+                    duration: Tick::from_seconds(3.0),
                     caption: None,
                     extra: Default::default(),
                 },
                 Clip {
                     src: "b.webp".into(),
-                    duration: 3.0,
+                    duration: Tick::from_seconds(3.0),
                     caption: None,
                     extra: Default::default(),
                 },
             ],
             transitions: vec![Transition {
                 kind: TransitionKind::CrossFade,
-                duration: 0.5,
+                duration: Tick::from_seconds(0.5),
             }],
             bgm: None,
             subtitles: vec![],
@@ -441,7 +445,7 @@ mod tests {
     #[test]
     fn rejects_zero_duration_clip() {
         let mut t = base_timeline();
-        t.clips[0].duration = 0.0;
+        t.clips[0].duration = Tick::ZERO;
         assert!(matches!(
             t.validate(),
             Err(TimelineError::BadClipDuration(0, _))
@@ -453,24 +457,24 @@ mod tests {
         // Total is 3 + 3 - 0.5 = 5.5, so end 6.0 is out of bounds.
         let mut t = base_timeline();
         t.subtitles = vec![Subtitle {
-            start: 0.0,
-            end: 6.0,
+            start: Tick::ZERO,
+            end: Tick::from_seconds(6.0),
             text: "越界".into(),
         }];
         assert!(t.validate().is_err());
         // Negative start is also out of bounds.
         let mut t2 = base_timeline();
         t2.subtitles = vec![Subtitle {
-            start: -1.0,
-            end: 1.0,
+            start: Tick::from_seconds(-1.0),
+            end: Tick::from_seconds(1.0),
             text: "负数".into(),
         }];
         assert!(t2.validate().is_err());
         // Start after end is rejected too.
         let mut t3 = base_timeline();
         t3.subtitles = vec![Subtitle {
-            start: 3.0,
-            end: 2.0,
+            start: Tick::from_seconds(3.0),
+            end: Tick::from_seconds(2.0),
             text: "倒序".into(),
         }];
         assert!(t3.validate().is_err());
@@ -479,7 +483,7 @@ mod tests {
     #[test]
     fn rejects_transition_longer_than_clip() {
         let mut t = base_timeline();
-        t.transitions[0].duration = 3.0;
+        t.transitions[0].duration = Tick::from_seconds(3.0);
         assert!(matches!(
             t.validate(),
             Err(TimelineError::BadTransition(0, _))
@@ -558,6 +562,46 @@ mod tests {
             "aspect": "4:3",
             "fps": 30,
             "clips": [{"src": "a.webp", "duration": 3}]
+        }"#;
+        assert!(Timeline::from_json(json).is_err());
+    }
+
+    #[test]
+    fn decimal_seconds_roundtrip_exactly() {
+        // The P0-1 float-noise case, now killed at the core: 0.8
+        // (and 0.1 sums) survive a load + save byte-for-byte as
+        // decimals, and totals add up in ticks, not floats.
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [
+                {"src": "a.webp", "duration": 0.8},
+                {"src": "b.webp", "duration": 0.3},
+                {"src": "c.webp", "duration": 0.1}
+            ],
+            "transitions": [{"type": "fade", "duration": 0.1}],
+            "subtitles": [{"start": 0, "end": 0.8, "text": "八"}]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.clips[0].duration, Tick::from_seconds(0.8));
+        // 0.8 + 0.3 + 0.1 - 0.1 = 1.1 exactly in ticks.
+        assert_eq!(t.total_duration(), Tick::from_seconds(1.1));
+        let out = serde_json::to_string(&t).unwrap();
+        assert!(
+            out.contains("\"duration\":0.8"),
+            "0.8 must not gain float noise: {out}"
+        );
+        assert!(!out.contains("0.800000011920929"));
+        let t2 = Timeline::from_json(&out).unwrap();
+        assert_eq!(t2.total_duration(), Tick::from_seconds(1.1));
+    }
+
+    #[test]
+    fn non_finite_duration_is_a_parse_error() {
+        // 1e400 overflows f64 to infinity: the adapter rejects it
+        // at parse time instead of letting an infinite duration in.
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [{"src": "a.webp", "duration": 1e400}]
         }"#;
         assert!(Timeline::from_json(json).is_err());
     }

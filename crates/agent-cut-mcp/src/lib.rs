@@ -213,7 +213,7 @@ pub fn validate_timeline_json(text: &str) -> Result<Value, String> {
     let t = Timeline::from_json(text).map_err(|e| e.to_string())?;
     Ok(json!({
         "ok": true,
-        "total_duration_secs": t.total_duration(),
+        "total_duration_secs": t.total_duration().to_seconds(),
         "shot_list": t.shot_list(),
     }))
 }
@@ -383,7 +383,8 @@ pub fn add_media_file_json(library: &mut MediaLibrary, path: &str) -> Result<Val
 /// and clip i+1, clamped to 1.0 s). Subtitle texts and unknown
 /// fields are left out on purpose: the summary stays small.
 pub fn timeline_summary(timeline: &agent_cut_core::timeline::Timeline) -> Value {
-    let mut start = 0.0f64;
+    use agent_cut_core::tick::Tick;
+    let mut start = Tick::ZERO;
     let clips: Vec<Value> = timeline
         .clips
         .iter()
@@ -396,15 +397,15 @@ pub fn timeline_summary(timeline: &agent_cut_core::timeline::Timeline) -> Value 
             let overlap = timeline
                 .transitions
                 .get(i)
-                .map(|tr| tr.duration.min(1.0))
-                .unwrap_or(0.0);
+                .map(|tr| tr.duration.min(Tick::SECOND))
+                .unwrap_or(Tick::ZERO);
             start = clip_end - overlap;
             json!({
                 "index": i,
                 "src": clip.src,
-                "duration": clip.duration,
-                "start": clip_start,
-                "end": clip_end,
+                "duration": clip.duration.to_seconds(),
+                "start": clip_start.to_seconds(),
+                "end": clip_end.to_seconds(),
                 "caption": clip.caption,
             })
         })
@@ -417,7 +418,7 @@ pub fn timeline_summary(timeline: &agent_cut_core::timeline::Timeline) -> Value 
             json!({
                 "index": i,
                 "type": tr.kind,
-                "duration": tr.duration,
+                "duration": tr.duration.to_seconds(),
             })
         })
         .collect();
@@ -427,7 +428,7 @@ pub fn timeline_summary(timeline: &agent_cut_core::timeline::Timeline) -> Value 
         "aspect": timeline.aspect,
         "fps": timeline.fps,
         "clip_count": timeline.clips.len(),
-        "total_duration_secs": timeline.total_duration(),
+        "total_duration_secs": timeline.total_duration().to_seconds(),
         "clips": clips,
         "transition_count": timeline.transitions.len(),
         "transitions": transitions,
@@ -489,7 +490,7 @@ pub fn edit_apply_json(timeline_json: &str, operations: &Value) -> Result<Value,
         "ok": true,
         "applied": ops.len(),
         "timeline_json": out,
-        "total_duration_secs": timeline.total_duration(),
+        "total_duration_secs": timeline.total_duration().to_seconds(),
         "summary": summary,
     }))
 }
@@ -497,6 +498,7 @@ pub fn edit_apply_json(timeline_json: &str, operations: &Value) -> Result<Value,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_cut_core::tick::Tick;
 
     #[test]
     fn lists_eight_tools_in_stable_order() {
@@ -853,7 +855,7 @@ mod tests {
         assert_eq!(t.clips.len(), 4);
         assert_eq!(t.clips[0].src, "a.webp");
         assert_eq!(t.clips[1].src, "b.webp");
-        assert!((t.clips[1].duration - 4.0).abs() < 1e-9);
+        assert_eq!(t.clips[1].duration, Tick::from_seconds(4.0));
         assert_eq!(t.clips[3].src, "a.webp");
         assert_eq!(
             t.transitions[0].kind,
@@ -876,13 +878,14 @@ mod tests {
         let new_json = out["timeline_json"].as_str().unwrap();
         let t = agent_cut_core::timeline::Timeline::from_json(new_json).unwrap();
         // Split 3 s -> 1.5 + 1.5 s, then x0.5 -> four clips of
-        // 0.8 / 0.8 / 1.5 / 1.5 s (rounded to 0.1 s).
+        // 0.75 / 0.75 / 1.5 / 1.5 s, exact in ticks (the old
+        // 0.1 s rounding would have made the first two 0.8 s).
         assert_eq!(t.clips.len(), 4);
-        assert!((t.clips[0].duration - 0.8).abs() < 1e-9);
-        assert!((t.clips[2].duration - 1.5).abs() < 1e-9);
+        assert_eq!(t.clips[0].duration, Tick::from_seconds(0.75));
+        assert_eq!(t.clips[2].duration, Tick::from_seconds(1.5));
         // Subtitle scaled 0..3 -> 0..1.5, then shifted +0.5.
-        assert!((t.subtitles[0].start - 0.5).abs() < 1e-9);
-        assert!((t.subtitles[0].end - 2.0).abs() < 1e-9);
+        assert_eq!(t.subtitles[0].start, Tick::from_seconds(0.5));
+        assert_eq!(t.subtitles[0].end, Tick::from_seconds(2.0));
         assert_eq!(t.bgm.as_ref().unwrap().src, "music.mp3");
         // Clearing BGM again works in the same batch style.
         let cleared = edit_apply_json(new_json, &json!([{"op": "clear_bgm"}])).unwrap();
@@ -971,7 +974,10 @@ mod tests {
         let t =
             agent_cut_core::timeline::Timeline::from_json(out["timeline_json"].as_str().unwrap())
                 .unwrap();
-        assert!(t.clips.iter().all(|c| (c.duration - 4.0).abs() < 1e-9));
+        assert!(t
+            .clips
+            .iter()
+            .all(|c| c.duration == Tick::from_seconds(4.0)));
         // Invalid duration is rejected, not clamped.
         let bad = json!([{"op": "set_all_clip_durations", "duration": 0}]);
         assert!(edit_apply_json(batch_timeline_json(), &bad).is_err());
@@ -992,7 +998,7 @@ mod tests {
             agent_cut_core::timeline::Timeline::from_json(out["timeline_json"].as_str().unwrap())
                 .unwrap();
         assert_eq!(t.clips.len(), 4);
-        assert!((t.clips[0].duration - 4.0).abs() < 1e-9);
+        assert_eq!(t.clips[0].duration, Tick::from_seconds(4.0));
         // A failing inner op rejects the whole batch.
         let bad = json!([
             {"op": "set_clip_duration", "index": 0, "duration": 4},
