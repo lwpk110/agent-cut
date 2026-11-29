@@ -1,6 +1,6 @@
 // agent-cut 时间轴前端（深色编辑器布局）。
 //
-// 做十五件事：
+// 做十六件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
@@ -50,13 +50,17 @@
 //     浮点尾巴），若有片段被缩到 0 秒则整批拒绝并提示换更大
 //     倍数；新时长若不大于转场时长，校验会按后端同规则报错，
 //     由用户自己改转场。
-// 15. 片段时长微调：片段表每行有「−0.5s / +0.5s」按钮，点后把该
-//     片段的 duration 加减 0.5 秒（先停预览，改时长会让预览序号
+// 15. 片段时长微调：片段表每行有「−步进 / +步进」按钮，点后把该
+//     片段的 duration 按当前微调步进加减（先停预览，改时长会让预览序号
 //     错位），刷新片段表、总时长、轨道并触发重校验；四舍五入到
-//     0.1 秒（避免浮点尾巴）；时长 ≤ 0.5 秒时「−0.5s」置灰、≥ 60
-//     秒时「+0.5s」置灰（与 ↑ / ↓ 边界置灰同一模式），不写非法
+//     0.1 秒（避免浮点尾巴）；时长 ≤ 步进时「−步进」置灰、≥ 60
+//     秒时「+步进」置灰（与 ↑ / ↓ 边界置灰同一模式），不写非法
 //     时长进时间线；新时长若不大于转场时长，校验会按后端同规则
 //     报错，由用户自己改转场。
+// 16. 微调步进可配：片段表上方批量条里有个步进下拉框（0.1 / 0.5 /
+//     1 秒，默认 0.5 秒），改后全部微调按钮的步进、文案（−0.1s /
+//     +1s 等）与「−步进」置灰边界即时跟着变；步进只影响微调按钮，
+//     不影响批量设置、批量缩放与轨道拖拽。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -257,6 +261,7 @@ let updateChecking = false;
 let updateInstalling = false;
 let updateDownloaded = 0;
 let updateTotalBytes: number | null = null;
+let nudgeStep = 0.5; // 片段时长微调当前步进（秒），批量条下拉框可改
 
 // ---------- 时间轴拖拽 / 波形 / 预览播放 ----------
 const PX_PER_SEC = 48; // 轨道上 1 秒 = 48px
@@ -417,6 +422,12 @@ function renderShell(): void {
               <label for="batch-scale-input">按比例缩放</label>
               <input id="batch-scale-input" type="number" min="0.1" step="0.1" value="1" aria-label="批量缩放片段时长倍数" /> 倍
               <button id="batch-scale-btn" type="button" class="mini">按比例缩放</button>
+              <label for="nudge-step-select">微调步进</label>
+              <select id="nudge-step-select" aria-label="片段时长微调步进（秒）">
+                <option value="0.1">0.1 秒</option>
+                <option value="0.5" selected>0.5 秒</option>
+                <option value="1">1 秒</option>
+              </select>
               <span id="batch-msg" class="hint"></span>
             </div>
             <div class="table-wrap">
@@ -575,7 +586,7 @@ function renderClips(): void {
         <td><input type="text" value="${esc(c.caption ?? "")}"
              data-clip="${i}" data-field="caption" placeholder="无字幕"
              aria-label="片段 ${i + 1} 字幕" /></td>
-        <td><button type="button" class="mini" data-move-clip="${i}" data-dir="-1" ${i === 0 ? "disabled" : ""} aria-label="片段 ${i + 1} 上移">↑</button> <button type="button" class="mini" data-move-clip="${i}" data-dir="1" ${i === clips.length - 1 ? "disabled" : ""} aria-label="片段 ${i + 1} 下移">↓</button> <button type="button" class="mini" data-nudge-clip="${i}" data-step="-0.5" ${c.duration <= 0.5 ? "disabled" : ""} aria-label="片段 ${i + 1} 时长减 0.5 秒">−0.5s</button> <button type="button" class="mini" data-nudge-clip="${i}" data-step="0.5" ${c.duration >= 60 ? "disabled" : ""} aria-label="片段 ${i + 1} 时长加 0.5 秒">+0.5s</button> <button type="button" class="mini" data-dup-clip="${i}" aria-label="复制片段 ${i + 1}">复制</button> <button type="button" class="mini" data-split-clip="${i}" aria-label="分割片段 ${i + 1}">分割</button> <button type="button" class="del" data-del-clip="${i}" aria-label="移除片段 ${i + 1}">移除</button></td>
+        <td><button type="button" class="mini" data-move-clip="${i}" data-dir="-1" ${i === 0 ? "disabled" : ""} aria-label="片段 ${i + 1} 上移">↑</button> <button type="button" class="mini" data-move-clip="${i}" data-dir="1" ${i === clips.length - 1 ? "disabled" : ""} aria-label="片段 ${i + 1} 下移">↓</button> <button type="button" class="mini" data-nudge-clip="${i}" data-step="${-nudgeStep}" ${c.duration <= nudgeStep ? "disabled" : ""} aria-label="片段 ${i + 1} 时长减 ${nudgeStep} 秒">−${nudgeStep}s</button> <button type="button" class="mini" data-nudge-clip="${i}" data-step="${nudgeStep}" ${c.duration >= 60 ? "disabled" : ""} aria-label="片段 ${i + 1} 时长加 ${nudgeStep} 秒">+${nudgeStep}s</button> <button type="button" class="mini" data-dup-clip="${i}" aria-label="复制片段 ${i + 1}">复制</button> <button type="button" class="mini" data-split-clip="${i}" aria-label="分割片段 ${i + 1}">分割</button> <button type="button" class="del" data-del-clip="${i}" aria-label="移除片段 ${i + 1}">移除</button></td>
       </tr>`,
     )
     .join("");
@@ -1711,7 +1722,7 @@ function wireEvents(): void {
   });
 
   // 片段移动 / 微调时长 / 复制 / 分割 / 移除（事件委托）：点行内 ↑ / ↓ 与相邻片段换位，
-  // 点「−0.5s / +0.5s」把该片段时长加减 0.5 秒，点「复制」把该片段克隆一份插在它之后，
+  // 点「−步进 / +步进」把该片段时长按当前步进加减，点「复制」把该片段克隆一份插在它之后，
   // 点「分割」把该片段在中点切成两段，点「移除」删该片段，刷新片段表、总时长、轨道并触发重校验；
   // 与字幕删除同一模式。
   el("clip-rows").addEventListener("click", (e) => {
@@ -1749,6 +1760,15 @@ function wireEvents(): void {
 
   // 批量缩放片段时长：点「按比例缩放」把全部片段时长乘以输入倍数。
   el("batch-scale-btn").addEventListener("click", () => scaleAllClipDurations());
+
+  // 微调步进可配：改下拉框后更新当前步进并重建片段表（按钮文案与
+  // 「−步进」置灰边界跟着变）；非法值不做任何事。
+  el<HTMLSelectElement>("nudge-step-select").addEventListener("change", (e) => {
+    const v = Number((e.target as HTMLSelectElement).value);
+    if (![0.1, 0.5, 1].includes(v)) return;
+    nudgeStep = v;
+    renderClips();
+  });
 
   el("subtitle-rows").addEventListener("input", (e) => {
     if (!timeline) return;

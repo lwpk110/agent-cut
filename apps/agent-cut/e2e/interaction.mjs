@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 十二件事：
+// 十三件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -41,6 +41,12 @@
 //     点第 3 个片段的「−0.5s」把它从 1 秒减到 0.5 秒后，该行
 //     的「−0.5s」置灰（再减会 ≤ 0 秒），总时长不变（放在缩放
 //     测试之后）。
+// 13. 微调步进可配：把批量条里的步进下拉框改成 1 秒，微调按钮文
+//     案变成「−1s / +1s」，0.5 秒的片段「−1s」置灰；点第 2 个
+//     片段的「+1s」时长 +1 秒、总时长 +1 秒，再点「−1s」改回；
+//     步进改成 0.1 秒后 0.5 秒片段的「−0.1s」恢复可用，点第 2
+//     个片段的「+0.1s」时长 +0.1 秒、总时长 +0.1 秒，再点
+//     「−0.1s」改回；最后把步进恢复成 0.5 秒（放在微调测试之后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -604,6 +610,93 @@ async function main() {
         minusDisabled &&
         metaAfterNudge.includes("5 个片段"),
       `第 2 行 +0.5s：时长 ${dur2Before} → ${dur2AfterUp}，总时长 ${totalBeforeNudge} → ${totalAfterNudgeUp}（期望 ${expectedNudgeUpTotal}）；−0.5s 改回：时长 ${dur2AfterDown}，总时长 ${totalAfterNudgeDown}；第 3 行 −0.5s：时长 1 → ${dur3AfterHalf}，总时长 ${totalBeforeHalf} → ${expectedHalfTotal}，随后「−0.5s」置灰：${minusDisabled}`,
+    );
+
+    // 13. 微调步进可配：步进改 1 秒后按钮文案与置灰边界跟着变，
+    //     +1s / −1s 加减 1 秒；步进改 0.1 秒后 +0.1s / −0.1s 加减
+    //     0.1 秒；最后恢复 0.5 秒。期望值按改前读数动态算。
+    const totalBeforeStep = await page.$eval("#total-duration", (e) => e.textContent);
+    const dur2BeforeStep = await page.$eval('input[data-clip="1"][data-field="duration"]', (e) =>
+      Number(e.value),
+    );
+    await page.select("#nudge-step-select", "1");
+    await page.waitForFunction(
+      () => document.querySelector('[data-nudge-clip="1"][data-step="1"]') !== null,
+      { timeout: 5000 },
+    );
+    const step1Label = await page.$eval('[data-nudge-clip="1"][data-step="1"]', (e) =>
+      e.textContent.trim(),
+    );
+    // 第 3 个片段 0.5 秒 ≤ 步进 1 秒，「−1s」应置灰。
+    const minus1Disabled = await page.$eval(
+      '[data-nudge-clip="2"][data-step="-1"]',
+      (e) => e.disabled,
+    );
+    await page.click('[data-nudge-clip="1"][data-step="1"]');
+    const expectedStep1Total = `${(parseFloat(totalBeforeStep) + 1).toFixed(1)} 秒`;
+    await page.waitForFunction(
+      (expected) => document.querySelector("#total-duration")?.textContent === expected,
+      { timeout: 5000 },
+      expectedStep1Total,
+    );
+    const dur2AfterStep1 = await page.$eval('input[data-clip="1"][data-field="duration"]', (e) =>
+      Number(e.value),
+    );
+    await page.click('[data-nudge-clip="1"][data-step="-1"]');
+    await page.waitForFunction(
+      (expected) => document.querySelector("#total-duration")?.textContent === expected,
+      { timeout: 5000 },
+      totalBeforeStep,
+    );
+    const dur2AfterStep1Back = await page.$eval(
+      'input[data-clip="1"][data-field="duration"]',
+      (e) => Number(e.value),
+    );
+    await page.select("#nudge-step-select", "0.1");
+    await page.waitForFunction(
+      () => document.querySelector('[data-nudge-clip="1"][data-step="0.1"]') !== null,
+      { timeout: 5000 },
+    );
+    // 步进 0.1 秒时 0.5 秒片段的「−0.1s」应恢复可用（0.5 > 0.1）。
+    const minus01Disabled = await page.$eval(
+      '[data-nudge-clip="2"][data-step="-0.1"]',
+      (e) => e.disabled,
+    );
+    await page.click('[data-nudge-clip="1"][data-step="0.1"]');
+    const expectedStep01Total = `${(parseFloat(totalBeforeStep) + 0.1).toFixed(1)} 秒`;
+    await page.waitForFunction(
+      (expected) => document.querySelector("#total-duration")?.textContent === expected,
+      { timeout: 5000 },
+      expectedStep01Total,
+    );
+    const dur2AfterStep01 = await page.$eval('input[data-clip="1"][data-field="duration"]', (e) =>
+      Number(e.value),
+    );
+    await page.click('[data-nudge-clip="1"][data-step="-0.1"]');
+    await page.waitForFunction(
+      (expected) => document.querySelector("#total-duration")?.textContent === expected,
+      { timeout: 5000 },
+      totalBeforeStep,
+    );
+    const dur2AfterStep01Back = await page.$eval(
+      'input[data-clip="1"][data-field="duration"]',
+      (e) => Number(e.value),
+    );
+    await page.select("#nudge-step-select", "0.5");
+    await page.waitForFunction(
+      () => document.querySelector('[data-nudge-clip="1"][data-step="0.5"]') !== null,
+      { timeout: 5000 },
+    );
+    record(
+      "微调步进可配",
+      step1Label === "+1s" &&
+        minus1Disabled &&
+        dur2AfterStep1 === dur2BeforeStep + 1 &&
+        dur2AfterStep1Back === dur2BeforeStep &&
+        !minus01Disabled &&
+        dur2AfterStep01 === Math.round((dur2BeforeStep + 0.1) * 10) / 10 &&
+        dur2AfterStep01Back === dur2BeforeStep,
+      `步进 1 秒：按钮文案「${step1Label}」，第 3 行「−1s」置灰：${minus1Disabled}；第 2 行 +1s：时长 ${dur2BeforeStep} → ${dur2AfterStep1}，总时长 ${totalBeforeStep} → ${expectedStep1Total}，−1s 改回 ${dur2AfterStep1Back}；步进 0.1 秒：第 3 行「−0.1s」置灰：${minus01Disabled}；第 2 行 +0.1s：时长 ${dur2BeforeStep} → ${dur2AfterStep01}，总时长 → ${expectedStep01Total}，−0.1s 改回 ${dur2AfterStep01Back}`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});
