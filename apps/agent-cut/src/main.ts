@@ -1,6 +1,6 @@
 // agent-cut 时间轴前端（深色编辑器布局）。
 //
-// 做十六件事：
+// 做十七件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
@@ -61,6 +61,10 @@
 //     1 秒，默认 0.5 秒），改后全部微调按钮的步进、文案（−0.1s /
 //     +1s 等）与「−步进」置灰边界即时跟着变；步进只影响微调按钮，
 //     不影响批量设置、批量缩放与轨道拖拽。
+// 17. 字幕批量平移：字幕区上方输入一个秒数，点「整体前移 / 后移」
+//     把全部字幕的 start / end 一起平移（四舍五入到 0.1 秒），刷新
+//     字幕列表与校验；平移后任一条字幕超出 [0, 总时长] 时整批拒
+//     绝并提示，不静默截断；输入 ≤ 0 或非数字、无字幕时只提示。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -72,6 +76,7 @@ import {
   formatSecs,
   parseTimeline,
   serializeTimeline,
+  shiftSubtitles,
   totalDuration,
   validateLocally,
 } from "./timeline";
@@ -440,6 +445,13 @@ function renderShell(): void {
             </div>
 
             <h3>字幕</h3>
+            <div class="row" id="subtitle-shift-bar">
+              <label for="subtitle-shift-input">批量平移字幕</label>
+              <input id="subtitle-shift-input" type="number" min="0.1" step="0.1" value="1" aria-label="字幕批量平移秒数" /> 秒
+              <button id="shift-subtitles-back-btn" type="button" class="mini">整体前移</button>
+              <button id="shift-subtitles-forward-btn" type="button" class="mini">整体后移</button>
+              <span id="subtitle-shift-msg" class="hint"></span>
+            </div>
             <div id="subtitle-rows"></div>
             <button id="add-subtitle-btn" type="button">+ 添加字幕</button>
 
@@ -1173,6 +1185,32 @@ function scaleAllClipDurations(): void {
   scheduleValidation();
 }
 
+/** 字幕批量平移：把全部字幕的 start / end 一起加减输入框里的秒数
+ *  （前移传 -1、后移传 +1，四舍五入到 0.1 秒）。字幕只影响字幕
+ *  列表与校验，不影响预览的片段推进，所以不用先停预览。输入
+ *  ≤ 0 或非数字、无字幕、平移后任一条字幕超出 [0, 总时长] 时
+ *  整批拒绝，只在字幕批量条上给一句提示，不静默截断、不自动
+ *  修正（纯函数 shiftSubtitles 已先算好并校验，见 timeline.ts）。 */
+function shiftAllSubtitles(dir: 1 | -1): void {
+  if (!timeline) return;
+  const msg = el("subtitle-shift-msg");
+  const secs = Number(el<HTMLInputElement>("subtitle-shift-input").value);
+  if (!Number.isFinite(secs) || secs <= 0) {
+    msg.textContent = "请输入大于 0 的平移秒数。";
+    return;
+  }
+  const res = shiftSubtitles(timeline.subtitles, totalDuration(timeline), dir * secs);
+  if (!res.ok || !res.shifted) {
+    msg.textContent = res.error ?? "平移失败。";
+    return;
+  }
+  msg.textContent = `已把 ${timeline.subtitles.length} 条字幕整体${dir < 0 ? "前移" : "后移"} ${secs} 秒。`;
+  timeline.subtitles = res.shifted;
+  renderSubtitles();
+  renderMeta();
+  scheduleValidation();
+}
+
 /** 片段时长微调：把第 index（0 起）个片段的 duration 加减
  *  delta 秒（调用方只传 ±0.5）。先停预览（预览按序号推进，
  *  改时长会错位），再刷新片段表、总时长、轨道并触发重校验。
@@ -1803,6 +1841,10 @@ function wireEvents(): void {
     renderMeta();
     scheduleValidation();
   });
+
+  // 字幕批量平移：点「整体前移 / 后移」把全部字幕一起平移输入框里的秒数。
+  el("shift-subtitles-back-btn").addEventListener("click", () => shiftAllSubtitles(-1));
+  el("shift-subtitles-forward-btn").addEventListener("click", () => shiftAllSubtitles(1));
 
   // 轨道拖拽：按住片段右边缘拖动改时长。
   el("track").addEventListener("pointerdown", (e) => {

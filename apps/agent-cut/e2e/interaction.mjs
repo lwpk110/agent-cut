@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 十三件事：
+// 十四件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -47,6 +47,12 @@
 //     步进改成 0.1 秒后 0.5 秒片段的「−0.1s」恢复可用，点第 2
 //     个片段的「+0.1s」时长 +0.1 秒、总时长 +0.1 秒，再点
 //     「−0.1s」改回；最后把步进恢复成 0.5 秒（放在微调测试之后）。
+// 14. 字幕批量平移：重载示例时间线（4 条字幕 0–3 / 3–6 / 6–9 /
+//     9–10.5，总时长 10.5 秒），先把第 1 条开始时间改成 1 秒腾
+//     出前移空间；点「整体前移」1 秒后 4 条字幕都 −1 秒，再点
+//     「整体后移」1 秒改回；再点一次「整体后移」时第 4 条会超
+//     出总时长，整批拒绝、字幕不变并提示；平移秒数填 0 点按
+//     同样只提示不改（放在微调步进测试之后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -697,6 +703,70 @@ async function main() {
         dur2AfterStep01 === Math.round((dur2BeforeStep + 0.1) * 10) / 10 &&
         dur2AfterStep01Back === dur2BeforeStep,
       `步进 1 秒：按钮文案「${step1Label}」，第 3 行「−1s」置灰：${minus1Disabled}；第 2 行 +1s：时长 ${dur2BeforeStep} → ${dur2AfterStep1}，总时长 ${totalBeforeStep} → ${expectedStep1Total}，−1s 改回 ${dur2AfterStep1Back}；步进 0.1 秒：第 3 行「−0.1s」置灰：${minus01Disabled}；第 2 行 +0.1s：时长 ${dur2BeforeStep} → ${dur2AfterStep01}，总时长 → ${expectedStep01Total}，−0.1s 改回 ${dur2AfterStep01Back}`,
+    );
+
+    // 14. 字幕批量平移：重载示例时间线（4 条字幕 0–3 / 3–6 / 6–9 /
+    //     9–10.5，总时长 10.5 秒），先把第 1 条开始时间改成 1 秒
+    //     腾出前移空间；前移 1 秒、后移 1 秒改回；再后移 1 秒时
+    //     第 4 条会超出总时长，整批拒绝；秒数填 0 只提示不改。
+    await page.click("#sample-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    const readSubStarts = () =>
+      page.$$eval('#subtitle-rows input[data-field="start"]', (els) =>
+        els.map((e) => Number(e.value)),
+      );
+    const readSubEnds = () =>
+      page.$$eval('#subtitle-rows input[data-field="end"]', (els) =>
+        els.map((e) => Number(e.value)),
+      );
+    await page.$eval('input[data-sub="0"][data-field="start"]', (e) => {
+      e.value = "1";
+      e.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await sleep(700); // 等防抖校验跑完
+    const subsBefore = await readSubStarts();
+    await page.click("#shift-subtitles-back-btn");
+    await page.waitForFunction(
+      () => document.querySelector('input[data-sub="0"][data-field="start"]')?.value === "0",
+      { timeout: 5000 },
+    );
+    const subsAfterBack = await readSubStarts();
+    const endsAfterBack = await readSubEnds();
+    await page.click("#shift-subtitles-forward-btn");
+    await page.waitForFunction(
+      () => document.querySelector('input[data-sub="0"][data-field="start"]')?.value === "1",
+      { timeout: 5000 },
+    );
+    const subsAfterForward = await readSubStarts();
+    const endsAfterForward = await readSubEnds();
+    // 再后移 1 秒：第 4 条 end 会到 11.5 > 10.5，整批拒绝、字幕不变。
+    await page.click("#shift-subtitles-forward-btn");
+    await sleep(700);
+    const subsAfterReject = await readSubStarts();
+    const shiftMsg = await page.$eval("#subtitle-shift-msg", (e) => e.textContent);
+    // 秒数填 0：只提示，不改。
+    await page.$eval("#subtitle-shift-input", (e) => {
+      e.value = "0";
+    });
+    await page.click("#shift-subtitles-forward-btn");
+    await sleep(300);
+    const subsAfterZero = await readSubStarts();
+    const shiftMsgZero = await page.$eval("#subtitle-shift-msg", (e) => e.textContent);
+    record(
+      "字幕批量平移",
+      JSON.stringify(subsBefore) === "[1,3,6,9]" &&
+        JSON.stringify(subsAfterBack) === "[0,2,5,8]" &&
+        JSON.stringify(endsAfterBack) === "[2,5,8,9.5]" &&
+        JSON.stringify(subsAfterForward) === "[1,3,6,9]" &&
+        JSON.stringify(endsAfterForward) === "[3,6,9,10.5]" &&
+        JSON.stringify(subsAfterReject) === "[1,3,6,9]" &&
+        shiftMsg.includes("超出总时长") &&
+        JSON.stringify(subsAfterZero) === "[1,3,6,9]" &&
+        shiftMsgZero.includes("大于 0"),
+      `改第 1 条开始为 1 秒后：${JSON.stringify(subsBefore)}；前移 1 秒：开始 ${JSON.stringify(subsAfterBack)}、结束 ${JSON.stringify(endsAfterBack)}；后移 1 秒改回：开始 ${JSON.stringify(subsAfterForward)}、结束 ${JSON.stringify(endsAfterForward)}；再后移被拒：${JSON.stringify(subsAfterReject)}，提示「${shiftMsg}」；秒数填 0：${JSON.stringify(subsAfterZero)}，提示「${shiftMsgZero}」`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});

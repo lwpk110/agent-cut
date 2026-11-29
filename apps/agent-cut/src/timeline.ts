@@ -118,6 +118,41 @@ export function defaultClipDuration(
   return kind === "video" ? 5 : 3;
 }
 
+/** 字幕批量平移：把全部字幕的 start / end 都加 delta 秒（前移传负值）。
+ *  返回新数组，不改原数组；结果四舍五入到 0.1 秒（避免浮点尾巴）。
+ *  整批拒绝、不静默截断：delta 不是有限非零数、没有字幕、平移后
+ *  任一条字幕 start < 0 或 end > 总时长时返回 ok:false 并说明原因，
+ *  调用方只提示（与批量设置 / 缩放片段时长同一模式）。 */
+export function shiftSubtitles(
+  subtitles: Subtitle[],
+  total: number,
+  delta: number,
+): { ok: boolean; error?: string; shifted?: Subtitle[] } {
+  if (!Number.isFinite(delta) || delta === 0) {
+    return { ok: false, error: "请输入大于 0 的平移秒数。" };
+  }
+  if (subtitles.length === 0) {
+    return { ok: false, error: "暂无字幕可平移。" };
+  }
+  const shifted = subtitles.map((s) => ({
+    ...s,
+    start: Math.round((s.start + delta) * 10) / 10,
+    end: Math.round((s.end + delta) * 10) / 10,
+  }));
+  const bad = shifted.findIndex((s) => s.start < 0 || s.end > total);
+  if (bad >= 0) {
+    const s = shifted[bad];
+    return {
+      ok: false,
+      error:
+        s.start < 0
+          ? `第 ${bad + 1} 条字幕前移后会早于 0 秒，整批未平移。`
+          : `第 ${bad + 1} 条字幕后移后会超出总时长 ${total.toFixed(1)} 秒，整批未平移。`,
+    };
+  }
+  return { ok: true, shifted };
+}
+
 /** 浏览器预览模式下的本地校验（与后端 Rust validate() 同规则）。
  *  在 Tauri 里优先调 validate_timeline 命令；只有调不到命令时才用它。 */
 export function validateLocally(t: Timeline): ValidationResult {
