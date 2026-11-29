@@ -448,6 +448,14 @@
 - 验证：`release.yml` / `ci.yml` YAML 校验通过；本机无法验证 Android 构建（沙箱禁 JVM 直接 TCP），以 CI 的 `build-android` 任务为准——重打 v0.1.0-dev 后看该 job 是否 success、Release 是否出现 `agent-cut_0.1.0_arm64-debug.apk`（预期 15 个产物）。
 - 未做：推 PUSH-61、重打 v0.1.0-dev 并核查新 Release run。
 
+## MCP `edit_apply` 改走 core 命令（PUSH-62，2026-11-29）
+
+- 本轮先核查远程：PUSH-60 + PUSH-61 的 Release run 46264732785（head 4b244131）已完成，结论 failure——verify 门禁与 Linux / Windows / macOS 三路打包全部 success，`build-android` 再次失败，仍是第 6 步「Install Android SDK」（job 141354234316）。PUSH-61 的修复本身已在 4b244131 中，但失败原因换了——日志 zip 两次下载都超时未拿到（api.github.com 调用本身 `TimeoutError`），根因尚未看到日志原文，待查。Release v0.1.0-dev 仍是 14 个产物，缺 APK。macOS job 本轮 success，未复现 PUSH-57 的失败。
+- 按 Concat 计划 P1-1 第二步：`crates/agent-cut-mcp/src/lib.rs` 删 `apply_one_operation` 与四个 helper（共 211 行），`edit_apply_json` 改为逐个 `Command::from_json` → 包成 `Command::Batch` → core `apply()`；返回结构不变，空数组仍是 no-op；解析失败报“第 N 个操作解析失败”仍带步号；嵌套 `{"op": "batch"}` 展平进同一原子单元；`set_all_clip_durations` 现在 MCP 也能用。core 的 14 种命令语义与旧 MCP 实现逐项一致（无字幕平移拒绝、缩到 0 秒拒绝、set_bgm 默认音量 0.3、旧 `fade` 别名）。
+- 环境：Tauri 开发库第 9 次丢失，且 apt 装的运行时库也被重启清掉（dpkg 无记录）。新办法：`scripts/restore-tauri-libs.sh`——用 AppImage 打包目录里的完整运行时库（200 个 .so）重建 11 个开发链接到 `~/.tauri-libs/`，`LIBRARY_PATH` / `LD_LIBRARY_PATH` 指过去即可，不再 apt 重装（apt 镜像 113 kB/s，重装一次 10 分钟以上）。
+- 门禁终态：`cargo fmt --check` 通过；`cargo test --workspace` 全过——core 54/54、MCP 21 单元（新增 3 项）+ 1 stdio、Tauri 15/15（靠恢复脚本）；`cargo clippy --workspace --all-targets` 干净；前端未改动，`npm run build` 通过，node 断言 12/12，e2e 20/20。
+- 未做：拿到 `build-android` 失败 job 第 6 步的日志原文并定位新失败原因（PUSH-63 候选）；推 PUSH-62、把 v0.1.0-dev 重打到新提交并核查 Release；P1-1 第三步：前端 `main.ts` 的 mutation 逐步改走 core `History`。
+
 ## 文档索引
 
 仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-61 功能清单，共 61 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。

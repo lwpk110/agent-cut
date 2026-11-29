@@ -153,7 +153,7 @@ pub fn list_tools() -> Vec<Tool> {
         },
         Tool {
             name: "edit_apply",
-            description: "批量编辑时间线：一次传入多个操作，按顺序执行，一批算一步。操作名（op 字段）：add_clip{src, duration, caption?}、remove_clip{index}、move_clip{index, to}、duplicate_clip{index}、split_clip{index}（中点切两段）、set_clip_duration{index, duration}、set_transition_duration{index, duration}、set_transition_type{index, type}（cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；fade 等同 cross-fade）、scale_clips{factor}（片段与字幕同倍数缩放）、shift_subtitles{seconds}、set_bgm{src, volume?}、clear_bgm{}。序号均为 0 起。任一操作失败或最终校验不通过时整批不做、原时间线不变；不静默截断或修正。返回新的时间线 JSON 与紧凑摘要。只改内存里的时间线，不写文件、不渲染、不联网。",
+            description: "批量编辑时间线：一次传入多个操作，按顺序执行，一批算一步。操作名（op 字段）：add_clip{src, duration, caption?}、remove_clip{index}、move_clip{index, to}、duplicate_clip{index}、split_clip{index}（中点切两段）、set_clip_duration{index, duration}、set_all_clip_durations{duration}（全部片段设为同一时长）、set_transition_duration{index, duration}、set_transition_type{index, type}（cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；fade 等同 cross-fade）、scale_clips{factor}（片段与字幕同倍数缩放）、shift_subtitles{seconds}、set_bgm{src, volume?}、clear_bgm{}。序号均为 0 起。任一操作失败或最终校验不通过时整批不做、原时间线不变；不静默截断或修正。返回新的时间线 JSON 与紧凑摘要。只改内存里的时间线，不写文件、不渲染、不联网。",
             input_schema: object_schema(
                 json!({
                     "timeline_json": {
@@ -445,225 +445,19 @@ pub fn timeline_read_json(text: &str) -> Result<Value, String> {
     Ok(timeline_summary(&timeline))
 }
 
-/// One batch-edit operation, taken from an `edit_apply`
-/// `operations` array element. The `op` field names the
-/// operation; the rest of the fields are its arguments.
-/// Index arguments are 0-based clip / transition positions.
-fn op_usize(op: &Value, key: &str) -> Result<usize, String> {
-    op.get(key)
-        .and_then(|v| v.as_u64())
-        .map(|n| n as usize)
-        .ok_or_else(|| format!("操作缺少非负整数参数: {key}"))
-}
-
-fn op_f64(op: &Value, key: &str) -> Result<f64, String> {
-    op.get(key)
-        .and_then(|v| v.as_f64())
-        .ok_or_else(|| format!("操作缺少数字参数: {key}"))
-}
-
-fn op_str<'a>(op: &'a Value, key: &str) -> Result<&'a str, String> {
-    op.get(key)
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| format!("操作缺少字符串参数: {key}"))
-}
-
-/// Round to 0.1 s, the display and batch-edit precision used
-/// by the frontend (avoids float tails like 0.8000000119).
-fn round1(value: f64) -> f64 {
-    (value * 10.0).round() / 10.0
-}
-
-/// Apply one batch-edit operation to a timeline, in place.
-///
-/// The mutation semantics mirror the frontend (see
-/// `apps/agent-cut/src/main.ts`): remove / move / duplicate /
-/// split leave the transitions array untouched (a transition
-/// that no longer fits is caught by the final `validate`, and
-/// the caller fixes it — nothing is silently rewritten);
-/// split cuts at the exact midpoint with the same src and
-/// caption; scale multiplies clip durations and subtitle
-/// bounds by the same factor, rounded to 0.1 s. Bounds and
-/// value errors are reported, not clamped.
-fn apply_one_operation(
-    timeline: &mut agent_cut_core::timeline::Timeline,
-    op: &Value,
-) -> Result<(), String> {
-    use agent_cut_core::timeline::{Bgm, Clip, TransitionKind};
-    let name = op_str(op, "op")?;
-    match name {
-        "add_clip" => {
-            let src = op_str(op, "src")?.to_string();
-            let duration = op_f64(op, "duration")?;
-            if src.trim().is_empty() {
-                return Err("add_clip: src 不能为空".to_string());
-            }
-            if !duration.is_finite() || duration <= 0.0 {
-                return Err(format!("add_clip: duration 必须大于 0，得到 {duration}"));
-            }
-            let caption = op
-                .get("caption")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            timeline.clips.push(Clip {
-                src,
-                duration,
-                caption,
-                extra: Default::default(),
-            });
-        }
-        "remove_clip" => {
-            let index = op_usize(op, "index")?;
-            if index >= timeline.clips.len() {
-                return Err(format!(
-                    "remove_clip: index {index} 超出片段数 {}",
-                    timeline.clips.len()
-                ));
-            }
-            timeline.clips.remove(index);
-        }
-        "move_clip" => {
-            let index = op_usize(op, "index")?;
-            let to = op_usize(op, "to")?;
-            let len = timeline.clips.len();
-            if index >= len {
-                return Err(format!("move_clip: index {index} 超出片段数 {len}"));
-            }
-            if to >= len {
-                return Err(format!("move_clip: to {to} 超出片段数 {len}"));
-            }
-            // Remove first, then insert at the target position:
-            // `to` is the clip's position in the final list.
-            let clip = timeline.clips.remove(index);
-            timeline.clips.insert(to, clip);
-        }
-        "duplicate_clip" => {
-            let index = op_usize(op, "index")?;
-            if index >= timeline.clips.len() {
-                return Err(format!(
-                    "duplicate_clip: index {index} 超出片段数 {}",
-                    timeline.clips.len()
-                ));
-            }
-            let clip = timeline.clips[index].clone();
-            timeline.clips.insert(index + 1, clip);
-        }
-        "split_clip" => {
-            let index = op_usize(op, "index")?;
-            if index >= timeline.clips.len() {
-                return Err(format!(
-                    "split_clip: index {index} 超出片段数 {}",
-                    timeline.clips.len()
-                ));
-            }
-            // Exact halves, same src and caption, total
-            // unchanged; transitions are left untouched.
-            let half = timeline.clips[index].duration / 2.0;
-            timeline.clips[index].duration = half;
-            let mut second = timeline.clips[index].clone();
-            second.duration = half;
-            timeline.clips.insert(index + 1, second);
-        }
-        "set_clip_duration" => {
-            let index = op_usize(op, "index")?;
-            let duration = op_f64(op, "duration")?;
-            if index >= timeline.clips.len() {
-                return Err(format!(
-                    "set_clip_duration: index {index} 超出片段数 {}",
-                    timeline.clips.len()
-                ));
-            }
-            timeline.clips[index].duration = duration;
-        }
-        "set_transition_duration" => {
-            let index = op_usize(op, "index")?;
-            let duration = op_f64(op, "duration")?;
-            if index >= timeline.transitions.len() {
-                return Err(format!(
-                    "set_transition_duration: index {index} 超出转场数 {}",
-                    timeline.transitions.len()
-                ));
-            }
-            timeline.transitions[index].duration = duration;
-        }
-        "set_transition_type" => {
-            let index = op_usize(op, "index")?;
-            let kind_name = op_str(op, "type")?;
-            if index >= timeline.transitions.len() {
-                return Err(format!(
-                    "set_transition_type: index {index} 超出转场数 {}",
-                    timeline.transitions.len()
-                ));
-            }
-            // The serde alias accepts the legacy "fade" as
-            // cross-fade; anything else is rejected here.
-            let kind: TransitionKind = serde_json::from_value(json!(kind_name))
-                .map_err(|_| format!("set_transition_type: 未知的转场类型 {kind_name}"))?;
-            timeline.transitions[index].kind = kind;
-        }
-        "scale_clips" => {
-            let factor = op_f64(op, "factor")?;
-            if !factor.is_finite() || factor <= 0.0 {
-                return Err(format!("scale_clips: factor 必须大于 0，得到 {factor}"));
-            }
-            let scaled: Vec<f64> = timeline
-                .clips
-                .iter()
-                .map(|c| round1(c.duration * factor))
-                .collect();
-            if scaled.iter().any(|d| *d <= 0.0) {
-                return Err("scale_clips: 缩放后有片段时长会变成 0 秒，请用更大的倍数".to_string());
-            }
-            for (clip, duration) in timeline.clips.iter_mut().zip(scaled) {
-                clip.duration = duration;
-            }
-            // Subtitles scale by the same factor (P0-1 lesson:
-            // scaling clips only leaves subtitles out of range).
-            // Bounds are checked by the final validate.
-            for sub in timeline.subtitles.iter_mut() {
-                sub.start = round1(sub.start * factor);
-                sub.end = round1(sub.end * factor);
-            }
-        }
-        "shift_subtitles" => {
-            let seconds = op_f64(op, "seconds")?;
-            if !seconds.is_finite() || seconds == 0.0 {
-                return Err("shift_subtitles: seconds 必须是非零有限数".to_string());
-            }
-            if timeline.subtitles.is_empty() {
-                return Err("shift_subtitles: 暂无字幕可平移".to_string());
-            }
-            for sub in timeline.subtitles.iter_mut() {
-                sub.start = round1(sub.start + seconds);
-                sub.end = round1(sub.end + seconds);
-            }
-        }
-        "set_bgm" => {
-            let src = op_str(op, "src")?.to_string();
-            if src.trim().is_empty() {
-                return Err("set_bgm: src 不能为空".to_string());
-            }
-            let volume = op.get("volume").and_then(|v| v.as_f64()).unwrap_or(0.3);
-            timeline.bgm = Some(Bgm { src, volume });
-        }
-        "clear_bgm" => {
-            timeline.bgm = None;
-        }
-        other => {
-            return Err(format!("未知的操作: {other}"));
-        }
-    }
-    Ok(())
-}
-
 /// Batch-edit a timeline atomically.
 ///
-/// Parses `timeline_json`, applies `operations` in order to a
-/// clone, then validates the result with the core rules. Any
+/// Parses `timeline_json`, parses `operations` into core
+/// [`Command`]s (one [`Command::Batch`] for the whole array),
+/// and applies them with [`agent_cut_core::command::apply`]:
+/// validate-first on a clone, swapped in only when the whole
+/// timeline still passes the core rules. Any parse error,
 /// operation error or validation failure rejects the whole
 /// batch: the returned `Err` carries the reason, and the
 /// input timeline is untouched (the caller keeps the original
-/// JSON — this function never mutates its input). On success
+/// JSON — this function never mutates its input). A nested
+/// `{"op": "batch", "commands": [...]}` element flattens
+/// into the same atomic unit (core semantics). On success
 /// it returns `{"ok": true, "applied": …, "timeline_json":
 /// …, "total_duration_secs": …, "summary": …}` where
 /// `timeline_json` is the new timeline (unknown fields kept,
@@ -671,19 +465,24 @@ fn apply_one_operation(
 /// [`timeline_summary`] of the result. An empty operations
 /// array applies nothing and returns the original timeline.
 pub fn edit_apply_json(timeline_json: &str, operations: &Value) -> Result<Value, String> {
+    use agent_cut_core::command::{apply, Command};
     use agent_cut_core::timeline::Timeline;
     let ops = operations
         .as_array()
         .ok_or_else(|| "operations 必须是操作数组".to_string())?;
-    let mut timeline = Timeline::from_json(timeline_json).map_err(|e| e.to_string())?;
+    let mut commands = Vec::with_capacity(ops.len());
     for (i, op) in ops.iter().enumerate() {
-        apply_one_operation(&mut timeline, op)
-            .map_err(|e| format!("第 {} 个操作失败: {e}", i + 1))?;
+        let text = serde_json::to_string(op).map_err(|e| e.to_string())?;
+        let command =
+            Command::from_json(&text).map_err(|e| format!("第 {} 个操作解析失败: {e}", i + 1))?;
+        commands.push(command);
     }
-    // Whole-batch validation: a batch that leaves the timeline
-    // invalid (clip duration 0, transition too long, subtitle
-    // out of bounds, …) is rejected as a unit.
-    timeline.validate().map_err(|e| e.to_string())?;
+    let mut timeline = Timeline::from_json(timeline_json).map_err(|e| e.to_string())?;
+    // Core `apply` validates on a clone and swaps in only on
+    // success, so a batch that leaves the timeline invalid is
+    // rejected as a unit; a parse failure above is also
+    // whole-batch, since no command has run yet at that point.
+    apply(&mut timeline, Command::Batch { commands }).map_err(|e| e.to_string())?;
     let out = serde_json::to_string(&timeline).map_err(|e| e.to_string())?;
     let summary = timeline_summary(&timeline);
     Ok(json!({
@@ -1125,6 +924,64 @@ mod tests {
         let noop = edit_apply_json(original, &json!([])).unwrap();
         assert_eq!(noop["applied"], json!(0));
         assert_eq!(noop["total_duration_secs"], json!(8.0));
+    }
+
+    #[test]
+    fn edit_apply_applies_set_all_clip_durations() {
+        // New with core commands: every clip to 4 s, subtitle
+        // untouched (3 s in, total 12 - 1 = 11 s).
+        let ops = json!([{"op": "set_all_clip_durations", "duration": 4}]);
+        let out = edit_apply_json(batch_timeline_json(), &ops).unwrap();
+        assert!((out["total_duration_secs"].as_f64().unwrap() - 11.0).abs() < 1e-9);
+        let t =
+            agent_cut_core::timeline::Timeline::from_json(out["timeline_json"].as_str().unwrap())
+                .unwrap();
+        assert!(t.clips.iter().all(|c| (c.duration - 4.0).abs() < 1e-9));
+        // Invalid duration is rejected, not clamped.
+        let bad = json!([{"op": "set_all_clip_durations", "duration": 0}]);
+        assert!(edit_apply_json(batch_timeline_json(), &bad).is_err());
+    }
+
+    #[test]
+    fn edit_apply_supports_nested_batch_atomically() {
+        // A nested {"op": "batch"} flattens into the same
+        // atomic unit: success applies both inner ops.
+        let ops = json!([
+            {"op": "batch", "commands": [
+                {"op": "set_clip_duration", "index": 0, "duration": 4},
+                {"op": "duplicate_clip", "index": 2}
+            ]}
+        ]);
+        let out = edit_apply_json(batch_timeline_json(), &ops).unwrap();
+        let t =
+            agent_cut_core::timeline::Timeline::from_json(out["timeline_json"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(t.clips.len(), 4);
+        assert!((t.clips[0].duration - 4.0).abs() < 1e-9);
+        // A failing inner op rejects the whole batch.
+        let bad = json!([
+            {"op": "set_clip_duration", "index": 0, "duration": 4},
+            {"op": "batch", "commands": [
+                {"op": "remove_clip", "index": 9}
+            ]}
+        ]);
+        assert!(edit_apply_json(batch_timeline_json(), &bad).is_err());
+    }
+
+    #[test]
+    fn edit_apply_parse_error_names_the_step() {
+        // Missing a required field is a parse failure, and it
+        // still names which operation in the batch failed.
+        let missing = json!([
+            {"op": "set_clip_duration", "index": 0, "duration": 4},
+            {"op": "remove_clip"}
+        ]);
+        let err = edit_apply_json(batch_timeline_json(), &missing).unwrap_err();
+        assert!(err.contains("第 2 个操作解析失败"), "error was: {err}");
+        // The first op did not run: the batch is whole-or-nothing.
+        let unknown = json!([{"op": "explode_clip", "index": 0}]);
+        let err = edit_apply_json(batch_timeline_json(), &unknown).unwrap_err();
+        assert!(err.contains("第 1 个操作解析失败"), "error was: {err}");
     }
 
     #[test]
