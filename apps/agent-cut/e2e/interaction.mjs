@@ -56,7 +56,7 @@
 // 15. 批量缩放同步缩放字幕：重载示例时间线，先批量设 4 秒
 //     （总时长 14.5 秒），再 ×0.5 缩放：片段都变 2 秒、总时长
 //     6.5 秒，字幕同步减半（开始 0/1.5/3/4.5、结束 1.5/3/4.5/
-//     5.3），校验通过；界面上所有时长显示都最多 1 位小数；再
+//     5.25），校验通过；界面上所有时长显示都最多 3 位小数；再
 //     ×0.5 时第 4 条字幕会超出新总时长 2.5 秒，整批拒绝、片段
 //     与字幕都不变并提示（放在字幕平移测试之后）。
 // 16. 快照式撤销 / 重做：重载示例时间线；空栈时撤销/重做按钮
@@ -175,8 +175,8 @@ async function main() {
     const durInput = await page.$eval('input[data-clip="0"][data-field="duration"]', (e) => e.value);
     record(
       "拖拽改时长",
-      totalAfter === "11.5 秒" && durInput === "4.0",
-      `总时长 ${totalBefore} → ${totalAfter}，表格时长输入框 = ${durInput}（期望 11.5 秒 / 4.0）`,
+      totalAfter === "11.5 秒" && durInput === "4",
+      `总时长 ${totalBefore} → ${totalAfter}，表格时长输入框 = ${durInput}（期望 11.5 秒 / 4）`,
     );
 
     // 2. BGM 选择 + 波形：点 CC BY 曲目，署名行出现；解码后画布有真实波形。
@@ -218,7 +218,7 @@ async function main() {
     );
 
     // 3. 预览播放：状态先后推进到第 2/4 片段、播完。
-    // 注意：前面拖拽已把第 1 个片段改成 4.0 秒，所以不等固定 3.6 秒，
+    // 注意：前面拖拽已把第 1 个片段改成 4 秒，所以不等固定 3.6 秒，
     // 而是等状态文字本身推进到第 2 个片段。
     await page.click("#preview-play-btn");
     await page.waitForFunction(
@@ -396,8 +396,8 @@ async function main() {
     record(
       "转场时长编辑",
       totalAfterTr1 === expectedTrTotal &&
-        extraAfterTr1.includes("1. cross-fade 1.0s") &&
-        markAfterTr1.includes("1.0s") &&
+        extraAfterTr1.includes("1. cross-fade 1s") &&
+        markAfterTr1.includes("1s") &&
         validationBad.includes("校验未通过") &&
         validationBad.includes("必须小于相邻片段时长") &&
         totalAfterTrBack === totalBeforeTr &&
@@ -460,7 +460,7 @@ async function main() {
       rowsAfterBatch === rowsBeforeBatch &&
         totalAfterBatch === expectedBatchTotal &&
         dursAfterBatch.length === rowsBeforeBatch &&
-        dursAfterBatch.every((v) => v === "4.0") &&
+        dursAfterBatch.every((v) => v === "4") &&
         metaAfterBatch.includes(`${rowsBeforeBatch} 个片段`) &&
         totalAfterZero === totalAfterBatch &&
         batchMsgZero.includes("大于 0") &&
@@ -746,14 +746,14 @@ async function main() {
     const subsBefore = await readSubStarts();
     await page.click("#shift-subtitles-back-btn");
     await page.waitForFunction(
-      () => document.querySelector('input[data-sub="0"][data-field="start"]')?.value === "0.0",
+      () => document.querySelector('input[data-sub="0"][data-field="start"]')?.value === "0",
       { timeout: 5000 },
     );
     const subsAfterBack = await readSubStarts();
     const endsAfterBack = await readSubEnds();
     await page.click("#shift-subtitles-forward-btn");
     await page.waitForFunction(
-      () => document.querySelector('input[data-sub="0"][data-field="start"]')?.value === "1.0",
+      () => document.querySelector('input[data-sub="0"][data-field="start"]')?.value === "1",
       { timeout: 5000 },
     );
     const subsAfterForward = await readSubStarts();
@@ -787,7 +787,7 @@ async function main() {
 
     // 15. 批量缩放同步缩放字幕：重载示例时间线，先批量设 4 秒
     //     （总时长 14.5 秒），再 ×0.5：片段 2 秒、总时长 6.5 秒，
-    //     字幕同步减半且校验通过；界面时长显示最多 1 位小数；
+    //     字幕同步减半且校验通过；界面时长显示最多 3 位小数；
     //     再 ×0.5 时第 4 条字幕会超出新总时长 2.5 秒，整批拒绝。
     await page.click("#sample-btn");
     await page.waitForFunction(
@@ -833,7 +833,7 @@ async function main() {
     );
     const validationAfterScale = await page.$eval("#validate-result", (e) => e.textContent);
     // 界面上所有时长显示：片段/转场/字幕输入框、轨道时长标记、
-    // 转场摘要、总时长——都不应出现 2 位以上小数。
+    // 转场摘要、总时长——都不应出现 4 位以上小数。
     const shownDurations = await page.$$eval(
       'input[data-field="duration"], input[data-transition], #subtitle-rows input[data-field="start"], #subtitle-rows input[data-field="end"]',
       (inputs) => inputs.map((i) => i.value),
@@ -844,7 +844,7 @@ async function main() {
     const extraSummaryAfterScale = await page.$eval("#extra-summary", (e) => e.textContent);
     const totalAfterScaleSubs = await page.$eval("#total-duration", (e) => e.textContent);
     const badFormat = [...shownDurations, ...trackDurTexts, extraSummaryAfterScale, totalAfterScaleSubs].filter(
-      (s) => /\d+\.\d{2,}/.test(s),
+      (s) => /\d+\.\d{4,}/.test(s),
     );
     // 再 ×0.5：片段会变 1 秒、总时长 2.5 秒，第 4 条字幕按倍数
     // 缩放后末尾 2.625 秒（5.25 × 0.5 → 2.625）> 2.5 秒，整批拒绝。
@@ -863,16 +863,16 @@ async function main() {
       "批量缩放同步缩放字幕",
       JSON.stringify(dursAfterScaleSubs) === "[2,2,2,2]" &&
         JSON.stringify(subsStartsAfterScale) === "[0,1.5,3,4.5]" &&
-        JSON.stringify(subsEndsAfterScale) === "[1.5,3,4.5,5.3]" &&
+        JSON.stringify(subsEndsAfterScale) === "[1.5,3,4.5,5.25]" &&
         validationAfterScale.includes("校验通过") &&
         validationAfterScale.includes("总时长 6.5 秒") &&
         badFormat.length === 0 &&
         JSON.stringify(dursAfterRejectScale) === "[2,2,2,2]" &&
         totalAfterRejectScale === "6.5 秒" &&
         JSON.stringify(subsStartsAfterReject) === "[0,1.5,3,4.5]" &&
-        JSON.stringify(subsEndsAfterReject) === "[1.5,3,4.5,5.3]" &&
+        JSON.stringify(subsEndsAfterReject) === "[1.5,3,4.5,5.25]" &&
         scaleRejectMsg.includes("超出总时长"),
-      `批量设 4 秒后 ×0.5：片段 ${JSON.stringify(dursAfterScaleSubs)}，总时长 ${totalAfterScaleSubs}，字幕开始 ${JSON.stringify(subsStartsAfterScale)}、结束 ${JSON.stringify(subsEndsAfterScale)}，校验「${validationAfterScale.trim().slice(0, 20)}」，超 1 位小数显示：${JSON.stringify(badFormat)}；再 ×0.5 被拒：片段 ${JSON.stringify(dursAfterRejectScale)}、总时长 ${totalAfterRejectScale}、字幕不变，提示「${scaleRejectMsg}」`,
+      `批量设 4 秒后 ×0.5：片段 ${JSON.stringify(dursAfterScaleSubs)}，总时长 ${totalAfterScaleSubs}，字幕开始 ${JSON.stringify(subsStartsAfterScale)}、结束 ${JSON.stringify(subsEndsAfterScale)}，校验「${validationAfterScale.trim().slice(0, 20)}」，超 3 位小数显示：${JSON.stringify(badFormat)}；再 ×0.5 被拒：片段 ${JSON.stringify(dursAfterRejectScale)}、总时长 ${totalAfterRejectScale}、字幕不变，提示「${scaleRejectMsg}」`,
     );
 
     // 16. 快照式撤销 / 重做：重载示例时间线；空栈时撤销/重做按钮

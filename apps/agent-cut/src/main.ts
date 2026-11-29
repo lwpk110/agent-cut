@@ -26,7 +26,7 @@
 // 10. 复制片段：片段表每行有「复制」按钮，点后把该片段原样克隆
 //     一份插在它之后（先停预览，预览按序号推进，插片段会错位），
 //     刷新片段表、总时长、轨道并触发重校验；序号非法不做任何事。
-// 11. 转场时长编辑：转场列表里每个转场可直接改时长（0.1 秒步进），
+// 11. 转场时长编辑：转场列表里每个转场可直接改时长（0.001 秒步进），
 //     改完总时长、轨道转场标记与校验即时更新；转场时长须小于
 //     相邻两片段的时长，否则校验不通过（与后端同规则，不静默截断）。
 // 12. 批量设置片段时长：片段表上方输入一个时长，点「全部设为
@@ -47,12 +47,12 @@
 //     的 start / end 按同一倍数缩放（先停预览，改时长会让预览
 //     序号错位），刷新片段表、字幕表、总时长、轨道并触发重校验；
 //     倍数 ≤ 0 或非数字时不做任何事，只给一句提示，不静默截断、
-//     不自动修正；缩放后四舍五入到 0.1 秒（避免浮点尾巴），若有
+//     不自动修正；缩放后片段四舍五入到 0.1 秒、字幕毫秒取整（避免浮点尾巴），若有
 //     片段被缩到 0 秒、或缩放后任一条字幕超出新总时长，整批拒
 //     绝并提示换更大倍数或先改字幕；新时长若不大于转场时长，校
 //     验会按后端同规则报错，由用户自己改转场。界面上所有时长显
 //     示（片段表、转场行、字幕行、轨道、信息区、校验结果）统一
-//     用 toFixed(1) 格式化，不再出现多位小数的浮点尾巴。
+//     用 formatSecsNum / formatSecsShort 格式化（最多 3 位小数、去尾零），不再出现多位小数的浮点尾巴。
 // 15. 片段时长微调：片段表每行有「−步进 / +步进」按钮，点后把该
 //     片段的 duration 按当前微调步进加减（先停预览，改时长会让预览序号
 //     错位），刷新片段表、总时长、轨道并触发重校验；四舍五入到
@@ -65,7 +65,7 @@
 //     +1s 等）与「−步进」置灰边界即时跟着变；步进只影响微调按钮，
 //     不影响批量设置、批量缩放与轨道拖拽。
 // 17. 字幕批量平移：字幕区上方输入一个秒数，点「整体前移 / 后移」
-//     把全部字幕的 start / end 一起平移（四舍五入到 0.1 秒），刷新
+//     把全部字幕的 start / end 一起平移（毫秒取整），刷新
 //     字幕列表与校验；平移后任一条字幕超出 [0, 总时长] 时整批拒
 //     绝并提示，不静默截断；输入 ≤ 0 或非数字、无字幕时只提示。
 // 18. 撤销 / 重做：顶栏「撤销 / 重做」按钮 + Ctrl+Z /
@@ -97,6 +97,8 @@ import {
   TRANSITION_TYPES,
   defaultClipDuration,
   formatSecs,
+  formatSecsNum,
+  formatSecsShort,
   isValidTransitionType,
   parseTimeline,
   scaleSubtitles,
@@ -491,7 +493,7 @@ function renderShell(): void {
             <h3>片段（点击时长 / 字幕可直接编辑）</h3>
             <div class="row" id="batch-bar">
               <label for="batch-duration-input">批量改时长</label>
-              <input id="batch-duration-input" type="number" min="0.1" step="0.1" value="3" aria-label="批量设置片段时长（秒）" /> 秒
+              <input id="batch-duration-input" type="number" min="0.1" step="0.001" value="3" aria-label="批量设置片段时长（秒）" /> 秒
               <button id="batch-all-btn" type="button" class="mini">全部设为此时长</button>
               <label for="batch-scale-input">按比例缩放</label>
               <input id="batch-scale-input" type="number" min="0.1" step="0.1" value="1" aria-label="批量缩放片段时长倍数" /> 倍
@@ -516,7 +518,7 @@ function renderShell(): void {
             <h3>字幕</h3>
             <div class="row" id="subtitle-shift-bar">
               <label for="subtitle-shift-input">批量平移字幕</label>
-              <input id="subtitle-shift-input" type="number" min="0.1" step="0.1" value="1" aria-label="字幕批量平移秒数" /> 秒
+              <input id="subtitle-shift-input" type="number" min="0.1" step="0.001" value="1" aria-label="字幕批量平移秒数" /> 秒
               <button id="shift-subtitles-back-btn" type="button" class="mini">整体前移</button>
               <button id="shift-subtitles-forward-btn" type="button" class="mini">整体后移</button>
               <span id="subtitle-shift-msg" class="hint"></span>
@@ -620,7 +622,7 @@ function renderExtraSummary(): void {
   if (!timeline) return;
   el("extra-summary").textContent =
     timeline.transitions.length > 0
-      ? `转场：${timeline.transitions.map((t, i) => `${i + 1}. ${t.type} ${t.duration.toFixed(1)}s`).join("； ")}`
+      ? `转场：${timeline.transitions.map((t, i) => `${i + 1}. ${t.type} ${formatSecsShort(t.duration)}`).join("； ")}`
       : "无转场";
 }
 
@@ -649,7 +651,7 @@ function renderTransitions(): void {
       return `<div class="sub-row">
         <span>转场 ${i + 1}（片段 ${i + 1} → ${i + 2}）</span>
         <select data-transition-type="${i}" aria-label="转场 ${i + 1} 类型">${unknown}${options}</select>
-        <input type="number" min="0.1" step="0.1" value="${t.duration.toFixed(1)}"
+        <input type="number" min="0.1" step="0.001" value="${formatSecsNum(t.duration)}"
           data-transition="${i}" aria-label="转场 ${i + 1} 时长（秒）" /> 秒
       </div>`;
     })
@@ -974,7 +976,7 @@ function renderClips(): void {
       (c, i) => `<tr>
         <td>${i + 1}</td>
         <td><span class="src" title="${esc(c.src)}">${esc(fileNameOf(c.src))}</span></td>
-        <td><input type="number" min="0.1" step="0.1" value="${c.duration.toFixed(1)}"
+        <td><input type="number" min="0.1" step="0.001" value="${formatSecsNum(c.duration)}"
              data-clip="${i}" data-field="duration" aria-label="片段 ${i + 1} 时长" /></td>
         <td><input type="text" value="${esc(c.caption ?? "")}"
              data-clip="${i}" data-field="caption" placeholder="无字幕"
@@ -996,9 +998,9 @@ function renderSubtitles(): void {
     .map(
       (s, i) => `<div class="sub-row">
         <span>${i + 1}.</span>
-        <input type="number" min="0" step="0.1" value="${s.start.toFixed(1)}"
+        <input type="number" min="0" step="0.001" value="${formatSecsNum(s.start)}"
           data-sub="${i}" data-field="start" aria-label="字幕 ${i + 1} 开始时间" /> —
-        <input type="number" min="0" step="0.1" value="${s.end.toFixed(1)}"
+        <input type="number" min="0" step="0.001" value="${formatSecsNum(s.end)}"
           data-sub="${i}" data-field="end" aria-label="字幕 ${i + 1} 结束时间" />
         <input type="text" value="${esc(s.text)}"
           data-sub="${i}" data-field="text" placeholder="字幕文本"
@@ -1116,14 +1118,14 @@ function renderTrack(): void {
     parts.push(
       `<div class="clip-block${invalid ? " invalid" : ""}" style="width:${w}px" data-track-clip="${i}" title="${esc(fileNameOf(c.src))}">` +
         `<span>${esc(cap)}</span>` +
-        `<span class="clip-dur" data-track-dur="${i}">${c.duration.toFixed(1)}s</span>` +
+        `<span class="clip-dur" data-track-dur="${i}">${formatSecsShort(c.duration)}</span>` +
         `<div class="clip-handle" data-handle="${i}" title="拖动改时长"></div>` +
         `</div>`,
     );
     if (i < t.transitions.length) {
       const tr = t.transitions[i];
       parts.push(
-        `<div class="transition-mark" title="转场 ${esc(tr.type)}">${esc(tr.type)}<br>${tr.duration.toFixed(1)}s</div>`,
+        `<div class="transition-mark" title="转场 ${esc(tr.type)}">${esc(tr.type)}<br>${formatSecsShort(tr.duration)}</div>`,
       );
     }
   });
@@ -1143,7 +1145,7 @@ function onDragMove(e: PointerEvent): void {
   ) as HTMLElement | null;
   if (block) block.style.width = `${Math.max(24, next * PX_PER_SEC)}px`;
   const dur = document.querySelector(`[data-track-dur="${dragState.index}"]`);
-  if (dur) dur.textContent = `${next.toFixed(1)}s`;
+  if (dur) dur.textContent = formatSecsShort(next);
   const input = document.querySelector(
     `input[data-clip="${dragState.index}"][data-field="duration"]`,
   ) as HTMLInputElement | null;
@@ -1234,7 +1236,7 @@ async function decodeAndDraw(buf: ArrayBuffer, label: string): Promise<void> {
       }
       peaks.push(Math.min(1, max));
     }
-    drawWaveform(peaks, `${label} · ${audio.duration.toFixed(1)} 秒 · ${audio.sampleRate} Hz`, false);
+    drawWaveform(peaks, `${label} · ${formatSecsNum(audio.duration)} 秒 · ${audio.sampleRate} Hz`, false);
   } catch {
     drawPlaceholderWaveform(`${label}：无法解码该音频`);
   } finally {
@@ -1332,7 +1334,7 @@ async function showPreviewClip(index: number): Promise<void> {
   const img = el<HTMLImageElement>("preview-img");
   const video = el<HTMLVideoElement>("preview-video");
   const durMs = Math.max(100, clip.duration * 1000);
-  const label = `第 ${index + 1}/${timeline.clips.length} 片段 · ${(clip.caption ?? "").trim() || fileNameOf(clip.src)} · ${clip.duration.toFixed(1)} 秒`;
+  const label = `第 ${index + 1}/${timeline.clips.length} 片段 · ${(clip.caption ?? "").trim() || fileNameOf(clip.src)} · ${formatSecs(clip.duration)}`;
   el("preview-status").textContent = `正在预览：${label}`;
   const url = await resolveAssetSrc(clip.src);
   window.clearTimeout(previewTimer);
@@ -1494,7 +1496,7 @@ async function addClipToTimeline(
   });
   if (outcome.status === "applied" || outcome.status === "stale") {
     if (outcome.status === "stale") return "已加载新时间线，本次添加已取消。";
-    return `已把 ${fileNameOf(src)} 加到时间线（第 ${timeline.clips.length} 个片段，${duration.toFixed(1)} 秒），可在片段表里改时长。`;
+    return `已把 ${fileNameOf(src)} 加到时间线（第 ${timeline.clips.length} 个片段，${formatSecs(duration)}），可在片段表里改时长。`;
   }
   if (outcome.status === "rejected") {
     return `添加片段被拒绝：${outcome.error}`;
@@ -1505,7 +1507,7 @@ async function addClipToTimeline(
   renderMeta();
   renderTrack();
   scheduleValidation();
-  return `已把 ${fileNameOf(src)} 加到时间线（第 ${timeline.clips.length} 个片段，${duration.toFixed(1)} 秒），可在片段表里改时长。`;
+  return `已把 ${fileNameOf(src)} 加到时间线（第 ${timeline.clips.length} 个片段，${formatSecs(duration)}），可在片段表里改时长。`;
 }
 
 /** 从时间线移除第 index（0 起）个片段：先停预览（预览按

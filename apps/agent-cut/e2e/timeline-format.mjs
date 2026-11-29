@@ -33,6 +33,7 @@ import {
   SAMPLE_TIMELINE,
   defaultClipDuration,
   formatSecs,
+  formatSecsNum,
   formatSecsShort,
   parseTimeline,
   scaleSubtitles,
@@ -237,6 +238,8 @@ check("formatSecs 去尾零显示：0.75 / 3 / null", () => {
   assert.equal(formatSecs(10.5), "10.5 秒");
   assert.equal(formatSecs(null), "—");
   assert.equal(formatSecsShort(0.75), "0.75s");
+  assert.equal(formatSecsNum(5.25), "5.25");
+  assert.equal(formatSecsShort(1), "1s");
 });
 
 check("defaultClipDuration 按毫秒取整：probe 0.7512 → 0.751", () => {
