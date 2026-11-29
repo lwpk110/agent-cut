@@ -338,11 +338,23 @@ jobs:
 
       # The Release already exists (build-linux created it via
       # tauri-action); --clobber overwrites the APK on re-publish.
+      # NOTE (PUSH-64): the APK is NOT at outputs/apk/debug/app-debug.apk.
+      # Without --split-per-abi Gradle names the output "universal":
+      # outputs/apk/universal/debug/app-universal-debug.apk. Five
+      # independent sources confirm it for the same command
+      # (`tauri android build --apk --debug --target aarch64`):
+      # Datler docs, tauri-plugin-serialplugin docs, Erik Horton blog,
+      # Praison docs ("the `universal` segment is Gradle's name for
+      # 'not split per ABI'"), EasyTier DeepWiki. Run 46275178767
+      # failed exactly here: build step 10 succeeded, step 11 died
+      # at `test -f` on the wrong path. Find the APK instead of
+      # hard-coding the name, so a future per-ABI split
+      # (app-aarch64-debug.apk) still works.
       - name: Upload APK to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          APK=apps/agent-cut/src-tauri/gen/android/app/build/outputs/apk/debug/app-debug.apk
-          test -f "$APK" || { echo "::error::APK not found at $APK"; find apps/agent-cut/src-tauri/gen/android/app/build/outputs -name '*.apk'; exit 1; }
+          APK=$(find apps/agent-cut/src-tauri/gen/android/app/build/outputs/apk -name 'app-*-debug.apk' | head -n 1)
+          test -n "$APK" || { echo "::error::no debug APK under outputs/apk"; find apps/agent-cut/src-tauri/gen/android/app/build/outputs -name '*.apk'; exit 1; }
           cp "$APK" "agent-cut_0.1.0_arm64-debug.apk"
           gh release upload "${{ github.ref_name }}" "agent-cut_0.1.0_arm64-debug.apk" --clobber

@@ -69,6 +69,7 @@
 - 测试从 6 个补到 77 个，全部通过（core 43、MCP 18 单元 + 1 stdio 集成、Tauri 15）。
 - 字幕越界策略定为严格拒绝 + 修数据：测试时间线最后一条字幕 `end` 由 12 改为 10.5，与真实总时长一致。
 - Android SDK platform 包名修正（2026-11-29，PUSH-63）：从 API 37 起 platform 包名带次版本号，`platforms;android-37` 在仓库里不存在，正确名字是 `platforms;android-37.0`——PUSH-61 的包列表因此让 `build-android` 在「Install Android SDK」一步再次失败（Release run 46264732785，job 141354234316）；工作流包列表改为 `platform-tools platforms;android-37.0 build-tools;34.0.0 build-tools;36.0.0 build-tools;37.0.0`（37.0.0 是 AGP 9.3.1 对 compileSdk 37 的默认 build-tools）。
+- Android APK 上传路径修正（2026-11-29，PUSH-64）：`build-android` 的构建步骤已成功，但上传步骤在 `test -f outputs/apk/debug/app-debug.apk` 处失败——不开 `--split-per-abi` 时 Gradle 产物在 `outputs/apk/universal/debug/app-universal-debug.apk`（五处独立来源佐证）；上传步骤改为 `find outputs/apk -name 'app-*-debug.apk'` 定位产物再上传。
 
 ### 已知未完成
 
