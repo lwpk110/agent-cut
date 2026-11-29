@@ -1,5 +1,5 @@
 //! End-to-end test of the MCP server over stdio: spawn the real
-//! binary, speak JSON-RPC 2.0, and check the six tools.
+//! binary, speak JSON-RPC 2.0, and check the eight tools.
 //!
 //! Covers: initialize handshake, tools/list, and tools/call for
 //! validate_timeline (valid + invalid), plan_render (argv starts
@@ -7,9 +7,11 @@
 //! timeline really renders), search_media (empty index returns
 //! an empty list, with and without a kind filter),
 //! add_media_root (missing path refused, real folder indexed
-//! and then searchable), and add_media_file (missing path
+//! and then searchable), add_media_file (missing path
 //! refused, one real file indexed, searchable, and re-adding
-//! reports already_indexed).
+//! reports already_indexed), edit_apply (batch applies at
+//! once, bad batch is a tool error), and timeline_read
+//! (compact summary with clip start/end).
 
 use serde_json::{json, Value};
 use std::{
@@ -154,7 +156,7 @@ fn stdio_initialize_list_and_call_all_three_tools() {
     assert!(init_result["capabilities"]["tools"].is_object());
     client.notify("notifications/initialized", json!({}));
 
-    // tools/list: the six tools, in stable order
+    // tools/list: the eight tools, in stable order
     let list = client.call(2, "tools/list", json!({}));
     let tools = tool_result(&list)["tools"]
         .as_array()
@@ -171,7 +173,9 @@ fn stdio_initialize_list_and_call_all_three_tools() {
             "render",
             "search_media",
             "add_media_root",
-            "add_media_file"
+            "add_media_file",
+            "edit_apply",
+            "timeline_read"
         ]
     );
     for tool in tools {
@@ -392,8 +396,56 @@ fn stdio_initialize_list_and_call_all_three_tools() {
     assert_eq!(structured(&again)["total_items"], json!(3));
     let _ = std::fs::remove_dir_all(&single_dir);
 
+    // timeline_read: compact summary, clip start/end included
+    let summary = call_tool(
+        &mut client,
+        18,
+        "timeline_read",
+        json!({"timeline_json": VALID_TIMELINE}),
+    );
+    assert_eq!(tool_result(&summary)["isError"], json!(false));
+    assert_eq!(structured(&summary)["ok"], json!(true));
+    assert_eq!(structured(&summary)["clip_count"], json!(1));
+    assert_eq!(structured(&summary)["total_duration_secs"], json!(3.0));
+    assert_eq!(structured(&summary)["clips"][0]["start"], json!(0.0));
+    assert_eq!(structured(&summary)["clips"][0]["end"], json!(3.0));
+    assert_eq!(structured(&summary)["subtitle_count"], json!(0));
+    assert_eq!(structured(&summary)["bgm"], json!(null));
+
+    // edit_apply: one batch, applied at once
+    let edited = call_tool(
+        &mut client,
+        19,
+        "edit_apply",
+        json!({
+            "timeline_json": VALID_TIMELINE,
+            "operations": [
+                {"op": "set_clip_duration", "index": 0, "duration": 4},
+                {"op": "add_clip", "src": "b.webp", "duration": 2}
+            ]
+        }),
+    );
+    assert_eq!(tool_result(&edited)["isError"], json!(false));
+    assert_eq!(structured(&edited)["ok"], json!(true));
+    assert_eq!(structured(&edited)["applied"], json!(2));
+    assert_eq!(structured(&edited)["total_duration_secs"], json!(6.0));
+    assert_eq!(structured(&edited)["summary"]["clip_count"], json!(2));
+
+    // edit_apply: bad batch is a tool error, nothing applied
+    let bad_batch = call_tool(
+        &mut client,
+        20,
+        "edit_apply",
+        json!({
+            "timeline_json": VALID_TIMELINE,
+            "operations": [{"op": "remove_clip", "index": 5}]
+        }),
+    );
+    assert_eq!(tool_result(&bad_batch)["isError"], json!(true));
+    assert_eq!(structured(&bad_batch)["ok"], json!(false));
+
     // unknown tool: protocol error, not a tool result
-    let unknown = call_tool(&mut client, 18, "no_such_tool", json!({}));
+    let unknown = call_tool(&mut client, 21, "no_such_tool", json!({}));
     assert_eq!(unknown["error"]["code"], json!(-32601));
 
     client.shutdown();

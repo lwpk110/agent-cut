@@ -56,8 +56,9 @@ timeline 校验、渲染规划、媒体索引、跨平台打包，而不是重�
 ## MCP 服务器
 
 - `crates/agent-cut-mcp`，rmcp 3.x，stdio 传输，无 socket、无联网。
-- 六个工具（顺序稳定）：`validate_timeline`、`plan_render`、`render`、
-  `search_media`、`add_media_root`、`add_media_file`，全部真实接到 core。
+- 八个工具（顺序稳定）：`validate_timeline`、`plan_render`、`render`、
+  `search_media`、`add_media_root`、`add_media_file`、`edit_apply`、
+  `timeline_read`，全部真实接到 core。
 - 渲染确认流程：调用方先调 `plan_render` 拿到分镜、ffmpeg 参数与输出
   路径并展示给用户，用户明确确认后才调 `render` 且 `confirm=true`；
   `confirm` 缺失或 `false` 时不执行任何操作（确认门先于解析与校验）。

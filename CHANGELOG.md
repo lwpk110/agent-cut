@@ -14,7 +14,7 @@
 - Tauri 2 骨架（`apps/agent-cut`）：默认拒绝的 capability，十个命令：`get_timeline`、`validate_timeline`、`plan_render`、`render_timeline`（确认后执行）、`add_media_root`、`add_media_file`（导入单个文件进索引）、`search_media`、`resolve_bundled_music`、`pick_mobile_media`（移动端）、`copy_mobile_media_to_local`（把手机链接复制到本地）。
 - 渲染执行（`render_exec.rs`）：`render(timeline, output, confirm)`，`confirm=false` 时零副作用；`confirm=true` 时跑本地 ffmpeg 并用 ffprobe 校验，返回结构化 `RenderResult`。
 - 时间轴前端（`apps/agent-cut/src`，无框架原生 HTML/CSS/TS）：加载/编辑 timeline.json、校验、分镜清单、ffmpeg 参数预览、确认渲染流程（校验通过 + 已生成预览才启用确认按钮）、本地素材索引与搜索。
-- MCP 服务器（`crates/agent-cut-mcp`，rmcp stdio）：六个工具——`validate_timeline`、`plan_render`、`render`（`confirm` 必填，未确认不执行）、`search_media`、`add_media_root`、`add_media_file`，全部真实接到 core；stdio 集成测试覆盖握手、`tools/list` 与各工具调用。
+- MCP 服务器（`crates/agent-cut-mcp`，rmcp stdio）：八个工具——`validate_timeline`、`plan_render`、`render`（`confirm` 必填，未确认不执行）、`search_media`、`add_media_root`、`add_media_file`、`edit_apply`（批量编辑，原子批处理）、`timeline_read`（紧凑摘要），全部真实接到 core；stdio 集成测试覆盖握手、`tools/list` 与各工具调用。
 - 大模型用户自配（`config/llm.example.toml`）：OpenAI 兼容接口，支持 Codex / OpenAI / Ollama，key 只放环境变量。
 - rea 逆向 skill（`skills/rea/SKILL.md`）：clean-room 格式分析，只解析用户自己的草稿。
 - 手机素材本地搜索方案（`skills/media-search/SKILL.md`）：MediaStore / PhotoKit，只读用户选中的文件。
@@ -32,6 +32,7 @@
 - 快照式撤销 / 重做（2026-11-29，Concat 计划 P0-2）：顶栏「撤销 / 重做」按钮 + Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y；每次时间线 mutation 前把改前状态深拷贝压入撤销栈（上限 50 步），重做栈同理，新操作清空重做栈；覆盖全部现有操作——移除/换位/复制/分割/批量设置/批量缩放/微调/字幕平移/字幕增删/加到时间线/BGM 选择与移除/轨道拖拽；行内输入（时长/字幕/转场/标题/帧率/BGM 音量）聚焦时拍快照、失焦时若真改了才进栈；什么都没改的操作（非法输入、被拒绝的批量、没拖动的拖拽、重复点选同一 BGM）不进栈；空栈时按钮置灰、无操作；撤销/重做后全量重绘并触发重校验。加载新时间线或清空时两栈清空。e2e 新增第 19 项断言（放最后）：重载示例时间线，空栈时两按钮置灰、Ctrl+Z 无操作；移除片段后撤销回到 4 行、10.5 秒，重做回到 3 行、8.0 秒；Ctrl+Z / Ctrl+Shift+Z 同样生效；新复制操作清空重做栈；轨道拖拽 +1 秒后撤销回到改前总时长。
 - 项目文件版本化与未知字段容忍（2026-11-29，Concat 计划 P0-3）：timeline.json 顶层新增 `"agent-cut-project": 1` 格式版本号；旧文件缺失该字段时按版本 1 加载，版本号为 2（或 0、字符串等非法值）时明确报错拒绝加载并提示升级应用；未知顶层字段与未知 clip 字段不再丢弃——解析时收进 `extra`，保存时原样写回，新版应用加的字段不会被旧版保存丢掉（学 Concat 的 Residual 机制，全部原创实现）；校验仍严格拒绝非法值。Rust 侧 `Timeline::from_json` 统一做版本检查（Tauri 命令与 MCP 工具共用同一入口），前端 `parseTimeline` / `serializeTimeline` 同规则，内置示例时间线自带版本 1，复制/分割片段用对象展开、未知 clip 字段自动跟随。Rust 单测 4 项新增（缺失版本默认 1、版本 1 加载、版本 2/0 拒绝、未知字段往返保留），前端 node 断言 10/10（`npm run test:timeline`，新文件 `apps/agent-cut/e2e/timeline-format.mjs`）。
 - 转场类型选择（2026-11-29，Concat 计划 P0-4）：转场从“只有时长”变成“类型 + 时长”——`cross-fade`（默认）、`fade-black`、`fade-white`、`wipe-left`、`wipe-right`、`dissolve`（旧版遗留，仍可加载）；旧名单词 `fade` 解析为 cross-fade、保存时写回规范名 `cross-fade`；非法类型加载时直接报错拒绝（不静默兜底为硬切：`plan_ffmpeg` 开头就校验，非法类型到不了渲染层）。前端转场行加类型下拉框（中文标签），改类型先拍快照、可撤销，只改类型不改时长、总时长不变；非法类型值在下拉框里多渲染一项原值选项并选中，值不丢、校验报错点名。渲染规划按类型映射到 ffmpeg xfade（`fade` / `fadeblack` / `fadewhite` / `wipeleft` / `wiperight` / `dissolve`）。Rust 单测 5 项新增（六种类型解析/序列化、fade 别名、缺失默认、非法拒绝、六种 xfade 映射 + 总时长不变），前端 node 断言 12/12，e2e 新增第 20 项断言（改左擦除后总时长不变、校验通过、摘要与轨道标记同步；再改淡入黑场同样不变；两次撤销依次回到左擦除、交叉淡化）。
+- MCP 批量编辑与紧凑摘要（2026-11-29，Concat 计划 P0-5）：MCP 工具从 6 个扩到 8 个。`edit_apply` 一次接受一批时间线操作（加/删/移/复制/中点分割片段、改片段或转场时长、改转场类型、批量缩放、平移字幕、设置或清除 BGM，共 12 种），按顺序执行、一批算一步；复用前端 mutation 语义（删/移/复制/分割不碰转场数组，缩放时片段与字幕同倍数、四舍五入到 0.1 秒）；任一操作失败或最终校验不通过时整批拒绝、原时间线不变，不静默截断或修正；成功返回新时间线 JSON（未知字段保留）与紧凑摘要。`timeline_read` 只返回紧凑摘要——标题、比例、帧率、片段数、总时长、每片段 src / 时长 / 起止 / caption、转场数与类型、字幕数、BGM，不返回完整 JSON，省 context。MCP 单测新增 4 项（批量一次生效、分割/缩放/平移/BGM 组合、整批拒绝的五种失败、摘要字段齐全且明显小于完整 JSON），stdio 集成测试新增 3 段调用（摘要、批量生效、坏批次）。
 - 自动更新器接通（2026-11-29，PUSH-51）：`TAURI_SIGNING_PRIVATE_KEY` 已由本机经 sealed-box 加密上传为仓库 Secret（PUT 201，GET 核查确认）；工作流四处 `includeUpdaterJson`（Linux、Windows、macOS 签名构建、macOS 无签名兜底）已全部改成 `true`，发版时产出 `latest.json` 与 `.sig`；同时查实 `APPLE_CERTIFICATE` 已不在仓库 Secrets 里（该 Secret 是无效数据，macOS 任务走无签名兜底即可）。
 - 更新器产物缺失根因与修复（2026-11-29，PUSH-53）：PUSH-51 的发版构建跑完后 Release 里只有 7 个安装包、没有 `latest.json` 与 `.sig`。拉取三路构建日志查实：密钥已配（日志印着“更新器签名密钥：已配置”）、`includeUpdaterJson: true` 已生效，但打包阶段没有任何签名动作，`target/release/bundle/` 下一个 `.sig` 都没有，tauri-action 随后报 `Signature not found for the updater JSON. Skipping upload...`。根因是 `tauri.conf.json` 的 `bundle` 里漏了 `"createUpdaterArtifacts": true`——没有这一项，打包器根本不生成更新器产物；`includeUpdaterJson` 只让 tauri-action 拼装上传 `latest.json`，本身不产生签名文件。修复：`bundle` 加 `"createUpdaterArtifacts": true`（PUSH-51 文档里“`tauri build` 才会产出 `.sig` 与 `latest.json`”的说法已在 docs/RELEASE.md 里更正为正确机制）；本地 `tauri build` 验证见 STATUS.md PUSH-53 一节。
 - 无头交互测试（`apps/agent-cut/e2e/`）：puppeteer-core + 系统 Firefox（WebDriver BiDi）驱动 `vite preview` 构建产物，真实点按验证拖拽改时长、选 BGM 与署名、波形真实解码、预览播放推进、检查更新浏览器预览、从时间线移除片段、片段上下移动换位、复制片段、转场时长编辑、批量设置片段时长、中点分割片段、批量缩放片段时长、片段时长微调、微调步进可配、字幕批量平移、批量缩放同步缩放字幕、快照式撤销 / 重做、转场类型选择，20/20 通过；脚本为 `npm run test:e2e`。
@@ -60,7 +61,7 @@
 ### 修复
 
 - `cargo fmt` 两处格式、`clippy::neg_cmp_op_on_partial_ord` 三处警告，工作区删除未用的 `authors`、`description` 字段。
-- 测试从 6 个补到 64 个，全部通过（core 34、MCP 14 单元 + 1 stdio 集成、Tauri 15）。
+- 测试从 6 个补到 77 个，全部通过（core 43、MCP 18 单元 + 1 stdio 集成、Tauri 15）。
 - 字幕越界策略定为严格拒绝 + 修数据：测试时间线最后一条字幕 `end` 由 12 改为 10.5，与真实总时长一致。
 
 ### 已知未完成

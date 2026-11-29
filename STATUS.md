@@ -415,6 +415,14 @@
 - 门禁终态：`cargo test -p agent-cut-core` 43/43（新增 5 项）；`cargo test -p agent-cut-mcp` 14 单元 + 1 stdio 通过；`cargo clippy --workspace --all-targets` 干净；前端 node 断言 `npm run test:timeline` 12/12；`npm run build`（tsc + vite build）通过；`npm run test:e2e` 20/20 通过（含新“转场类型选择”断言；旧断言 `1. fade 1.0s` 改为 `1. cross-fade 1.0s`）。
 - 未做：推 PUSH-57、把 v0.1.0-dev 重打到新提交并核查 Release；再下一个功能按 Concat 计划 P0 顺序：P0-5 MCP `edit_apply` 批处理 + `timeline_read` 紧凑摘要。
 
+## MCP 批量编辑与紧凑摘要（PUSH-58，2026-11-29）
+
+- 本轮先核查远程：PUSH-57 的 Release run 46235508847 结论为 failure——macOS job 在「Build and publish release (unsigned)」一步失败（Linux / Windows / 格式门禁 job 均为 success）。但 Release v0.1.0-dev（target 15cfe82f，2026-11-29T06:53:10Z 发布）实际有 14 个产物齐全（7 安装包 + 6 个 `.sig` + `latest.json`，含 macOS .dmg 与 .app.tar.gz），更新器链路未断。失败原因待查：本机三次拉取该 job 的日志均失败——github.py 拒绝日志接口的 302 跳转，改写脚本跟随跳转后 exec 会话直接消失（疑似出口代理拦截 blob 域名），未拿到日志原文。可能的原因是多平台 job 同时往同一 Release 发布时 tauri-action 抢建/抢传。另：15:26 / 16:26 / 17:26 三轮每小时任务未留下本地改动与日志（最后一次本地写入仍是 14:26 轮的 14:53），疑似定时任务未触发或空跑。
+- 按 Concat 计划 P0-5：MCP 工具 6 → 8 个。`edit_apply` 一次接受一批操作（加/删/移/复制/中点分割片段、改片段或转场时长、改转场类型、批量缩放、平移字幕、设置或清除 BGM，共 12 种），按顺序执行、一批算一步；复用前端 mutation 语义（删/移/复制/分割不碰转场数组；缩放时片段与字幕同倍数、四舍五入到 0.1 秒）；任一操作失败或最终校验不通过时整批拒绝、原时间线不变；成功返回新时间线 JSON（未知字段保留）与紧凑摘要。`timeline_read` 只返回紧凑摘要——标题、比例、帧率、片段数、总时长、每片段 src / 时长 / 起止 / caption、转场数与类型、字幕数、BGM；字幕文本与未知字段不进摘要。`server.rs` 补两个工具的分发，`get_info` 说明改为八个工具。
+- 门禁终态：`cargo fmt --check` 通过（先报 3 处格式差已修）；`cargo test --workspace` 全过——core 43/43、MCP 18 单元 + 1 stdio（新增 4 个单元测试 + stdio 3 段新调用）、Tauri 15/15；`cargo clippy --workspace --all-targets` 干净；前端未改动，`npm run build` 通过，node 断言 12/12，e2e 20/20。
+- 环境：重启后 Tauri 开发库第 6 次丢失，4 条 `.so` 符号链接已手工补回。
+- 未做：推 PUSH-58、把 v0.1.0-dev 重打到新提交并核查 Release（重点看 macOS job 是否复现失败）；再下一个功能按 Concat 计划 P0 顺序：P0-6 Android APK 进发版流程。
+
 ## 文档索引
 
-仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-57 功能清单，共 57 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。
+仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-58 功能清单，共 58 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。
