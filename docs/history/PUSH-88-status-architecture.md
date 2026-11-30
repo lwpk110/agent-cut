@@ -1,10 +1,13 @@
 # PUSH-88 — STATUS.md 分节 + ARCHITECTURE.md 刷新（文档收尾第二部分）
 
 - 时间：2026-11-30 22:26 轮
-- 提交：dbac8c9d（内容提交）+ 清单同步提交（待推）
-- 发版：待重打 v0.1.0-dev 并核查 Release（纯文档改动，
-  发版链不断；若 Release 因文档提交失败，属工作流问题，不影响已发布
-  的代码产物）。
+- 提交：dbac8c9d（内容提交）+ 清单同步提交 52296235 + 发版结论补充（本提交）
+- 发版：v0.1.0-dev 重打到 52296235（tag 已验证）；Release run
+  46440409786 completed SUCCESS（23:05 CST 核查，5 jobs 全过，
+  含 Android APK；发版 15 个产物，含 arm64-debug APK +
+  latest.json，Pre-release）；CI run 46440234738（52296235）与
+  46440110254（dbac8c9d）均 completed SUCCESS。发版链已闭合。
+  135 个提交（分页重数 100+35）。
 - 目标：文档收尾第二部分——STATUS.md 分节 + ARCHITECTURE.md 刷新，
   文档收尾至此全部完成（PUSH-87 的 TIMELINE.md / MCP.md + 本轮）。
 
