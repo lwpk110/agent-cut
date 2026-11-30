@@ -1,11 +1,12 @@
 # PUSH-91 — 空白段底色 hex 文本输入（P1-3 收尾第十二件）
 
 - 时间：2026-12-01 01:26 轮
-- 提交：b25e84d8（内容提交）+ 清单同步提交（待填）+ 发版结论补充（本提交）
-- 发版：v0.1.0-dev 重打到（待填）（tag 已验证）；Release run（待填）
-  completed SUCCESS（核查时间待填，5 jobs 全过，含 Android APK；
-  发版 15 个产物，含 arm64-debug APK + latest.json，Pre-release）；
-  CI run（待填）均 completed SUCCESS。发版链已闭合。
+- 提交：b25e84d8（内容提交）+ 清单同步提交 756ca532 + 发版结论补充（本提交）
+- 发版：v0.1.0-dev 重打到 756ca532（tag 已验证）；Release run
+  46476085808 completed SUCCESS（2026-12-01 01:59 CST 核查，5 jobs 全过，
+  含 Android APK；发版 15 个产物，含 arm64-debug APK + latest.json，
+  Pre-release）；CI run 46475972103（756ca532）与 46475762129（b25e84d8）
+  均 completed SUCCESS。发版链已闭合。
 - 目标：P1-3 收尾第十二件——补上 PUSH-90 已知限制里的
   “颜色选择器只能选颜色、不能直接输 hex”。颜色选择器旁加 hex
   文本输入，精确输色不用改项目文件、不用走 `set_gap_color` 命令。
