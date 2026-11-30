@@ -1,27 +1,27 @@
 # agent-cut 本机验证状态
 
-## 当前状态（截至 PUSH-89，2026-11-30 23:26 CST）
+## 当前状态（截至 PUSH-90，2026-12-01 00:26 CST）
 
 - 项目：Rust 核心 + 无框架 TypeScript 前端 + Tauri 2 打包五端的 Agent
-  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，137 个提交
-  （含本轮功能提交 9ccf2cd6），默认分支 main，dev 预发布 `v0.1.0-dev`
+  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，140 个提交
+  （含本轮功能提交 adaaeed5），默认分支 main，dev 预发布 `v0.1.0-dev`
   覆盖重打。
-- 进度：P1-3 收尾 10 项全部落地（PUSH-78~86 的 9 项：叠加轨 xfade、
+- 进度：P1-3 收尾 11 项全部落地（PUSH-78~86 的 9 项：叠加轨 xfade、
   音频混音、标题卡、标题轨 xfade、自由落点 `start`、主轨空隙渲染、
-  前端落点拖拽、`place_clip`、主轨落点；+ PUSH-89 拖拽幽灵块）；
-  文档收尾全部完成（PUSH-87 的 `docs/TIMELINE.md` 与 `docs/MCP.md` +
-  PUSH-88 的 STATUS.md 分节与 ARCHITECTURE.md 刷新）。
-- 门禁（本轮已重跑）：core 145/145、MCP 25 单元 + 1 stdio、Tauri 19/19、
-  clippy 干净、前端断言 36/36、e2e 35/35；发版链上轮已闭合
-  （Release run 46440409786 全过，15 个产物含 arm64-debug APK +
-  latest.json），本轮重打待核查。
+  前端落点拖拽、`place_clip`、主轨落点；+ PUSH-89 拖拽幽灵块；
+  + PUSH-90 空白段底色可选）；文档收尾全部完成（PUSH-87 的
+  `docs/TIMELINE.md` 与 `docs/MCP.md` + PUSH-88 的 STATUS.md 分节与
+  ARCHITECTURE.md 刷新）。
+- 门禁（本轮已重跑）：core 150/150、MCP 25 单元 + 1 stdio、Tauri 19/19、
+  clippy 干净、前端断言 37/37、e2e 36/36；发版链本轮重打待核查。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
-  主轨行时才落主轨）；② 空白段底色可选（目前只有纯黑）。
+  主轨行时才落主轨）；② 可选小项：颜色选择器旁加 hex 文本输入、
+  标题卡背景底色。
 - 卡点（待用户动手）：① 两条日志 blob 域名审批（2026-11-29 18:29 /
   21:27 CST）——点“始终允许”；② 本机 JVM 直连 TCP 的 `other_tcp`
   Deny → Ask，否则 APK 只能由 CI 编、本地编不了。
 - 已知限制：`timeline_read` 紧凑摘要的片段起止按 `clips` 顺序累进算，
-  不反映显式 `start` 与所在轨道；空白段纯黑无底色可选；`transitions`
+  不反映显式 `start` 与所在轨道；`transitions`
   是稠密数组，叠加轨 / 标题轨转场只有在片段排在全局顺序的轨边界之前
   时才能写进项目文件；拖拽幽灵块位置与落点计算共用转场标记 30px 宽
   的刻度近似。
