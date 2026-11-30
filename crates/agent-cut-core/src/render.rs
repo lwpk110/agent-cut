@@ -42,13 +42,83 @@ use crate::timeline::{Clip, Timeline, TimelineError, TrackKind};
 /// an image or stream-less file on an audio track fails in
 /// ffmpeg, not here.
 ///
-/// Not rendered yet: clips on title tracks (title cards are
-/// a later step). They are parsed, validated and preserved,
-/// but contribute no input and no filter here. Video clips'
-/// own audio is not mixed either: only audio-track clips
-/// and the bgm reach the audio output. If the main track
-/// holds no clip at all there is no base picture, so
-/// planning fails with [`TimelineError::EmptyClips`].
+/// Title tracks (P1-3 wrap-up, PUSH-80): a clip on a title
+/// track is a title card, shown during its window on its own
+/// track (clips on one title track play in order from t=0,
+/// like overlay and audio tracks). Its `src`, when non-empty,
+/// is an image or video laid over the whole frame, opaque
+/// (a full-frame card, not picture-in-picture); its `caption`,
+/// when non-empty, is burned as centred text on top of the
+/// card (or straight onto the picture when there is no card)
+/// through the same ASS path as subtitles — one `Title` style,
+/// 96 pt, middle-centre — so no font path has to be resolved
+/// at plan time and the text renders wherever the subtitle
+/// font resolves. A text-only title (empty `src`, non-empty
+/// `caption`) needs no input at all. A hidden title track is
+/// skipped entirely; a card running past the total length is
+/// trimmed to it, one starting at or after it is skipped.
+/// Title-track transitions are NOT xfade-chained in this step:
+/// two title clips joined by a transition still play back to
+/// back in sequential windows (the transition is not rendered),
+/// unlike overlay video tracks — chaining them is a later
+/// step, and the dense `transitions` array has the same
+/// expressibility note as for overlay tracks (see PUSH-78).
+///
+/// Not rendered yet: video clips' own audio is not mixed —
+/// only audio-track clips and the bgm reach the audio output.
+/// If the main track holds no clip at all there is no base
+/// picture, so planning fails with [`TimelineError::EmptyClips`].
+/// `(global clip index, start, end)` for every clip on a
+/// visible title track, in `tracks[]` order and clip order
+/// within each track. Clips on one title track play in order
+/// from t=0 of that track, so a clip's window starts where
+/// the previous clip on the same track ended; windows are
+/// clamped to the total duration and a clip starting at or
+/// after it is dropped. Hidden title tracks contribute
+/// nothing. Both the card overlay in [`plan_ffmpeg`] and the
+/// caption dialogues in [`build_ass`] read the same windows,
+/// so a caption and its card can never disagree about when
+/// they show.
+pub(crate) fn title_windows(timeline: &Timeline) -> Vec<(usize, Tick, Tick)> {
+    let total = timeline.total_duration();
+    let mut out = Vec::new();
+    for track in &timeline.tracks {
+        if track.kind != TrackKind::Title || !track.visible {
+            continue;
+        }
+        let mut track_time = Tick::ZERO;
+        for (gi, clip) in timeline.clips_on_track(&track.id) {
+            let start = track_time;
+            track_time += clip.duration;
+            if start >= total {
+                continue;
+            }
+            let end = (start + clip.duration).min(total);
+            out.push((gi, start, end));
+        }
+    }
+    out
+}
+
+/// Whether the planned ffmpeg argv needs the ASS sidecar:
+/// the timeline has subtitles, or a visible title-track clip
+/// with a non-empty caption inside the total duration.
+/// [`plan_ffmpeg`] and the render executor both ask this one
+/// helper, so the filter can never reference a missing file
+/// (and a stray file is never written for a plan without it).
+pub(crate) fn needs_ass(timeline: &Timeline) -> bool {
+    if !timeline.subtitles.is_empty() {
+        return true;
+    }
+    title_windows(timeline).iter().any(|(gi, _, _)| {
+        timeline.clips[*gi]
+            .caption
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    })
+}
+
 pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, TimelineError> {
     timeline.validate()?;
     let (w, h) = timeline.aspect.size();
@@ -64,9 +134,12 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
 
     let mut cmd: Vec<String> = vec!["ffmpeg".to_string(), "-y".to_string()];
 
-    // Inputs: only clips on video tracks. Remember each clip's
-    // input index (global clip order is not the input order
-    // once audio/title clips are skipped).
+    // Inputs: clips on video tracks, plus title-track clips
+    // with a src (their card is a picture input, like an
+    // overlay clip). A text-only title needs no input, and
+    // audio clips get theirs in the loop below. Remember each
+    // clip's input index (global clip order is not the input
+    // order once audio/title clips are skipped).
     let clip_kinds: Vec<TrackKind> = timeline
         .clips
         .iter()
@@ -95,9 +168,29 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
                 .unwrap_or(false)
         })
         .collect();
+    // Same rule for a hidden title track: its cards are never
+    // overlaid, so they must not become inputs either — a
+    // missing card file on a hidden track must not fail the
+    // render. (Hidden video overlay tracks still get inputs
+    // today, PUSH-76 behaviour; aligning that is a later step.)
+    let clip_visible: Vec<bool> = timeline
+        .clips
+        .iter()
+        .map(|c| {
+            timeline
+                .tracks
+                .iter()
+                .find(|t| t.id == c.track)
+                .map(|t| t.visible)
+                .unwrap_or(true)
+        })
+        .collect();
     let mut next_input = 0usize;
     for (gi, clip) in timeline.clips.iter().enumerate() {
-        if clip_kinds[gi] != TrackKind::Video {
+        if clip_kinds[gi] == TrackKind::Audio
+            || (clip_kinds[gi] == TrackKind::Title
+                && (clip.src.trim().is_empty() || !clip_visible[gi]))
+        {
             continue;
         }
         let lower = clip.src.to_ascii_lowercase();
@@ -316,7 +409,43 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
         }
     }
 
-    if !timeline.subtitles.is_empty() {
+    // Title tracks, in tracks[] order: each card is scaled /
+    // cropped to the full frame and overlaid opaque at 0,0,
+    // shown only during its window on its own track (see
+    // `title_windows`). A text-only title has no card, so it
+    // contributes no filter here — its caption is burned by
+    // the ASS pass below. Cards stack in track order, later
+    // tracks above earlier ones, and above the video overlays.
+    for (gi, start, end) in title_windows(timeline) {
+        let clip = &timeline.clips[gi];
+        if clip.src.trim().is_empty() {
+            continue;
+        }
+        let inp = input_index[gi].expect("title card is a video input");
+        let shown = end - start;
+        let scaled = format!("tc{gi}");
+        filters.push(format!(
+            "[{inp}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps={fps},format=yuva420p,trim=0:{dur},setpts=PTS-STARTPTS[{scaled}]",
+            inp = inp,
+            w = w,
+            h = h,
+            fps = fps,
+            dur = shown.to_seconds(),
+            scaled = scaled,
+        ));
+        let nxt = format!("tl{gi}");
+        filters.push(format!(
+            "[{last_v}][{scaled}]overlay=x=0:y=0:enable='between(t,{s:.3},{e:.3})'[{nxt}]",
+            last_v = last_v,
+            scaled = scaled,
+            s = start.to_seconds(),
+            e = end.to_seconds(),
+            nxt = nxt,
+        ));
+        last_v = nxt;
+    }
+
+    if needs_ass(timeline) {
         // The ASS file itself is written by the caller next to the
         // output (same name, .ass extension), matching the prototype.
         // Here we only reference it in the filtergraph.
@@ -483,6 +612,11 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
 
 /// Build the ASS subtitle text for a timeline, same layout
 /// as the Python prototype (Noto Sans CJK SC, 64pt, bottom).
+/// Title-track captions ride the same file as a second style
+/// (`Title`, 96pt, middle-centre), one dialogue per caption
+/// window (see [`title_windows`]), so a caption is burned on
+/// top of its card — or straight onto the picture when the
+/// title has no card.
 pub fn build_ass(timeline: &Timeline) -> String {
     let (w, h) = timeline.aspect.size();
     let total = timeline.total_duration();
@@ -495,6 +629,7 @@ pub fn build_ass(timeline: &Timeline) -> String {
         "[V4+ Styles]".to_string(),
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding".to_string(),
         "Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&H80000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,80,80,140,1".to_string(),
+        "Style: Title,Noto Sans CJK SC,96,&H00FFFFFF,&H000000FF,&H80000000,&H80000000,1,0,0,0,100,100,0,0,1,2,0,5,80,80,0,1".to_string(),
         String::new(),
         "[Events]".to_string(),
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text".to_string(),
@@ -508,6 +643,23 @@ pub fn build_ass(timeline: &Timeline) -> String {
         lines.push(format!(
             "Dialogue: 0,{},{},Default,,0,0,0,,{}",
             fmt_ass_time(s.start),
+            fmt_ass_time(end),
+            text
+        ));
+    }
+    // Title-track captions: one centred dialogue per window.
+    // A caption-only title needs no card; a card with a
+    // caption gets the text drawn on top of it by this later
+    // filter, after the card overlay.
+    for (gi, start, end) in title_windows(timeline) {
+        let caption = timeline.clips[gi].caption.as_deref().unwrap_or("").trim();
+        if caption.is_empty() {
+            continue;
+        }
+        let text = caption.replace('\n', "\\N");
+        lines.push(format!(
+            "Dialogue: 0,{},{},Title,,0,0,0,,{}",
+            fmt_ass_time(start),
             fmt_ass_time(end),
             text
         ));
@@ -1181,5 +1333,180 @@ mod tests {
             !joined.contains("[a2]"),
             "no label for skipped clip: {joined}"
         );
+    }
+
+    fn title_sample() -> Timeline {
+        // Main track 2 s; one title track with a 1 s
+        // text-only title and a 1 s card, back to back from
+        // t=0 of their track. Total stays the main track's
+        // 2 s.
+        Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            title: "test".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![
+                Track::main(),
+                Track {
+                    id: "t1".into(),
+                    kind: TrackKind::Title,
+                    name: "标题".into(),
+                    visible: true,
+                    muted: false,
+                },
+            ],
+            clips: vec![
+                Clip {
+                    src: "a.webp".into(),
+                    duration: Tick::from_seconds(2.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "".into(),
+                    duration: Tick::from_seconds(1.0),
+                    track: "t1".into(),
+                    caption: Some("第一章".into()),
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "card.webp".into(),
+                    duration: Tick::from_seconds(1.0),
+                    track: "t1".into(),
+                    caption: Some("第二章".into()),
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn title_captions_burn_via_ass_without_inputs() {
+        // A text-only title needs no ffmpeg input: no card
+        // filter, no extra `-i`, but the subtitles filter is
+        // in the plan and the ASS file carries both captions
+        // as Title dialogues in their windows.
+        let mut t = title_sample();
+        t.clips[2].src = "".into();
+        assert_eq!(t.total_duration(), Tick::from_seconds(2.0));
+        assert!(needs_ass(&t), "captions need the ASS sidecar");
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(joined.contains("subtitles='out.ass'"), "ass: {joined}");
+        assert!(joined.contains("-map [vsub]"), "map: {joined}");
+        assert!(!joined.contains("overlay="), "no card: {joined}");
+        assert_eq!(joined.matches("-i ").count(), 1, "main only: {joined}");
+        let ass = build_ass(&t);
+        assert!(
+            ass.contains("Style: Title,Noto Sans CJK SC,96,"),
+            "Title style: {ass}"
+        );
+        assert!(
+            ass.contains("Dialogue: 0,0:00:00.00,0:00:01.00,Title,,0,0,0,,第一章"),
+            "first caption: {ass}"
+        );
+        assert!(
+            ass.contains("Dialogue: 0,0:00:01.00,0:00:02.00,Title,,0,0,0,,第二章"),
+            "second caption: {ass}"
+        );
+    }
+
+    #[test]
+    fn title_card_overlays_full_frame() {
+        // A card is a picture input, scaled/cropped to the
+        // full frame and overlaid opaque at 0,0 for its
+        // window; with no caption anywhere there is no ASS
+        // filter and the final map is the card output.
+        let mut t = title_sample();
+        t.clips[1].caption = None;
+        t.clips[1].src = "card2.webp".into();
+        t.clips[2].caption = None;
+        assert_eq!(t.total_duration(), Tick::from_seconds(2.0));
+        assert!(!needs_ass(&t), "no text, no ASS sidecar");
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(joined.contains("-i card2.webp"), "card input: {joined}");
+        assert!(joined.contains("-i card.webp"), "card input: {joined}");
+        assert!(joined.contains("[tc1]"), "first card scaled: {joined}");
+        assert!(
+            joined.contains("overlay=x=0:y=0:enable='between(t,0.000,1.000)'"),
+            "first card window: {joined}"
+        );
+        assert!(
+            joined.contains("overlay=x=0:y=0:enable='between(t,1.000,2.000)'"),
+            "second card window: {joined}"
+        );
+        assert!(!joined.contains("subtitles="), "no ASS: {joined}");
+        assert!(joined.contains("-map [tl2]"), "map: {joined}");
+    }
+
+    #[test]
+    fn title_card_and_caption_compose() {
+        // A card with a caption: the card overlays first,
+        // then the ASS pass burns the caption on top of it.
+        let t = title_sample();
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(
+            joined.contains("overlay=x=0:y=0:enable='between(t,1.000,2.000)'"),
+            "card window: {joined}"
+        );
+        assert!(joined.contains("subtitles='out.ass'"), "ass: {joined}");
+        assert!(joined.contains("-map [vsub]"), "map: {joined}");
+        let ass = build_ass(&t);
+        assert!(
+            ass.contains("Dialogue: 0,0:00:01.00,0:00:02.00,Title,,0,0,0,,第二章"),
+            "caption on card: {ass}"
+        );
+    }
+
+    #[test]
+    fn hidden_title_track_is_skipped() {
+        // A hidden title track contributes no card, no input
+        // and no caption — as if it had no clips at all.
+        let mut t = title_sample();
+        t.tracks[1].visible = false;
+        assert!(!needs_ass(&t), "hidden captions need no ASS");
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(!joined.contains("card.webp"), "card input: {joined}");
+        assert!(!joined.contains("overlay="), "no card: {joined}");
+        assert!(!joined.contains("subtitles="), "no ASS: {joined}");
+        assert!(joined.contains("-map [vout]"), "map: {joined}");
+        let ass = build_ass(&t);
+        assert!(!ass.contains("Title,,0,0,0,,"), "no dialogue: {ass}");
+    }
+
+    #[test]
+    fn title_beyond_total_is_trimmed_and_skipped() {
+        // Main track is 2 s; the title clips are a 5 s card
+        // then a 1 s caption. The card is trimmed to 0..2,
+        // the caption starts at 5 s, past the end, so it is
+        // skipped entirely — and with no caption left in
+        // range, no ASS filter is planned at all.
+        let mut t = title_sample();
+        t.clips[1].duration = Tick::from_seconds(5.0);
+        t.clips[1].src = "card.webp".into();
+        t.clips[1].caption = None;
+        t.clips[2].duration = Tick::from_seconds(1.0);
+        t.clips[2].src = "".into();
+        assert_eq!(t.total_duration(), Tick::from_seconds(2.0));
+        assert!(!needs_ass(&t), "late caption needs no ASS");
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert_eq!(joined.matches("overlay=").count(), 1, "{joined}");
+        assert!(joined.contains("trim=0:2"), "trimmed: {joined}");
+        assert!(
+            joined.contains("overlay=x=0:y=0:enable='between(t,0.000,2.000)'"),
+            "window clamped: {joined}"
+        );
+        assert!(!joined.contains("subtitles="), "no ASS: {joined}");
+        let ass = build_ass(&t);
+        assert!(!ass.contains("Title,,0,0,0,,"), "no dialogue: {ass}");
     }
 }

@@ -47,7 +47,7 @@
 //! execution (not confirmed, invalid timeline, cannot start the
 //! process) and for I/O failures such as writing the ASS file.
 
-use crate::render::{build_ass, plan_ffmpeg};
+use crate::render::{build_ass, needs_ass, plan_ffmpeg};
 use crate::timeline::{Timeline, TimelineError};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -108,7 +108,8 @@ pub enum RenderError {
 /// [`RenderError::NotConfirmed`] with no side effect. With
 /// confirmation, the timeline is validated with core validation,
 /// the ffmpeg argv is planned, the ASS sidecar is written next
-/// to the output when the timeline has subtitles, ffmpeg is run
+/// to the output when the plan needs it (subtitles or title
+/// captions, see [`needs_ass`](crate::render::needs_ass)), ffmpeg is run
 /// as a local subprocess, and the output is verified with
 /// ffprobe. Uses `ffmpeg` / `ffprobe` from `PATH`.
 pub fn render(
@@ -153,7 +154,9 @@ pub fn render_with_tools(
     // file next to the output (same stem, .ass extension), so it
     // must exist before ffmpeg starts. `with_extension` matches
     // `plan_ffmpeg`'s `.mp4` -> `.ass` mapping for .mp4 outputs.
-    if !timeline.subtitles.is_empty() {
+    // `needs_ass` is the same condition the planner uses, so the
+    // file is written exactly when the filter references it.
+    if needs_ass(timeline) {
         let ass_path = output.with_extension("ass");
         std::fs::write(&ass_path, build_ass(timeline))?;
     }
@@ -816,6 +819,78 @@ mod tests {
         let duration = result.duration_secs.expect("duration");
         assert!((duration - 2.0).abs() < 0.15, "duration {duration}");
         assert!(out.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renders_title_track() {
+        // Real end-to-end proof that title cards render: main
+        // track red 2 s, title track a 1 s text-only caption
+        // ("第一章") then a 1 s blue card with a caption
+        // ("第二章"). The caption path writes the ASS sidecar
+        // and the card path overlays full-frame; both must
+        // survive a real ffmpeg run. Skipped where ffmpeg is
+        // unavailable.
+        if !tool_available("ffmpeg") || !tool_available("ffprobe") {
+            return;
+        }
+        let dir = test_dir("title-track-render");
+        let red = make_color_png(&dir, "red.png", "red");
+        let blue = make_color_png(&dir, "blue.png", "blue");
+        let timeline = Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            title: "title-track".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![
+                Track::main(),
+                Track {
+                    id: "t1".into(),
+                    kind: TrackKind::Title,
+                    name: "标题".into(),
+                    visible: true,
+                    muted: false,
+                },
+            ],
+            clips: vec![
+                Clip {
+                    src: red.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(2.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "".into(),
+                    duration: Tick::from_seconds(1.0),
+                    track: "t1".into(),
+                    caption: Some("第一章".into()),
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: blue.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(1.0),
+                    track: "t1".into(),
+                    caption: Some("第二章".into()),
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        };
+        let out = dir.join("title.mp4");
+        let result = render(&timeline, &out, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        assert_eq!(result.ffmpeg_exit_code, Some(0));
+        assert_eq!(result.width, Some(1080));
+        assert_eq!(result.height, Some(1920));
+        let duration = result.duration_secs.expect("duration");
+        assert!((duration - 2.0).abs() < 0.15, "duration {duration}");
+        assert!(out.exists());
+        // The ASS sidecar was written (the plan references it).
+        assert!(dir.join("title.ass").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -407,6 +407,41 @@ check("校验：跨轨转场 / 未知轨道 / 重复轨道 id 拒绝，非法轨
   );
 });
 
+check("校验：标题轨纯文字片段 src 可空须有 caption，其他轨 src 空仍拒绝", () => {
+  const textOnly = parseTimeline({
+    title: "titles",
+    aspect: "9:16",
+    fps: 30,
+    tracks: [
+      { id: "v1", kind: "video", name: "V1" },
+      { id: "t1", kind: "title", name: "标题" },
+    ],
+    clips: [
+      { src: "a.webp", duration: 2, track: "v1" },
+      { src: "", duration: 1, track: "t1", caption: "第一章" },
+    ],
+    transitions: [],
+    bgm: null,
+    subtitles: [],
+  });
+  assert.equal(validateLocally(textOnly).ok, true);
+
+  // 标题轨上空 src 且无 caption 仍拒绝。
+  const noCaption = structuredClone(textOnly);
+  noCaption.clips[1].caption = undefined;
+  const v1 = validateLocally(noCaption);
+  assert.equal(v1.ok, false);
+  assert.match(v1.errors.join("；"), /片段 2 的 src 为空/);
+
+  // 主轨上有 caption 也不能空 src。
+  const mainEmpty = structuredClone(textOnly);
+  mainEmpty.clips[0].src = "";
+  mainEmpty.clips[0].caption = "第一章";
+  const v2 = validateLocally(mainEmpty);
+  assert.equal(v2.ok, false);
+  assert.match(v2.errors.join("；"), /片段 1 的 src 为空/);
+});
+
 check("新增轨道建议 id 与默认名：按类型前缀取最小未用序号", () => {
   const t = twoTrackTimeline();
   assert.deepEqual(suggestTrack(t, "video"), { id: "v3", name: "V3" });
@@ -417,4 +452,4 @@ check("新增轨道建议 id 与默认名：按类型前缀取最小未用序号
   assert.deepEqual(suggestTrack(t, "video"), { id: "v2", name: "V2" });
 });
 
-console.log(`\n${passed}/25 timeline-format assertions passed`);
+console.log(`\n${passed}/26 timeline-format assertions passed`);

@@ -321,7 +321,17 @@ impl Timeline {
             return Err(TimelineError::EmptyClips);
         }
         for (i, c) in self.clips.iter().enumerate() {
-            if c.src.trim().is_empty() {
+            // A title-track clip may carry text only: an empty
+            // `src` is allowed when it has a non-empty caption
+            // (the caption is burned as a title card, PUSH-80).
+            // Every other clip needs a real source file.
+            let kind = self.tracks.iter().find(|t| t.id == c.track).map(|t| t.kind);
+            let text_only_title = kind == Some(TrackKind::Title)
+                && c.caption
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+            if c.src.trim().is_empty() && !text_only_title {
                 return Err(TimelineError::EmptyClipSrc(i));
             }
             if !c.duration.is_positive() {
@@ -568,6 +578,54 @@ mod tests {
             extra: Default::default(),
         };
         assert!(t.validate().is_err());
+    }
+
+    #[test]
+    fn title_clip_may_be_text_only_but_needs_a_caption() {
+        // A title-track clip with an empty src and a caption
+        // is a text-only title card (PUSH-80): it loads.
+        let text_only = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "tracks": [
+                {"id": "v1", "kind": "video"},
+                {"id": "t1", "kind": "title", "name": "标题"}
+            ],
+            "clips": [
+                {"src": "a.webp", "duration": 2, "track": "v1"},
+                {"src": "", "duration": 1, "track": "t1", "caption": "第一章"}
+            ]
+        }"#;
+        let t = Timeline::from_json(text_only).unwrap();
+        assert_eq!(t.clips[1].track, "t1");
+        assert_eq!(t.total_duration(), Tick::from_seconds(2.0));
+        // Empty src with no caption (or a blank one) is still
+        // rejected, on a title track or anywhere else.
+        for bad in [
+            r#"{"src": "", "duration": 1, "track": "t1"}"#,
+            r#"{"src": "", "duration": 1, "track": "t1", "caption": "  "}"#,
+            r#"{"src": "", "duration": 1, "track": "v1", "caption": "第一章"}"#,
+        ] {
+            let json = format!(
+                r#"{{
+                    "title": "x", "aspect": "9:16", "fps": 30,
+                    "tracks": [
+                        {{"id": "v1", "kind": "video"}},
+                        {{"id": "t1", "kind": "title"}}
+                    ],
+                    "clips": [
+                        {{"src": "a.webp", "duration": 2, "track": "v1"}},
+                        {bad}
+                    ]
+                }}"#
+            );
+            assert!(
+                matches!(
+                    Timeline::from_json(&json),
+                    Err(TimelineError::EmptyClipSrc(1))
+                ),
+                "must reject: {json}"
+            );
+        }
     }
 
     #[test]

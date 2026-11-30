@@ -381,11 +381,18 @@ export function validateLocally(t: Timeline): ValidationResult {
     }
   });
   t.clips.forEach((c, i) => {
-    if (!c.src || !c.src.trim()) errors.push(`片段 ${i + 1} 的 src 为空`);
+    // 纯文字标题卡：标题轨上的片段 src 可空，但须有 caption（与后端
+    // Rust validate() 同规则，PUSH-80）；其他片段 src 仍不能为空。
+    const trackId = c.track ?? DEFAULT_TRACK_ID;
+    const trackKind = t.tracks.find((tr) => tr.id === trackId)?.kind;
+    const textOnlyTitle =
+      trackKind === "title" && c.caption != null && c.caption.trim() !== "";
+    if ((!c.src || !c.src.trim()) && !textOnlyTitle) {
+      errors.push(`片段 ${i + 1} 的 src 为空`);
+    }
     if (!Number.isFinite(c.duration) || c.duration <= 0) {
       errors.push(`片段 ${i + 1} 的时长必须大于 0，当前 ${Number.isFinite(c.duration) ? formatSecs(c.duration) : c.duration}`);
     }
-    const trackId = c.track ?? DEFAULT_TRACK_ID;
     if (!trackIds.has(trackId)) {
       errors.push(`片段 ${i + 1} 的轨道 "${trackId}" 不存在`);
     }
