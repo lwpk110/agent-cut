@@ -2,7 +2,10 @@
 
 - 时间：2026-12-01 06:26 轮
 - 提交：335f4ff3（功能提交，API 核查已在远程 HEAD）
-- 发版：v0.1.0-dev 重打到最新 HEAD（tag 待验证）；Release run 待核查。
+- 发版：v0.1.0-dev 重打到 5f4248ff（tag 已验证）；Release run
+  46531942092 completed SUCCESS（2026-12-01 07:13 CST 核查，5 jobs
+  全过，含 Android APK；发版 15 个产物，含 arm64-debug APK +
+  latest.json，Pre-release）；CI run 46531518382（335f4ff3）、46531822707（5f4248ff）均 completed SUCCESS。发版链已闭合。
 - 目标：`transitions` 从稠密 `Vec<Transition>`（下标 i = 片段 i
   与 i+1 之间的转场）改成稀疏结构，让任意同轨相邻片段对都能
   拥有转场，不再受全局顺序和轨边界限制；旧版稠密数组项目文件
