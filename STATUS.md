@@ -1,29 +1,30 @@
 # agent-cut 本机验证状态
 
-## 当前状态（截至 PUSH-88，2026-11-30 22:26 CST）
+## 当前状态（截至 PUSH-89，2026-11-30 23:26 CST）
 
 - 项目：Rust 核心 + 无框架 TypeScript 前端 + Tauri 2 打包五端的 Agent
-  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，133 个提交，
-  默认分支 main，dev 预发布 `v0.1.0-dev` 覆盖重打。
-- 进度：P1-3 收尾 9 项全部落地（PUSH-78~86：叠加轨 xfade、音频混音、
-  标题卡、标题轨 xfade、自由落点 `start`、主轨空隙渲染、前端落点拖拽、
-  `place_clip`、主轨落点）；文档收尾全部完成（PUSH-87 的
-  `docs/TIMELINE.md` 与 `docs/MCP.md` + 本轮的 STATUS.md 分节与
-  ARCHITECTURE.md 刷新）。
-- 门禁（以 PUSH-86 的验证为准，本轮纯文档改动未重跑）：core 145/145、
-  MCP 25 单元 + 1 stdio、Tauri 19/19、clippy 干净、前端断言 36/36、
-  e2e 31/31；发版链上轮已闭合（Release run 46429922325 全过，
-  15 个产物含 arm64-debug APK + latest.json）。
+  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，137 个提交
+  （含本轮功能提交 9ccf2cd6），默认分支 main，dev 预发布 `v0.1.0-dev`
+  覆盖重打。
+- 进度：P1-3 收尾 10 项全部落地（PUSH-78~86 的 9 项：叠加轨 xfade、
+  音频混音、标题卡、标题轨 xfade、自由落点 `start`、主轨空隙渲染、
+  前端落点拖拽、`place_clip`、主轨落点；+ PUSH-89 拖拽幽灵块）；
+  文档收尾全部完成（PUSH-87 的 `docs/TIMELINE.md` 与 `docs/MCP.md` +
+  PUSH-88 的 STATUS.md 分节与 ARCHITECTURE.md 刷新）。
+- 门禁（本轮已重跑）：core 145/145、MCP 25 单元 + 1 stdio、Tauri 19/19、
+  clippy 干净、前端断言 36/36、e2e 35/35；发版链上轮已闭合
+  （Release run 46440409786 全过，15 个产物含 arm64-debug APK +
+  latest.json），本轮重打待核查。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
-  主轨行时才落主轨）；② 拖拽幽灵占位块（拖动中跟随显示落点块）；
-  ③ 空白段底色可选（目前只有纯黑）。
+  主轨行时才落主轨）；② 空白段底色可选（目前只有纯黑）。
 - 卡点（待用户动手）：① 两条日志 blob 域名审批（2026-11-29 18:29 /
   21:27 CST）——点“始终允许”；② 本机 JVM 直连 TCP 的 `other_tcp`
   Deny → Ask，否则 APK 只能由 CI 编、本地编不了。
 - 已知限制：`timeline_read` 紧凑摘要的片段起止按 `clips` 顺序累进算，
   不反映显式 `start` 与所在轨道；空白段纯黑无底色可选；`transitions`
   是稠密数组，叠加轨 / 标题轨转场只有在片段排在全局顺序的轨边界之前
-  时才能写进项目文件。
+  时才能写进项目文件；拖拽幽灵块位置与落点计算共用转场标记 30px 宽
+  的刻度近似。
 
 ## 历史验证记录（2026-11-28 起，按时间顺序）
 
@@ -529,4 +530,4 @@
 
 ## 文档索引
 
-仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / TIMELINE / MCP / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-87 功能清单，共 87 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。
+仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / TIMELINE / MCP / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-89 功能清单，共 89 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。
