@@ -96,8 +96,9 @@
 // 21. 落点拖拽（前端）：按住片段块身拖到某轨某时间点，松手发
 //     place_clip 命令（可撤销）：落点 = 拖前窗口开始 + 横向位移
 //     换算的秒数（毫秒取整、≥ 0）；首选轨放不下时后端自动换同种
-//     空轨、都没有则新建一轨；带转场的片段须先移除转场；主轨只
-//     接受顺序位置。4px 以内的点按不产生落点。显式 start 的片段
+//     空轨、都没有则新建一轨；带转场的片段须先移除转场；主轨也
+//     可落点（PUSH-86，落下带显式 start、前面留出空隙）。4px 以
+//     内的点按不产生落点。显式 start 的片段
 //     在轨道行里按窗口位置显示（前面有空隙时留出相应宽度的空白），
 //     前端 Clip 类型与 validateLocally 与后端 start 四条规则同步。
 // 22. 新增轨道入口（前端）：轨道区上方选类型（视频 / 音频 / 标题）
@@ -1323,8 +1324,8 @@ async function moveClipToTrack(index: number, trackId: string): Promise<void> {
 /** 把第 index（0 起）个片段落点到轨道 trackId 的 startSecs 秒处：
  *  Tauri 应用内发 place_clip 命令走后端 History（可撤销；首选轨
  *  放不下时后端自动换同种空轨、都没有则新建一轨；带转场时后端
- *  拒绝；主轨只接受顺序位置）；浏览器预览下走本地同规则试放
- *  （simulatePlaceClip）。落点与原位置相同时无操作。 */
+ *  拒绝；主轨也可落点，落下带显式 start）；浏览器预览下走本地
+ *  同规则试放（simulatePlaceClip）。落点与原位置相同时无操作。 */
 async function placeClip(
   index: number,
   trackId: string,

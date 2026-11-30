@@ -43,7 +43,7 @@
 // 31. simulatePlaceClip：首选轨放得下、原位置 noop。
 // 32. simulatePlaceClip：首选轨被占 → 自动换同种空轨。
 // 33. simulatePlaceClip：没有空轨道 → 新建一轨。
-// 34. simulatePlaceClip：主轨只接受顺序位置。
+// 34. simulatePlaceClip：主轨接受落点、带显式 start（PUSH-86）。
 // 35. simulatePlaceClip：带转场 / 负落点 / 未知轨道拒绝。
 // 36. 总时长计主轨空隙：中间空隙拉长总时长，叠加轨仍不计。
 
@@ -606,8 +606,8 @@ check("simulatePlaceClip：首选轨放得下、原位置 noop", () => {
 
 check("simulatePlaceClip：首选轨被占 → 自动换同种空轨", () => {
   const t = placeFixture(true);
-  // d 拖到 v2 的 2 秒：与 c（0..4）重叠；主轨顺序位置 5.5 ≠ 2；
-  // 空 v3 放得下。
+  // d 拖到 v2 的 2 秒：与 c（0..4）重叠；主轨也被 a（0..3）、
+  // b（2.5..5.5）占着；空 v3 放得下。
   const r = simulatePlaceClip(t, 3, "v2", 2);
   assert.equal(r.ok, true);
   assert.equal(r.track, "v3");
@@ -630,20 +630,25 @@ check("simulatePlaceClip：没有空轨道 → 新建一轨", () => {
   });
 });
 
-check("simulatePlaceClip：主轨只接受顺序位置", () => {
+check("simulatePlaceClip：主轨接受落点、带显式 start", () => {
   const t = placeFixture();
-  // d 顺序落到主轨：a 0..3、b 2.5..5.5，d 跟在 5.5 起（与 b 不
-  // 全局相邻，无转场重叠），start 回 null。
+  // d 落到主轨 5.5 秒：贴合 b 的结束（2.5..5.5），落主轨、start
+  // 为 5.5（PUSH-86 起不再回 null）。
   const r1 = simulatePlaceClip(t, 3, "v1", 5.5);
   assert.equal(r1.ok, true);
   assert.equal(r1.track, "v1");
-  assert.equal(r1.start, null);
-  // d 落到主轨 2 秒：不是顺序位置，主轨不接受；v2 被 c 占着，
-  // 只能新建 v3。
-  const r2 = simulatePlaceClip(t, 3, "v1", 2);
+  assert.equal(r1.start, 5.5);
+  // d 落到主轨 6 秒：b 结束 5.5 之后留 0.5 秒空隙，同样落主轨。
+  const r2 = simulatePlaceClip(t, 3, "v1", 6);
   assert.equal(r2.ok, true);
-  assert.equal(r2.track, "v3");
-  assert.equal(r2.start, 2);
+  assert.equal(r2.track, "v1");
+  assert.equal(r2.start, 6);
+  // d 落到主轨 2 秒：与 a（0..3）、b（2.5..5.5）都重叠，主轨放
+  // 不下；v2 被 c（0..4）占着，只能新建 v3。
+  const r3 = simulatePlaceClip(t, 3, "v1", 2);
+  assert.equal(r3.ok, true);
+  assert.equal(r3.track, "v3");
+  assert.equal(r3.start, 2);
 });
 
 check("simulatePlaceClip：带转场 / 负落点 / 未知轨道拒绝", () => {

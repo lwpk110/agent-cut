@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 二十件事：
+// 二十二件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -85,6 +85,11 @@
 // 21. 落点拖拽：把 v2 上无转场的第 3 个片段向右拖 96px（+2 秒），
 //     落到 v2 的 2 秒处：块前留出 96px 空白、总时长不变，撤销后
 //     空白消失（放在多轨道测试之后、新增轨道测试之前）。
+// 22. 主轨落点拖拽：把 v2 上无转场的第 3 个片段向主轨行拖、再向
+//     右 288px（+6 秒），落到主轨 6 秒处（主轨原在 5.5 秒结束，
+//     留 0.5 秒空隙）：v1 行 3 个片段、v2 行变空，总时长 5.5 →
+//     16 秒，v1 行出现空隙块；撤销后回到 5.5 秒、两行 2,1
+//     （放在落点拖拽测试之后、新增轨道测试之前）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -1242,6 +1247,49 @@ async function main() {
         totalAfterPlace === "5.5 秒" &&
         Math.abs(gapUndo) < 3,
       `拖前空白 ${gapBefore.toFixed(1)}px，拖后空白 ${gapAfter.toFixed(1)}px（期望 96px），总时长 ${totalAfterPlace}，撤销后空白 ${gapUndo.toFixed(1)}px`,
+    );
+
+    // 22. 主轨落点拖拽：第 3 个片段（v2 叠加轨 10 秒，无转场）向
+    // 下拖到 v1 行、再向右 288px（= +6 秒），落到主轨 6 秒处：
+    // 主轨原在 5.5 秒结束，留 0.5 秒空隙（24px）；v1 行 3 个片
+    // 段、v2 行变空，总时长 5.5 → 16 秒；撤销后回到 5.5 秒。
+    const block2Main = await page.$('[data-track-clip="2"]');
+    await block2Main.scrollIntoView();
+    const box2Main = await block2Main.boundingBox();
+    const laneV1 = await page.$('[data-lane="v1"]');
+    await laneV1.scrollIntoView();
+    const boxV1 = await laneV1.boundingBox();
+    await page.mouse.move(box2Main.x + box2Main.width / 2, box2Main.y + box2Main.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box2Main.x + box2Main.width / 2 + 288, boxV1.y + boxV1.height / 2, {
+      steps: 12,
+    });
+    await page.mouse.up();
+    await sleep(700);
+    const totalAfterMainPlace = await page.$eval("#total-duration", (e) => e.textContent);
+    const laneCountsAfterMainPlace = await page.$$eval("[data-lane]", (els) =>
+      els.map((e) => e.querySelectorAll("[data-track-clip]").length),
+    );
+    const gapV1 = await page.$('[data-lane="v1"] .clip-gap');
+    const gapV1Width = gapV1
+      ? await page.$eval('[data-lane="v1"] .clip-gap', (e) => e.getBoundingClientRect().width)
+      : -1;
+    await page.click("#undo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "5.5 秒",
+      { timeout: 5000 },
+    );
+    const laneCountsAfterMainUndo = await page.$$eval("[data-lane]", (els) =>
+      els.map((e) => e.querySelectorAll("[data-track-clip]").length),
+    );
+    record(
+      "多轨道：落点拖拽到主轨 6 秒处、留 0.5 秒空隙",
+      totalAfterMainPlace === "16 秒" &&
+        laneCountsAfterMainPlace.join(",") === "3,0" &&
+        gapV1 !== null &&
+        Math.abs(gapV1Width - 24) < 3 &&
+        laneCountsAfterMainUndo.join(",") === "2,1",
+      `拖后总时长 ${totalAfterMainPlace}，每行片段数：${laneCountsAfterMainPlace.join(",")}，v1 行空隙块宽 ${gapV1Width.toFixed(1)}px（期望 24px），撤销后每行片段数：${laneCountsAfterMainUndo.join(",")}、总时长回到 5.5 秒`,
     );
 
     // 20. 新增轨道入口：点「＋ 新增轨道」多一行空视频轨 v3，

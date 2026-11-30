@@ -89,7 +89,7 @@ export interface PlaceClipSimulation {
   noop?: boolean;
   /** 落到的轨道 id。 */
   track?: string;
-  /** 落点后的显式 start（秒）；主轨为 null（顺序放置）。 */
+  /** 落点后的显式 start（秒）；PUSH-86 起主轨落点也带显式 start。 */
   start?: number | null;
   /** 没有空轨道时需新建的轨道（调用方 append 到 tracks）。 */
   newTrack?: Track;
@@ -98,9 +98,9 @@ export interface PlaceClipSimulation {
 /** 落点试放（与后端 `place_clip` 命令同规则，供浏览器预览降级
  *  用；Tauri 应用内直接发命令走后端 History）。候选轨：首选轨
  *  先试，同种其他轨按时间线顺序再试，都放不下则新建一轨；主轨
- *  只接受顺序位置（落下后 start 为 null）；带转场的片段须先移
- *  除转场；贴合算放得下。返回落到的轨道与 start，或拒绝原因；
- *  落点与原位置相同返回 noop。 */
+ *  也是普通候选轨（PUSH-86：落点带显式 start，空隙渲染为空白
+ *  段）；带转场的片段须先移除转场；贴合算放得下。返回落到的轨
+ *  道与 start，或拒绝原因；落点与原位置相同返回 noop。 */
 export function simulatePlaceClip(
   t: Timeline,
   index: number,
@@ -129,19 +129,13 @@ export function simulatePlaceClip(
     return { ok: false, error: `第 ${index + 1} 个片段有转场连接，请先移除转场再落点。` };
   }
   const startMs = secsToMs(startSecs);
-  const main = mainTrackId(t);
   const endMs = startMs + secsToMs(Number(clip.duration) || 0);
   // 每条候选轨都在模拟副本上试：改 track / start 后用
-  // trackWindows 算窗口，试不中不留任何痕迹。
+  // trackWindows 算窗口，试不中不留任何痕迹。主轨与别轨同规则
+  // （PUSH-86）：带显式 start 试放、重叠算放不下。
   const tryOn = (cand: string): boolean => {
     const sim = JSON.parse(JSON.stringify(t)) as Timeline;
     sim.clips[index].track = cand;
-    if (cand === main) {
-      // 主轨只接受顺序位置，落下后 start 保持 null。
-      delete sim.clips[index].start;
-      const pos = trackWindows(sim, cand).find((w) => w.index === index)?.startMs;
-      return pos === startMs;
-    }
     sim.clips[index].start = startSecs;
     return trackWindows(sim, cand).every(
       (w) => w.index === index || !(startMs < w.endMs && w.startMs < endMs),
@@ -173,7 +167,7 @@ export function simulatePlaceClip(
     };
     landed = newTrack.id;
   }
-  const resolvedStart: number | null = landed === main ? null : startSecs;
+  const resolvedStart: number | null = startSecs;
   if (landed === curTrack && resolvedStart === (clip.start ?? null)) {
     return { ok: true, noop: true, track: landed, start: resolvedStart };
   }

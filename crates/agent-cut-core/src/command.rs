@@ -77,12 +77,12 @@ pub enum Command {
     /// tracks of that kind in timeline order; when none fits,
     /// a new track of that kind is created (same id rule as
     /// `add_track`) and the clip lands there. The main track
-    /// only accepts the sequential position — a clip lands
-    /// there only when `start` equals where it would start
-    /// sequentially, and it keeps `start: None` there. A clip
-    /// joined to a neighbour by a transition is rejected
-    /// (remove the transition first, same convention as
-    /// `MoveClipToTrack`).
+    /// is a normal candidate since PUSH-86: it takes an
+    /// explicit `start` like any other track (PUSH-84 renders
+    /// its gaps as blank segments), so a clip lands there with
+    /// `start` set. A clip joined to a neighbour by a
+    /// transition is rejected (remove the transition first,
+    /// same convention as `MoveClipToTrack`).
     PlaceClip {
         index: usize,
         track: String,
@@ -374,7 +374,6 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
                 return Err(reject(format!("place_clip: 轨道 {track} 不存在")));
             };
             let kind = pref.kind;
-            let main = timeline.main_track_id().to_string();
             // A transition-joined clip cannot move freely: its
             // start must stay at the sequential position, so
             // the caller removes the transition first (same
@@ -400,33 +399,21 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             }
             let mut landed: Option<String> = None;
             for cand in &candidates {
+                // Every track is tried the same way, the main
+                // track included (PUSH-86): it takes an explicit
+                // start like any other track, its gaps rendering
+                // as blank segments (PUSH-84).
                 let mut sim = timeline.clone();
                 sim.clips[*index].track = cand.clone();
-                if *cand == main {
-                    // The main track stays sequential: the clip
-                    // only fits when the requested time is its
-                    // sequential spot, and it keeps `start: None`.
-                    sim.clips[*index].start = None;
-                    let pos = sim
-                        .track_windows(cand)
-                        .into_iter()
-                        .find(|(gi, _, _)| *gi == *index)
-                        .map(|(_, s, _)| s);
-                    if pos == Some(*start) {
-                        landed = Some(cand.clone());
-                        break;
-                    }
-                } else {
-                    sim.clips[*index].start = Some(*start);
-                    let end = *start + clip.duration;
-                    let fits = sim
-                        .track_windows(cand)
-                        .into_iter()
-                        .all(|(gi, s, e)| gi == *index || !(*start < e && s < end));
-                    if fits {
-                        landed = Some(cand.clone());
-                        break;
-                    }
+                sim.clips[*index].start = Some(*start);
+                let end = *start + clip.duration;
+                let fits = sim
+                    .track_windows(cand)
+                    .into_iter()
+                    .all(|(gi, s, e)| gi == *index || !(*start < e && s < end));
+                if fits {
+                    landed = Some(cand.clone());
+                    break;
                 }
             }
             // No same-kind track has room: create one (same id
@@ -446,9 +433,8 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
                     (id, true)
                 }
             };
-            let on_main = target == main;
             timeline.clips[*index].track = target.clone();
-            timeline.clips[*index].start = if on_main { None } else { Some(*start) };
+            timeline.clips[*index].start = Some(*start);
             Ok(if created {
                 format!(
                     "第 {} 个片段在 {start} 处没有空轨道，落到新建轨道 {target}（{start}）",
@@ -1216,11 +1202,15 @@ mod tests {
     #[test]
     fn place_clip_auto_switches_when_preferred_track_is_busy() {
         // v2 gets clip 0 at 1..4; clip 1 wants v2 at 2..5, so
-        // it must switch to the free v3 (main v1 only takes
-        // the sequential spot 0, not 2.0). Subtitles are
-        // cleared: moving both clips off the main track drops
-        // the total duration to 0, which the 0..3s subtitle
-        // would exceed (that rule is orthogonal to placing).
+        // it must switch: the main track v1 is tried next
+        // (same kind, first in timeline order) and has room —
+        // clip 0 left it, so only clip 1 itself sits there —
+        // so it lands on the main track with an explicit
+        // start (PUSH-86: the main track is a normal
+        // candidate now). Subtitles are cleared: moving both
+        // clips off the main track drops the total duration
+        // to 0, which the 0..3s subtitle would exceed (that
+        // rule is orthogonal to placing).
         let mut t = two_track_timeline();
         t.transitions.clear();
         t.subtitles.clear();
@@ -1250,10 +1240,10 @@ mod tests {
         )
         .unwrap()
         .expect("a real change commits");
-        assert_eq!(t.clips[1].track, "v3");
+        assert_eq!(t.clips[1].track, "v1");
         assert_eq!(t.clips[1].start, Some(Tick::from_seconds(2.0)));
         assert_eq!(t.tracks.len(), 3, "no new track is created");
-        assert!(commit.description.contains("v3"));
+        assert!(commit.description.contains("v1"));
         // Touching is fine: a clip starting exactly where the
         // previous one ends fits on the same track.
         let mut t = two_track_timeline();
@@ -1282,13 +1272,26 @@ mod tests {
 
     #[test]
     fn place_clip_creates_a_new_track_when_no_room() {
-        // Only v1 (main) and v2; v2 is busy 1..4 and the main
-        // track only takes the sequential spot 0, so placing a
-        // second clip at 2.0 creates v3. Subtitles are cleared
-        // (see the test above: both clips leave the main track).
+        // Only v1 (main) and v2. Clip 2 is added on the main
+        // track (sequential 6..9, after clips 0 and 1); clip 0
+        // then moves to v2 at 1..4. Placing clip 2 at 2.0 fits
+        // nowhere: v2 is busy 1..4, and the main track is busy
+        // 0..3 with clip 1 — so a new v3 is created.
+        // Subtitles are cleared (moving clips off the main
+        // track can drop the total duration below the 0..3s
+        // subtitle, which is orthogonal to placing).
         let mut t = two_track_timeline();
         t.transitions.clear();
         t.subtitles.clear();
+        apply(
+            &mut t,
+            Command::AddClip {
+                src: "c.webp".into(),
+                duration: Tick::from_seconds(3.0),
+                caption: None,
+            },
+        )
+        .unwrap();
         apply(
             &mut t,
             Command::PlaceClip {
@@ -1301,7 +1304,7 @@ mod tests {
         let commit = apply(
             &mut t,
             Command::PlaceClip {
-                index: 1,
+                index: 2,
                 track: "v2".into(),
                 start: Tick::from_seconds(2.0),
             },
@@ -1312,19 +1315,21 @@ mod tests {
         assert_eq!(t.tracks[2].id, "v3");
         assert_eq!(t.tracks[2].kind, TrackKind::Video);
         assert_eq!(t.tracks[2].name, "V3");
-        assert_eq!(t.clips[1].track, "v3");
-        assert_eq!(t.clips[1].start, Some(Tick::from_seconds(2.0)));
+        assert_eq!(t.clips[2].track, "v3");
+        assert_eq!(t.clips[2].start, Some(Tick::from_seconds(2.0)));
         assert!(commit.description.contains("新建轨道"));
     }
 
     #[test]
-    fn place_clip_main_track_only_sequential() {
+    fn place_clip_lands_on_main_track_with_gap() {
+        // PUSH-86: the main track takes an explicit start like
+        // any other track. Clip 1 first moves to v2; placing it
+        // back on the main track at 8.0 leaves a gap after
+        // clip 0 (0..3) and lands with start 8.0 — the total
+        // duration stretches to 11.0.
         let mut t = two_track_timeline();
         t.transitions.clear();
         t.subtitles.clear();
-        // Clip 1 first moves to v2; its sequential spot back
-        // on the main track is 3.0 (after clip 0's 0..3):
-        // landing there keeps start None.
         apply(
             &mut t,
             Command::MoveClipToTrack {
@@ -1338,16 +1343,30 @@ mod tests {
             Command::PlaceClip {
                 index: 1,
                 track: "v1".into(),
-                start: Tick::from_seconds(3.0),
+                start: Tick::from_seconds(8.0),
             },
         )
         .unwrap()
         .expect("a real change commits");
         assert_eq!(t.clips[1].track, "v1");
-        assert_eq!(t.clips[1].start, None);
+        assert_eq!(t.clips[1].start, Some(Tick::from_seconds(8.0)));
+        assert_eq!(t.total_duration(), Tick::from_seconds(11.0));
         assert!(commit.description.contains("v1"));
         // The same placement again is a no-op: no commit.
         assert!(apply(
+            &mut t,
+            Command::PlaceClip {
+                index: 1,
+                track: "v1".into(),
+                start: Tick::from_seconds(8.0),
+            },
+        )
+        .unwrap()
+        .is_none());
+        // Landing exactly on the sequential spot keeps the
+        // explicit start now (no more start: None special
+        // case): 3.0 is right after clip 0's 0..3.
+        let commit = apply(
             &mut t,
             Command::PlaceClip {
                 index: 1,
@@ -1356,9 +1375,13 @@ mod tests {
             },
         )
         .unwrap()
-        .is_none());
-        // 1.0 is not clip 1's sequential spot, so the main
-        // track is skipped and the clip lands on the free v2.
+        .expect("a real change commits");
+        assert_eq!(t.clips[1].track, "v1");
+        assert_eq!(t.clips[1].start, Some(Tick::from_seconds(3.0)));
+        assert_eq!(t.total_duration(), Tick::from_seconds(6.0));
+        assert!(commit.description.contains("v1"));
+        // 1.0 overlaps clip 0 (0..3) on the main track, so the
+        // clip falls through to the free v2 instead.
         let mut t = two_track_timeline();
         t.transitions.clear();
         apply(
