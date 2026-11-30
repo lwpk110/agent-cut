@@ -69,6 +69,26 @@ pub enum Command {
     /// re-checked against the target track: if it would
     /// overlap there, the move is rejected the same way.
     MoveClipToTrack { index: usize, track: String },
+    /// Place the clip at `index` onto the track `track` at
+    /// time `start` (P1-3 wrap-up: auto-track-switch, step 2
+    /// after PUSH-82's free-placement model). The clip lands
+    /// on the first same-kind track where it fits without
+    /// overlapping: the preferred track first, then the other
+    /// tracks of that kind in timeline order; when none fits,
+    /// a new track of that kind is created (same id rule as
+    /// `add_track`) and the clip lands there. The main track
+    /// only accepts the sequential position — a clip lands
+    /// there only when `start` equals where it would start
+    /// sequentially, and it keeps `start: None` there. A clip
+    /// joined to a neighbour by a transition is rejected
+    /// (remove the transition first, same convention as
+    /// `MoveClipToTrack`).
+    PlaceClip {
+        index: usize,
+        track: String,
+        #[serde(with = "tick_seconds")]
+        start: Tick,
+    },
     /// Append a new empty track of `kind` (P1-3 step 5). Id
     /// is the next free `<prefix><n>` (`v`/`a`/`t` + number,
     /// e.g. `v2`, `a1`); name defaults to the upper-case form
@@ -214,6 +234,7 @@ impl Command {
             Command::RemoveClip { .. } => "remove_clip",
             Command::MoveClip { .. } => "move_clip",
             Command::MoveClipToTrack { .. } => "move_clip_to_track",
+            Command::PlaceClip { .. } => "place_clip",
             Command::AddTrack { .. } => "add_track",
             Command::RenameTrack { .. } => "rename_track",
             Command::DeleteTrack { .. } => "delete_track",
@@ -339,6 +360,108 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             }
             timeline.clips[*index].track = track.clone();
             Ok(format!("第 {} 个片段移至轨道 {track}", index + 1))
+        }
+        Command::PlaceClip {
+            index,
+            track,
+            start,
+        } => {
+            let clip = clip_at(timeline, *index, "place_clip")?.clone();
+            if *start < Tick::ZERO {
+                return Err(reject(format!("place_clip: start 不能为负，得到 {start}")));
+            }
+            let Some(pref) = timeline.tracks.iter().find(|t| t.id == *track) else {
+                return Err(reject(format!("place_clip: 轨道 {track} 不存在")));
+            };
+            let kind = pref.kind;
+            let main = timeline.main_track_id().to_string();
+            // A transition-joined clip cannot move freely: its
+            // start must stay at the sequential position, so
+            // the caller removes the transition first (same
+            // convention as `MoveClipToTrack`).
+            let joined_prev = *index > 0
+                && timeline.transitions.get(index - 1).is_some()
+                && timeline.clips[index - 1].track == clip.track;
+            let joined_next = timeline.transitions.get(*index).is_some()
+                && *index + 1 < timeline.clips.len()
+                && timeline.clips[index + 1].track == clip.track;
+            if joined_prev || joined_next {
+                return Err(reject("place_clip: 片段有转场连接，请先移除转场再落点"));
+            }
+            // Candidate tracks: the preferred one first, then
+            // the other tracks of the same kind in timeline
+            // order. Each candidate is tried on a simulation
+            // clone, so a miss leaves nothing behind.
+            let mut candidates: Vec<String> = vec![track.clone()];
+            for t in &timeline.tracks {
+                if t.kind == kind && t.id != *track {
+                    candidates.push(t.id.clone());
+                }
+            }
+            let mut landed: Option<String> = None;
+            for cand in &candidates {
+                let mut sim = timeline.clone();
+                sim.clips[*index].track = cand.clone();
+                if *cand == main {
+                    // The main track stays sequential: the clip
+                    // only fits when the requested time is its
+                    // sequential spot, and it keeps `start: None`.
+                    sim.clips[*index].start = None;
+                    let pos = sim
+                        .track_windows(cand)
+                        .into_iter()
+                        .find(|(gi, _, _)| *gi == *index)
+                        .map(|(_, s, _)| s);
+                    if pos == Some(*start) {
+                        landed = Some(cand.clone());
+                        break;
+                    }
+                } else {
+                    sim.clips[*index].start = Some(*start);
+                    let end = *start + clip.duration;
+                    let fits = sim
+                        .track_windows(cand)
+                        .into_iter()
+                        .all(|(gi, s, e)| gi == *index || !(*start < e && s < end));
+                    if fits {
+                        landed = Some(cand.clone());
+                        break;
+                    }
+                }
+            }
+            // No same-kind track has room: create one (same id
+            // rule as `add_track`) and land there. A new track
+            // is empty, so the placement always fits.
+            let (target, created) = match landed {
+                Some(id) => (id, false),
+                None => {
+                    let (id, name) = next_track_id(timeline, kind);
+                    timeline.tracks.push(Track {
+                        id: id.clone(),
+                        kind,
+                        name,
+                        visible: true,
+                        muted: false,
+                    });
+                    (id, true)
+                }
+            };
+            let on_main = target == main;
+            timeline.clips[*index].track = target.clone();
+            timeline.clips[*index].start = if on_main { None } else { Some(*start) };
+            Ok(if created {
+                format!(
+                    "第 {} 个片段在 {start} 处没有空轨道，落到新建轨道 {target}（{start}）",
+                    index + 1
+                )
+            } else if target == *track {
+                format!("第 {} 个片段落点到轨道 {target}（{start}）", index + 1)
+            } else {
+                format!(
+                    "第 {} 个片段在轨道 {track} 的 {start} 处放不下，自动换到轨道 {target}（{start}）",
+                    index + 1
+                )
+            })
         }
         Command::AddTrack { kind, name } => {
             let (id, default_name) = next_track_id(timeline, *kind);
@@ -1044,6 +1167,264 @@ mod tests {
         let cmd = Command::from_json(r#"{"op": "move_clip_to_track", "index": 1, "track": "v2"}"#)
             .unwrap();
         assert!(matches!(cmd, Command::MoveClipToTrack { .. }));
+    }
+
+    #[test]
+    fn place_clip_lands_on_preferred_track() {
+        let mut t = two_track_timeline();
+        t.transitions.clear();
+        let commit = apply(
+            &mut t,
+            Command::PlaceClip {
+                index: 0,
+                track: "v2".into(),
+                start: Tick::from_seconds(1.0),
+            },
+        )
+        .unwrap()
+        .expect("a real change commits");
+        assert_eq!(t.clips[0].track, "v2");
+        assert_eq!(t.clips[0].start, Some(Tick::from_seconds(1.0)));
+        assert!(commit.description.contains("v2"));
+        // Undo restores the clip to the main track.
+        let mut moved = two_track_timeline();
+        moved.transitions.clear();
+        let mut h = History::new(moved);
+        h.apply(Command::PlaceClip {
+            index: 0,
+            track: "v2".into(),
+            start: Tick::from_seconds(1.0),
+        })
+        .unwrap();
+        assert_eq!(h.current().clips[0].track, "v2");
+        assert!(h.undo());
+        assert_eq!(h.current().clips[0].track, "v1");
+        assert_eq!(h.current().clips[0].start, None);
+        // JSON round-trips through the MCP op shape, with
+        // decimal seconds on the wire.
+        let cmd =
+            Command::from_json(r#"{"op": "place_clip", "index": 0, "track": "v2", "start": 1.5}"#)
+                .unwrap();
+        assert!(matches!(
+            cmd,
+            Command::PlaceClip { start, .. } if start == Tick::from_seconds(1.5)
+        ));
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert!(json.contains("\"start\":1.5"), "{json}");
+    }
+
+    #[test]
+    fn place_clip_auto_switches_when_preferred_track_is_busy() {
+        // v2 gets clip 0 at 1..4; clip 1 wants v2 at 2..5, so
+        // it must switch to the free v3 (main v1 only takes
+        // the sequential spot 0, not 2.0). Subtitles are
+        // cleared: moving both clips off the main track drops
+        // the total duration to 0, which the 0..3s subtitle
+        // would exceed (that rule is orthogonal to placing).
+        let mut t = two_track_timeline();
+        t.transitions.clear();
+        t.subtitles.clear();
+        t.tracks.push(Track {
+            id: "v3".into(),
+            kind: TrackKind::Video,
+            name: "V3".into(),
+            visible: true,
+            muted: false,
+        });
+        apply(
+            &mut t,
+            Command::PlaceClip {
+                index: 0,
+                track: "v2".into(),
+                start: Tick::from_seconds(1.0),
+            },
+        )
+        .unwrap();
+        let commit = apply(
+            &mut t,
+            Command::PlaceClip {
+                index: 1,
+                track: "v2".into(),
+                start: Tick::from_seconds(2.0),
+            },
+        )
+        .unwrap()
+        .expect("a real change commits");
+        assert_eq!(t.clips[1].track, "v3");
+        assert_eq!(t.clips[1].start, Some(Tick::from_seconds(2.0)));
+        assert_eq!(t.tracks.len(), 3, "no new track is created");
+        assert!(commit.description.contains("v3"));
+        // Touching is fine: a clip starting exactly where the
+        // previous one ends fits on the same track.
+        let mut t = two_track_timeline();
+        t.transitions.clear();
+        t.subtitles.clear();
+        apply(
+            &mut t,
+            Command::PlaceClip {
+                index: 0,
+                track: "v2".into(),
+                start: Tick::from_seconds(1.0),
+            },
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            Command::PlaceClip {
+                index: 1,
+                track: "v2".into(),
+                start: Tick::from_seconds(4.0),
+            },
+        )
+        .unwrap();
+        assert_eq!(t.clips[1].track, "v2");
+    }
+
+    #[test]
+    fn place_clip_creates_a_new_track_when_no_room() {
+        // Only v1 (main) and v2; v2 is busy 1..4 and the main
+        // track only takes the sequential spot 0, so placing a
+        // second clip at 2.0 creates v3. Subtitles are cleared
+        // (see the test above: both clips leave the main track).
+        let mut t = two_track_timeline();
+        t.transitions.clear();
+        t.subtitles.clear();
+        apply(
+            &mut t,
+            Command::PlaceClip {
+                index: 0,
+                track: "v2".into(),
+                start: Tick::from_seconds(1.0),
+            },
+        )
+        .unwrap();
+        let commit = apply(
+            &mut t,
+            Command::PlaceClip {
+                index: 1,
+                track: "v2".into(),
+                start: Tick::from_seconds(2.0),
+            },
+        )
+        .unwrap()
+        .expect("a real change commits");
+        assert_eq!(t.tracks.len(), 3);
+        assert_eq!(t.tracks[2].id, "v3");
+        assert_eq!(t.tracks[2].kind, TrackKind::Video);
+        assert_eq!(t.tracks[2].name, "V3");
+        assert_eq!(t.clips[1].track, "v3");
+        assert_eq!(t.clips[1].start, Some(Tick::from_seconds(2.0)));
+        assert!(commit.description.contains("新建轨道"));
+    }
+
+    #[test]
+    fn place_clip_main_track_only_sequential() {
+        let mut t = two_track_timeline();
+        t.transitions.clear();
+        t.subtitles.clear();
+        // Clip 1 first moves to v2; its sequential spot back
+        // on the main track is 3.0 (after clip 0's 0..3):
+        // landing there keeps start None.
+        apply(
+            &mut t,
+            Command::MoveClipToTrack {
+                index: 1,
+                track: "v2".into(),
+            },
+        )
+        .unwrap();
+        let commit = apply(
+            &mut t,
+            Command::PlaceClip {
+                index: 1,
+                track: "v1".into(),
+                start: Tick::from_seconds(3.0),
+            },
+        )
+        .unwrap()
+        .expect("a real change commits");
+        assert_eq!(t.clips[1].track, "v1");
+        assert_eq!(t.clips[1].start, None);
+        assert!(commit.description.contains("v1"));
+        // The same placement again is a no-op: no commit.
+        assert!(apply(
+            &mut t,
+            Command::PlaceClip {
+                index: 1,
+                track: "v1".into(),
+                start: Tick::from_seconds(3.0),
+            },
+        )
+        .unwrap()
+        .is_none());
+        // 1.0 is not clip 1's sequential spot, so the main
+        // track is skipped and the clip lands on the free v2.
+        let mut t = two_track_timeline();
+        t.transitions.clear();
+        apply(
+            &mut t,
+            Command::PlaceClip {
+                index: 1,
+                track: "v1".into(),
+                start: Tick::from_seconds(1.0),
+            },
+        )
+        .unwrap();
+        assert_eq!(t.clips[1].track, "v2");
+        assert_eq!(t.clips[1].start, Some(Tick::from_seconds(1.0)));
+    }
+
+    #[test]
+    fn place_clip_rejects_transition_joined_and_bad_args() {
+        // base_timeline joins clips 0 and 1 with a transition.
+        let mut t = base_timeline();
+        assert!(apply(
+            &mut t,
+            Command::PlaceClip {
+                index: 0,
+                track: "v1".into(),
+                start: Tick::from_seconds(1.0),
+            },
+        )
+        .is_err());
+        assert!(apply(
+            &mut t,
+            Command::PlaceClip {
+                index: 1,
+                track: "v1".into(),
+                start: Tick::from_seconds(1.0),
+            },
+        )
+        .is_err());
+        let mut t = two_track_timeline();
+        t.transitions.clear();
+        assert!(apply(
+            &mut t,
+            Command::PlaceClip {
+                index: 9,
+                track: "v2".into(),
+                start: Tick::from_seconds(1.0),
+            },
+        )
+        .is_err());
+        assert!(apply(
+            &mut t,
+            Command::PlaceClip {
+                index: 0,
+                track: "v9".into(),
+                start: Tick::from_seconds(1.0),
+            },
+        )
+        .is_err());
+        let cmd =
+            Command::from_json(r#"{"op": "place_clip", "index": 0, "track": "v2", "start": -1.0}"#)
+                .unwrap();
+        assert!(apply(&mut t, cmd).is_err());
+        // Timeline untouched by every rejection above.
+        let after = serde_json::to_string(&t).unwrap();
+        let mut fresh = two_track_timeline();
+        fresh.transitions.clear();
+        assert_eq!(after, serde_json::to_string(&fresh).unwrap());
     }
 
     #[test]
