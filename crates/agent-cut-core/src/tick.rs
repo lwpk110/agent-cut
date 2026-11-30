@@ -70,6 +70,13 @@ impl Tick {
         self.0 as f64 / TICKS_PER_SECOND as f64
     }
 
+    /// Convert to whole milliseconds, truncating toward zero
+    /// (10_000 ticks per millisecond). Used for ffmpeg filters
+    /// that take integer milliseconds, e.g. `adelay`.
+    pub fn to_millis(self) -> i64 {
+        self.0 / 10_000
+    }
+
     /// Scale by a factor (e.g. batch scale ×0.5), rounding to the
     /// nearest tick instead of accumulating float error.
     pub fn scale(self, factor: f64) -> Tick {
@@ -296,6 +303,15 @@ mod tests {
         let t = Tick::from_seconds(0.8);
         assert_eq!(serde_json::to_string(&t).unwrap(), "8000000");
         assert_eq!(serde_json::from_str::<Tick>("8000000").unwrap(), t);
+    }
+
+    #[test]
+    fn to_millis_truncates_toward_zero() {
+        assert_eq!(Tick::from_seconds(1.0).to_millis(), 1000);
+        assert_eq!(Tick::from_seconds(0.5).to_millis(), 500);
+        assert_eq!(Tick::from_seconds(0.0015).to_millis(), 1);
+        assert_eq!(Tick::ZERO.to_millis(), 0);
+        assert_eq!(Tick::from_seconds(-1.5).to_millis(), -1500);
     }
 
     #[test]

@@ -736,6 +736,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn make_tone_wav(dir: &Path, name: &str, freq: u32, dur: f64) -> PathBuf {
+        let src = dir.join(name);
+        let made = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("sine=frequency={freq}:duration={dur}"),
+                "-c:a",
+                "pcm_s16le",
+            ])
+            .arg(&src)
+            .output();
+        assert!(
+            matches!(made, Ok(o) if o.status.success()) && src.exists(),
+            "failed to make {name}"
+        );
+        src
+    }
+
+    #[test]
+    fn renders_audio_track_mix() {
+        // Real end-to-end proof that an audio-track clip is
+        // mixed into the output: main track red 2 s, audio
+        // track a 2 s 440 Hz sine tone. The output keeps the
+        // main track's 2 s length and carries an audio stream.
+        // Skipped where ffmpeg is unavailable.
+        if !tool_available("ffmpeg") || !tool_available("ffprobe") {
+            return;
+        }
+        let dir = test_dir("audio-track-render");
+        let red = make_color_png(&dir, "red.png", "red");
+        let tone = make_tone_wav(&dir, "tone.wav", 440, 2.0);
+        let timeline = Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            title: "audio-track".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![
+                Track::main(),
+                Track {
+                    id: "a1".into(),
+                    kind: TrackKind::Audio,
+                    name: "音频".into(),
+                    visible: true,
+                    muted: false,
+                },
+            ],
+            clips: vec![
+                Clip {
+                    src: red.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(2.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: tone.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(2.0),
+                    track: "a1".into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        };
+        let out = dir.join("audio.mp4");
+        let result = render(&timeline, &out, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        assert_eq!(result.ffmpeg_exit_code, Some(0));
+        assert_eq!(result.width, Some(1080));
+        assert_eq!(result.height, Some(1920));
+        assert!(result.has_audio, "output must carry audio");
+        let duration = result.duration_secs.expect("duration");
+        assert!((duration - 2.0).abs() < 0.15, "duration {duration}");
+        assert!(out.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn renders_main_clips_without_transition_via_concat() {
         // Three 0.5 s main clips, one 0.2 s transition between

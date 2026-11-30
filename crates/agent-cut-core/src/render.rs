@@ -29,14 +29,26 @@ use crate::timeline::{Clip, Timeline, TimelineError, TrackKind};
 /// running past the total length is trimmed to it, one starting
 /// at or after it is skipped, and a hidden overlay track is
 /// skipped entirely. Subtitles are burned onto the composited
-/// picture; bgm is mixed under it.
+/// picture; audio tracks are mixed under it (P1-3
+/// wrap-up): clips on one audio track play in order from
+/// t=0 of that track, clips a transition joins are
+/// acrossfade-joined first (same rules as the video xfade —
+/// duration clamped to 1 s, the overlap shortens the
+/// track), each chain is delayed to its start, muted tracks
+/// are skipped entirely, and all audio chains are mixed
+/// with the bgm via amix (a lone audio source is mapped
+/// directly, no amix). The bgm is faded in/out and levelled
+/// by its volume. An audio clip must carry an audio stream —
+/// an image or stream-less file on an audio track fails in
+/// ffmpeg, not here.
 ///
-/// Not rendered yet: clips on audio tracks (mixing is a later
-/// step) and on title tracks (title cards are a later step).
-/// They are parsed, validated and preserved, but contribute
-/// no input and no filter here. If the main track holds no
-/// clip at all there is no base picture, so planning fails
-/// with [`TimelineError::EmptyClips`].
+/// Not rendered yet: clips on title tracks (title cards are
+/// a later step). They are parsed, validated and preserved,
+/// but contribute no input and no filter here. Video clips'
+/// own audio is not mixed either: only audio-track clips
+/// and the bgm reach the audio output. If the main track
+/// holds no clip at all there is no base picture, so
+/// planning fails with [`TimelineError::EmptyClips`].
 pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, TimelineError> {
     timeline.validate()?;
     let (w, h) = timeline.aspect.size();
@@ -68,6 +80,21 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
         })
         .collect();
     let mut input_index: Vec<Option<usize>> = vec![None; timeline.clips.len()];
+    let mut audio_input_index: Vec<Option<usize>> = vec![None; timeline.clips.len()];
+    // A muted audio track contributes nothing at all — not
+    // even an input — so its sources never reach ffmpeg.
+    let clip_muted: Vec<bool> = timeline
+        .clips
+        .iter()
+        .map(|c| {
+            timeline
+                .tracks
+                .iter()
+                .find(|t| t.id == c.track)
+                .map(|t| t.muted)
+                .unwrap_or(false)
+        })
+        .collect();
     let mut next_input = 0usize;
     for (gi, clip) in timeline.clips.iter().enumerate() {
         if clip_kinds[gi] != TrackKind::Video {
@@ -90,6 +117,18 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
             cmd.push(clip.src.clone());
         }
         input_index[gi] = Some(next_input);
+        next_input += 1;
+    }
+    // Audio-track clips follow the video inputs, in clip
+    // order, each as a plain `-i <src>` (no -loop/-t: an
+    // audio clip is exactly its own file).
+    for (gi, clip) in timeline.clips.iter().enumerate() {
+        if clip_kinds[gi] != TrackKind::Audio || clip_muted[gi] {
+            continue;
+        }
+        cmd.push("-i".to_string());
+        cmd.push(clip.src.clone());
+        audio_input_index[gi] = Some(next_input);
         next_input += 1;
     }
     if let Some(bgm) = &timeline.bgm {
@@ -286,19 +325,143 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
         last_v = "vsub".to_string();
     }
 
+    // Audio tracks, in tracks[] order: clips on one track
+    // play in order from t=0 of that track. Clips a
+    // transition joins are acrossfade-joined first (same
+    // rules as the video xfade: duration clamped to 1 s,
+    // the overlap shortens the track), then the joined
+    // stream is delayed to its start with adelay. Muted
+    // tracks are skipped entirely. Every chain is
+    // normalised to 48 kHz stereo first, so amix /
+    // acrossfade never fail on mismatched sample rates or
+    // channel layouts.
+    let mut audio_labels: Vec<String> = Vec::new();
+    for track in &timeline.tracks {
+        if track.kind != TrackKind::Audio || track.muted {
+            continue;
+        }
+        let track_clips = timeline.clips_on_track(&track.id);
+        let mut track_time = Tick::ZERO;
+        let mut i = 0usize;
+        while i < track_clips.len() {
+            // Grow a chain of consecutive clips joined by a
+            // transition (globally adjacent, like the overlay
+            // tracks). A chain of one is the single-clip path;
+            // a longer chain is acrossfade-joined and its span
+            // is the durations minus the overlaps.
+            let mut chain: Vec<(usize, &Clip)> = vec![track_clips[i]];
+            let mut chain_span = track_clips[i].1.duration;
+            while i + 1 < track_clips.len() {
+                let (prev_gi, _) = track_clips[i];
+                let (next_gi, next) = track_clips[i + 1];
+                let joined = next_gi == prev_gi + 1 && timeline.transitions.get(prev_gi).is_some();
+                if !joined {
+                    break;
+                }
+                let d = timeline.transitions[prev_gi].duration.min(Tick::SECOND);
+                chain.push(track_clips[i + 1]);
+                chain_span += next.duration - d;
+                i += 1;
+            }
+            let start = track_time;
+            track_time += chain_span;
+            i += 1;
+            if start >= total {
+                continue;
+            }
+            let end = (start + chain_span).min(total);
+            let shown = end - start;
+            // Normalise every clip in the chain. A lone clip
+            // is trimmed to what is shown; chained clips are
+            // trimmed to their own duration and the joined
+            // stream is cut to `shown` below, so a chain
+            // running past the total length does not dangle.
+            for &(gi, clip) in &chain {
+                let inp = audio_input_index[gi].expect("audio clip is an audio input");
+                let dur = if chain.len() == 1 {
+                    shown
+                } else {
+                    clip.duration
+                };
+                filters.push(format!(
+                    "[{inp}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=0:{dur},asetpts=PTS-STARTPTS[a{gi}]",
+                    inp = inp,
+                    dur = dur.to_seconds(),
+                    gi = gi,
+                ));
+            }
+            // acrossfade-join the chain. Unlike xfade there
+            // is no offset parameter: acrossfade always fades
+            // the end of the first input into the start of the
+            // second, so the joined length is the durations
+            // minus the overlaps, exactly the chain span.
+            let mut cur = format!("a{}", chain[0].0);
+            for win in chain.windows(2) {
+                let (prev_gi, _) = win[0];
+                let (next_gi, _) = win[1];
+                let t = &timeline.transitions[prev_gi];
+                let d = t.duration.min(Tick::SECOND);
+                let nxt = format!("ax{prev_gi}");
+                filters.push(format!(
+                    "[{cur}][a{next_gi}]acrossfade=d={d}[{nxt}]",
+                    cur = cur,
+                    next_gi = next_gi,
+                    d = d.to_seconds(),
+                    nxt = nxt,
+                ));
+                cur = nxt;
+            }
+            if chain.len() > 1 {
+                let trimmed = format!("at{}", chain[0].0);
+                filters.push(format!(
+                    "[{cur}]atrim=0:{shown},asetpts=PTS-STARTPTS[{trimmed}]",
+                    cur = cur,
+                    shown = shown.to_seconds(),
+                    trimmed = trimmed,
+                ));
+                cur = trimmed;
+            }
+            let delayed = format!("ad{}", chain[0].0);
+            let ms = start.to_millis();
+            filters.push(format!(
+                "[{cur}]adelay={ms}|{ms}[{delayed}]",
+                cur = cur,
+                ms = ms,
+                delayed = delayed,
+            ));
+            audio_labels.push(delayed);
+        }
+    }
+
     let mut audio_maps: Vec<String> = Vec::new();
     if let Some(bgm) = &timeline.bgm {
         filters.push(format!(
-            "[{bgm_idx}:a]atrim=0:{total:.3},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=1,afade=t=out:st={out:.3}:d=1,volume={vol}[aout]",
+            "[{bgm_idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=0:{total:.3},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=1,afade=t=out:st={out:.3}:d=1,volume={vol}[abgm]",
             bgm_idx = bgm_idx,
             total = total.to_seconds(),
             out = total.to_seconds() - 1.0,
             vol = bgm.volume,
         ));
-        audio_maps.push("-map".to_string());
-        audio_maps.push("[aout]".to_string());
-    } else {
-        audio_maps.push("-an".to_string());
+        audio_labels.push("abgm".to_string());
+    }
+    // No audio source at all: silent output. One source:
+    // map it directly, no amix. Two or more: mix them.
+    match audio_labels.len() {
+        0 => audio_maps.push("-an".to_string()),
+        1 => {
+            audio_maps.push("-map".to_string());
+            audio_maps.push(format!("[{}]", audio_labels[0]));
+        }
+        n => {
+            let inputs: String = audio_labels.iter().map(|l| format!("[{l}]")).collect();
+            filters.push(format!(
+                "{inputs}amix=inputs={n}:normalize=0[aout]",
+                inputs = inputs,
+                n = n,
+            ));
+            audio_maps.push("-map".to_string());
+            audio_maps.push("[aout]".to_string());
+        }
     }
 
     cmd.push("-filter_complex".to_string());
@@ -820,6 +983,203 @@ mod tests {
         assert!(
             joined.contains("enable='between(t,0.000,2.000)'"),
             "window clamped: {joined}"
+        );
+    }
+
+    fn audio_sample() -> Timeline {
+        // Main track 2 s; one audio track with a 2 s clip;
+        // bgm present. Total is the main track only, 2 s.
+        Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            title: "test".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![
+                Track::main(),
+                Track {
+                    id: "a1".into(),
+                    kind: TrackKind::Audio,
+                    name: "音频".into(),
+                    visible: true,
+                    muted: false,
+                },
+            ],
+            clips: vec![
+                Clip {
+                    src: "a.webp".into(),
+                    duration: Tick::from_seconds(2.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "tone.wav".into(),
+                    duration: Tick::from_seconds(2.0),
+                    track: "a1".into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![],
+            bgm: Some(Bgm {
+                src: "music.mp3".into(),
+                volume: 0.3,
+            }),
+            subtitles: vec![],
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn audio_track_mixes_with_bgm() {
+        // One audio chain plus bgm: amix with 2 inputs, the
+        // chain delayed to 0, mixed output mapped, no -an.
+        let t = audio_sample();
+        assert_eq!(t.total_duration(), Tick::from_seconds(2.0));
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(joined.contains("amix=inputs=2"), "amix: {joined}");
+        assert!(joined.contains("adelay=0|0"), "delay: {joined}");
+        assert!(joined.contains("-map [aout]"), "map: {joined}");
+        assert!(!joined.contains("-an"), "no -an: {joined}");
+        assert!(joined.contains("-i tone.wav"), "audio input: {joined}");
+        assert!(joined.contains("volume=0.3"), "bgm kept: {joined}");
+    }
+
+    #[test]
+    fn audio_track_without_bgm_maps_directly() {
+        // A lone audio source is mapped directly, no amix.
+        let mut t = audio_sample();
+        t.bgm = None;
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(!joined.contains("amix="), "no amix: {joined}");
+        assert!(joined.contains("-map [ad1]"), "direct map: {joined}");
+        assert!(!joined.contains("-an"), "no -an: {joined}");
+    }
+
+    #[test]
+    fn muted_audio_track_is_skipped() {
+        // Muted track, no bgm: silent output, and the muted
+        // source never even becomes an input.
+        let mut t = audio_sample();
+        t.bgm = None;
+        t.tracks[1].muted = true;
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(joined.contains("-an"), "silent: {joined}");
+        assert!(!joined.contains("tone.wav"), "muted src absent: {joined}");
+        assert!(!joined.contains("adelay="), "no delay: {joined}");
+    }
+
+    #[test]
+    fn audio_clips_play_in_order_on_track() {
+        // Two 1 s audio clips, no transition: back to back
+        // from t=0 of their track, the second delayed 1000 ms.
+        let mut t = audio_sample();
+        t.bgm = None;
+        t.clips[1].duration = Tick::from_seconds(1.0);
+        t.clips.push(Clip {
+            src: "tone2.wav".into(),
+            duration: Tick::from_seconds(1.0),
+            track: "a1".into(),
+            caption: None,
+            extra: Default::default(),
+        });
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(joined.contains("adelay=0|0"), "first at 0: {joined}");
+        assert!(
+            joined.contains("adelay=1000|1000"),
+            "second at 1 s: {joined}"
+        );
+        assert!(joined.contains("amix=inputs=2"), "two chains mix: {joined}");
+    }
+
+    #[test]
+    fn audio_transition_acrossfades_within_track() {
+        // The audio clips come first in global order, so
+        // transitions[0] joins them (both on a1) and the main
+        // clip has no transition: total is the main track's
+        // 2 s. Two 1 s clips joined by a 0.5 s cross-fade span
+        // 1.5 s, with a single adelay for the whole chain.
+        let mut t = audio_sample();
+        t.bgm = None;
+        t.clips = vec![
+            Clip {
+                src: "tone.wav".into(),
+                duration: Tick::from_seconds(1.0),
+                track: "a1".into(),
+                caption: None,
+                extra: Default::default(),
+            },
+            Clip {
+                src: "tone2.wav".into(),
+                duration: Tick::from_seconds(1.0),
+                track: "a1".into(),
+                caption: None,
+                extra: Default::default(),
+            },
+            Clip {
+                src: "a.webp".into(),
+                duration: Tick::from_seconds(2.0),
+                track: DEFAULT_TRACK_ID.into(),
+                caption: None,
+                extra: Default::default(),
+            },
+        ];
+        t.transitions = vec![Transition {
+            kind: TransitionKind::CrossFade,
+            duration: Tick::from_seconds(0.5),
+        }];
+        assert_eq!(t.total_duration(), Tick::from_seconds(2.0));
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(joined.contains("acrossfade=d=0.5"), "acrossfade: {joined}");
+        assert_eq!(
+            joined.matches("adelay=").count(),
+            1,
+            "one delay for one chain: {joined}"
+        );
+        assert!(
+            joined.contains("atrim=0:1.5"),
+            "chain trimmed to span: {joined}"
+        );
+        assert!(joined.contains("-map [ad0]"), "direct map: {joined}");
+        assert!(!joined.contains("amix="), "no amix: {joined}");
+    }
+
+    #[test]
+    fn audio_beyond_total_is_trimmed_and_skipped() {
+        // Main track is 2 s; the audio clips are 5 s then 1 s.
+        // The first is trimmed to 0..2, the second starts at
+        // 5 s, past the end, so it is skipped entirely.
+        let mut t = audio_sample();
+        t.bgm = None;
+        t.clips[1].duration = Tick::from_seconds(5.0);
+        t.clips.push(Clip {
+            src: "tone2.wav".into(),
+            duration: Tick::from_seconds(1.0),
+            track: "a1".into(),
+            caption: None,
+            extra: Default::default(),
+        });
+        assert_eq!(t.total_duration(), Tick::from_seconds(2.0));
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(joined.contains("atrim=0:2"), "trimmed: {joined}");
+        assert_eq!(
+            joined.matches("adelay=").count(),
+            1,
+            "one chain kept: {joined}"
+        );
+        assert!(
+            !joined.contains("adelay=5000|5000"),
+            "late clip skipped: {joined}"
+        );
+        assert!(
+            !joined.contains("[a2]"),
+            "no label for skipped clip: {joined}"
         );
     }
 }
