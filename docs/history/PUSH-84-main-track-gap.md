@@ -1,8 +1,8 @@
 # PUSH-84 — 主轨空隙渲染（P1-3 收尾第八件·同轨重叠自动换轨第四步）
 
 - 时间：2026-11-30 19:26 轮
-- 提交：功能提交（待填）+ 清单同步提交（待填）
-- 发版：v0.1.0-dev 重打到清单同步提交（待填）
+- 提交：功能提交 cf1324c8 + 清单同步提交 a9cbb4df
+- 发版：v0.1.0-dev 已重打到 a9cbb4df（tag 已验证）；Release run 46410837123 completed SUCCESS（5 jobs 全过，含 Android APK；发版 15 个产物，含 APK + latest.json）；CI run 46410743458（a9cbb4df）与 46410690179（cf1324c8）均 completed SUCCESS。发版链已闭合。
 - 目标：P1-3 收尾第八件——主轨也能自由落点：主轨片段带显式
   `start` 时，空隙渲染为黑色空白段，总时长计到最后一个主轨
   窗口结束；`validate` 不再拒绝主轨显式 `start`；前端
