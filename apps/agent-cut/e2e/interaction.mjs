@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 十九件事：
+// 二十件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -78,6 +78,10 @@
 //     变成 15.5 秒、v2 行变空，撤销后回到 5.5 秒；把第 1 个片段
 //     （带转场）往下拖到 v2 行时被拒绝、总时长与轨道分布不变
 //     （放在拖拽毫秒精度测试之后）。
+// 20. 新增轨道入口：点「＋ 新增轨道」多一行空视频轨 v3、总时长
+//     不变，撤销后回到两行；再新增复用 v3，改名“叠加二”后删除回
+//     到两行；删有片段的 v2 被拒绝、总时长与分布不变；主轨没有删
+//     除按钮（放在多轨道测试之后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -1198,6 +1202,93 @@ async function main() {
         totalAfterReject === "5.5 秒" &&
         laneCountsAfterReject.join(",") === "2,1",
       `提示：“${loadMsgAfterDrag}”，总时长仍 ${totalAfterReject}，每行片段数仍 ${laneCountsAfterReject.join(",")}`,
+    );
+
+    // 20. 新增轨道入口：点「＋ 新增轨道」多一行空视频轨 v3，
+    // 总时长仍 5.5 秒；撤销后回到两行。
+    await page.click("#add-track-btn");
+    await page.waitForFunction(
+      () => document.querySelectorAll("[data-lane]").length === 3,
+      { timeout: 5000 },
+    );
+    const laneIdsAfterAdd = await page.$$eval("[data-lane]", (els) =>
+      els.map((e) => e.dataset.lane),
+    );
+    const totalAfterAdd = await page.$eval("#total-duration", (e) => e.textContent);
+    const emptyHintV3 = await page.$eval('[data-lane="v3"] .lane-empty', (e) => e.textContent);
+    record(
+      "新增轨道：点按钮多一行空视频轨 v3、总时长不变",
+      laneIdsAfterAdd.join(",") === "v1,v2,v3" &&
+        totalAfterAdd === "5.5 秒" &&
+        emptyHintV3.includes("空轨道"),
+      `轨道行：${laneIdsAfterAdd.join(",")}，总时长 ${totalAfterAdd}，v3 行显示“${emptyHintV3}”`,
+    );
+
+    await page.click("#undo-btn");
+    await page.waitForFunction(
+      () => document.querySelectorAll("[data-lane]").length === 2,
+      { timeout: 5000 },
+    );
+    record(
+      "新增轨道：撤销后回到两行",
+      (await page.$$eval("[data-lane]", (els) => els.map((e) => e.dataset.lane))).join(",") ===
+        "v1,v2",
+      "撤销后轨道行回到 v1,v2",
+    );
+
+    // 再新增一次：复用 v3；改名“叠加二”；再删掉，回到两行。
+    await page.click("#add-track-btn");
+    await page.waitForFunction(
+      () => document.querySelectorAll("[data-lane]").length === 3,
+      { timeout: 5000 },
+    );
+    const laneIdsAfterReAdd = await page.$$eval("[data-lane]", (els) =>
+      els.map((e) => e.dataset.lane),
+    );
+    await page.click('[data-rename-track="v3"]');
+    await page.waitForSelector(".lane-rename-input", { timeout: 5000 });
+    await page.click(".lane-rename-input");
+    await page.keyboard.down("Control");
+    await page.keyboard.press("a");
+    await page.keyboard.up("Control");
+    await page.type(".lane-rename-input", "叠加二");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-lane="v3"] .track-lane-head')
+          ?.textContent.includes("叠加二"),
+      { timeout: 5000 },
+    );
+    const headV3 = await page.$eval('[data-lane="v3"] .track-lane-head', (e) => e.textContent);
+    await page.click('[data-delete-track="v3"]');
+    await page.waitForFunction(
+      () => document.querySelectorAll("[data-lane]").length === 2,
+      { timeout: 5000 },
+    );
+    record(
+      "新增轨道：复用 v3、改名、删除后回到两行",
+      laneIdsAfterReAdd.join(",") === "v1,v2,v3" && headV3.includes("叠加二"),
+      `再新增后轨道行：${laneIdsAfterReAdd.join(",")}，v3 表头改成“${headV3.trim()}”，删除后回到两行`,
+    );
+
+    // 删有片段的 v2：被拒绝，分布与总时长不变；主轨没有删除按钮。
+    await page.click('[data-delete-track="v2"]');
+    await sleep(500);
+    const loadMsgAfterDel = await page.$eval("#load-msg", (e) => e.textContent);
+    const totalAfterDelReject = await page.$eval("#total-duration", (e) => e.textContent);
+    const laneCountsAfterDelReject = await page.$$eval("[data-lane]", (els) =>
+      els.map((e) => e.querySelectorAll("[data-track-clip]").length),
+    );
+    const mainDelBtn = await page.$('[data-delete-track="v1"]');
+    record(
+      "新增轨道：删有片段的轨道被拒绝、主轨无删除按钮",
+      loadMsgAfterDel.includes("被拒绝") &&
+        loadMsgAfterDel.includes("片段") &&
+        totalAfterDelReject === "5.5 秒" &&
+        laneCountsAfterDelReject.join(",") === "2,1" &&
+        mainDelBtn === null,
+      `提示：“${loadMsgAfterDel}”，总时长仍 ${totalAfterDelReject}，每行片段数仍 ${laneCountsAfterDelReject.join(",")}，主轨删除按钮：${mainDelBtn === null ? "无" : "有"}`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});

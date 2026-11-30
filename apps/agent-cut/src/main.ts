@@ -93,6 +93,13 @@
 //     按住片段块身上下拖到另一行都能跨轨移动（发 move_clip_to_track
 //     命令，可撤销；带转场且邻片不在目标轨时拒绝）；总时长只计主轨，
 //     叠加轨不拉长总时长；旧单轨文件默认落主轨 v1。
+// 21. 新增轨道入口（前端）：轨道区上方选类型（视频 / 音频 / 标题）
+//     点「＋ 新增轨道」发 add_track 命令（id 按 v / a / t + 最小未
+//     用序号自动编、默认名 V2 / A1 这类），可撤销；每行表头 ✎ 改名
+//     （行内输入框，回车 / 失焦提交、Esc 取消，发 rename_track 命
+//     令，空名拒绝）、✕ 删除空轨道（发 delete_track 命令；主轨没
+//     有删除按钮，有片段的轨道删除时后端拒绝并提示先移走片段）。
+//     浏览器预览下走本地同规则降级（id / 默认名按 suggestTrack 算）。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -112,6 +119,7 @@ import {
   scaleSubtitles,
   serializeTimeline,
   shiftSubtitles,
+  suggestTrack,
   totalDuration,
   trackLabel,
   validateLocally,
@@ -123,6 +131,7 @@ import type {
   PickedMedia,
   RenderResult,
   Timeline,
+  TrackKind,
   ValidationResult,
 } from "./timeline";
 
@@ -608,7 +617,17 @@ function renderShell(): void {
         <footer class="timeline-dock">
           <section class="card" id="track-card" hidden>
             <h2>时间轴（多轨道，可跨轨移动）</h2>
-            <p class="note">每条轨道一行：拖动片段右侧边缘改时长（48px = 1 秒，最短 0.1 秒），按住片段块身上下拖到另一行可跨轨移动；片段表里的“轨道”下拉框也能换轨。带转场的片段跨轨前要先去掉相邻转场。</p>
+            <p class="note">每条轨道一行：拖动片段右侧边缘改时长（48px = 1 秒，最短 0.1 秒），按住片段块身上下拖到另一行可跨轨移动；片段表里的“轨道”下拉框也能换轨。带转场的片段跨轨前要先去掉相邻转场。表头 ✎ 改轨道名，✕ 删除空轨道（主轨与有片段的轨道删不掉）。</p>
+            <div class="row track-add-row">
+              <label>新增轨道
+                <select id="add-track-kind" aria-label="新增轨道类型">
+                  <option value="video">视频轨</option>
+                  <option value="audio">音频轨</option>
+                  <option value="title">标题轨</option>
+                </select>
+              </label>
+              <button id="add-track-btn" type="button">＋ 新增轨道</button>
+            </div>
             <div class="track-scroll"><div class="track" id="track"></div></div>
           </section>
         </footer>
@@ -1164,14 +1183,22 @@ function renderTrack(): void {
     list.push(i);
     byTrack.set(id, list);
   });
-  const lanes: { id: string; head: string; indices: number[] }[] = t.tracks.map((tr) => ({
+  const lanes: {
+    id: string;
+    head: string;
+    indices: number[];
+    isMain: boolean;
+    known: boolean;
+  }[] = t.tracks.map((tr) => ({
     id: tr.id,
     head: trackLabel(t, tr),
     indices: byTrack.get(tr.id) ?? [],
+    isMain: tr.id === mainTrackId(t),
+    known: true,
   }));
   for (const [id, indices] of byTrack) {
     if (!t.tracks.some((tr) => tr.id === id)) {
-      lanes.push({ id, head: `未知轨道 ${id}`, indices });
+      lanes.push({ id, head: `未知轨道 ${id}`, indices, isMain: false, known: false });
     }
   }
   track.innerHTML = lanes
@@ -1200,7 +1227,15 @@ function renderTrack(): void {
       });
       const empty =
         parts.length === 0 ? `<div class="lane-empty">空轨道，把片段拖到这里</div>` : "";
-      return `<div class="track-lane" data-lane="${esc(lane.id)}"><div class="track-lane-head">${esc(lane.head)}</div><div class="track-lane-clips">${parts.join("")}${empty}</div></div>`;
+      // 已知轨道的表头带改名 / 删除按钮；主轨没有删除按钮
+      // （后端同样拒绝删主轨），未知轨道行不带操作按钮。
+      const actions = !lane.known
+        ? ""
+        : `<button type="button" class="lane-btn" data-rename-track="${esc(lane.id)}" title="改名">✎</button>` +
+          (lane.isMain
+            ? ""
+            : `<button type="button" class="lane-btn lane-del" data-delete-track="${esc(lane.id)}" title="删除轨道">✕</button>`);
+      return `<div class="track-lane" data-lane="${esc(lane.id)}"><div class="track-lane-head"><span class="lane-name">${esc(lane.head)}</span>${actions}</div><div class="track-lane-clips">${parts.join("")}${empty}</div></div>`;
     })
     .join("");
 }
@@ -1251,6 +1286,122 @@ async function moveClipToTrack(index: number, trackId: string): Promise<void> {
   }
   pushUndo();
   clip.track = trackId;
+  renderClips();
+  renderMeta();
+  renderTrack();
+  scheduleValidation();
+}
+
+/** 新增一条指定类型的空轨道：Tauri 应用内发 add_track 命令
+ *  走后端 History（id / 默认名由后端按最小未用序号编，可撤销）；
+ *  浏览器预览下走本地降级，按 suggestTrack 的同规则算 id 与名。 */
+async function addTrack(): Promise<void> {
+  if (!timeline) return;
+  const kind = (el<HTMLSelectElement>("add-track-kind").value || "video") as TrackKind;
+  const outcome = await applyTimelineCommand({ op: "add_track", kind });
+  if (outcome.status === "applied" || outcome.status === "stale") return;
+  if (outcome.status === "rejected") {
+    showEditRejection(outcome.error);
+    return;
+  }
+  pushUndo();
+  const { id, name } = suggestTrack(timeline, kind);
+  timeline.tracks.push({ id, kind, name, visible: true, muted: false });
+  renderClips();
+  renderMeta();
+  renderTrack();
+  scheduleValidation();
+}
+
+/** 轨道改名：Tauri 应用内发 rename_track 命令走后端 History；
+ *  浏览器预览下走本地降级。空名与改成现名时不发命令、不进栈。 */
+async function renameTrack(trackId: string, name: string): Promise<void> {
+  if (!timeline) return;
+  const track = timeline.tracks.find((tr) => tr.id === trackId);
+  if (!track) return;
+  const trimmed = name.trim();
+  if (!trimmed) {
+    showEditRejection("轨道名不能为空。");
+    renderTrack();
+    return;
+  }
+  if (trimmed === ((track.name ?? "").trim() || track.id)) {
+    renderTrack();
+    return;
+  }
+  const outcome = await applyTimelineCommand({
+    op: "rename_track",
+    track: trackId,
+    name: trimmed,
+  });
+  if (outcome.status === "applied" || outcome.status === "stale") return;
+  if (outcome.status === "rejected") {
+    showEditRejection(outcome.error);
+    renderTrack();
+    return;
+  }
+  pushUndo();
+  track.name = trimmed;
+  renderClips();
+  renderMeta();
+  renderTrack();
+  scheduleValidation();
+}
+
+/** 把轨道名换成行内输入框：回车 / 失焦提交改名，Esc 取消。
+ *  提交后重绘由 renameTrack 负责；取消时直接重绘还原。 */
+function startRenameTrack(trackId: string, head: HTMLElement): void {
+  const track = timeline?.tracks.find((tr) => tr.id === trackId);
+  if (!track) return;
+  const current = (track.name ?? "").trim() || track.id;
+  head.innerHTML = `<input type="text" class="lane-rename-input" value="${esc(current)}" aria-label="轨道改名" maxlength="24">`;
+  const input = head.querySelector("input") as HTMLInputElement;
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = (commit: boolean): void => {
+    if (done) return;
+    done = true;
+    if (commit) void renameTrack(trackId, input.value);
+    else renderTrack();
+  };
+  input.addEventListener("blur", () => finish(true));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      finish(true);
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      finish(false);
+    }
+  });
+}
+
+/** 删除一条轨道：Tauri 应用内发 delete_track 命令走后端 History；
+ *  浏览器预览下走本地降级，守住后端同一条规则（主轨、有片段的
+ *  轨道都删不掉）。删除成功后片段表的轨道下拉框也要重建。 */
+async function deleteTrack(trackId: string): Promise<void> {
+  if (!timeline) return;
+  const outcome = await applyTimelineCommand({ op: "delete_track", track: trackId });
+  if (outcome.status === "applied" || outcome.status === "stale") return;
+  if (outcome.status === "rejected") {
+    showEditRejection(outcome.error);
+    renderTrack();
+    return;
+  }
+  if (trackId === mainTrackId(timeline)) {
+    showEditRejection(`主轨 ${trackId} 不能删除。`);
+    renderTrack();
+    return;
+  }
+  if (timeline.clips.some((c) => (c.track ?? DEFAULT_TRACK_ID) === trackId)) {
+    showEditRejection(`轨道 ${trackId} 上还有片段，请先移走。`);
+    renderTrack();
+    return;
+  }
+  pushUndo();
+  timeline.tracks = timeline.tracks.filter((tr) => tr.id !== trackId);
   renderClips();
   renderMeta();
   renderTrack();
@@ -2633,6 +2784,26 @@ function wireEvents(): void {
 
   // 批量设置片段时长：点「全部设为此时长」把全部片段改成输入值。
   el("batch-all-btn").addEventListener("click", () => void setAllClipDurations());
+
+  // 新增轨道：点「＋ 新增轨道」按所选类型加一条空轨道。
+  el("add-track-btn").addEventListener("click", () => void addTrack());
+
+  // 轨道表头按钮：✎ 改名（行内输入框）、✕ 删除空轨道；主轨没有
+  // 删除按钮。点按在输入框里时不触发（输入框自己处理回车 / 失焦）。
+  el("track").addEventListener("click", (e) => {
+    if (!timeline) return;
+    const target = e.target as HTMLElement;
+    if (target.closest("input")) return;
+    const renameBtn = target.closest("[data-rename-track]") as HTMLElement | null;
+    if (renameBtn) {
+      const head = renameBtn.closest(".track-lane-head") as HTMLElement | null;
+      if (head) startRenameTrack(renameBtn.dataset.renameTrack ?? "", head);
+      return;
+    }
+    const delBtn = target.closest("[data-delete-track]") as HTMLElement | null;
+    if (!delBtn) return;
+    void deleteTrack(delBtn.dataset.deleteTrack ?? "");
+  });
 
   // 批量缩放片段时长：点「按比例缩放」把全部片段时长乘以输入倍数。
   el("batch-scale-btn").addEventListener("click", () => void scaleAllClipDurations());

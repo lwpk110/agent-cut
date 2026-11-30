@@ -68,6 +68,19 @@ export function trackLabel(t: Timeline, tr: Track): string {
   return `${name} · ${trackKindLabel(tr.kind)}${tr.id === mainTrackId(t) ? "（主轨）" : ""}`;
 }
 
+/** 新增轨道时建议的 id 与默认名（与后端 Rust `next_track_id`
+ *  同规则）：前缀 v / a / t + 最小未用正整数，名取大写前缀 +
+ *  同号（V2、A1、T1）；删掉 v2 再新增会复用 v2 而不是跳到 v3。 */
+export function suggestTrack(
+  t: Timeline,
+  kind: TrackKind,
+): { id: string; name: string } {
+  const prefix = kind === "video" ? "v" : kind === "audio" ? "a" : "t";
+  let n = 1;
+  while (t.tracks.some((tr) => tr.id === `${prefix}${n}`)) n += 1;
+  return { id: `${prefix}${n}`, name: `${prefix.toUpperCase()}${n}` };
+}
+
 export interface Clip {
   src: string;
   duration: number;

@@ -26,8 +26,9 @@
 //! The set is complete for the frontend: every edit the UI
 //! offers has a command, including clip captions, subtitles
 //! (add / remove / set fields), title, aspect, fps and BGM
-//! volume, so the frontend can route all mutations through
-//! [`History`] and never run a second undo stack alongside it.
+//! volume, and tracks (add / rename / delete), so the frontend
+//! can route all mutations through [`History`] and never run a
+//! second undo stack alongside it.
 //!
 //! Original implementation: only the pattern is borrowed from
 //! Concat's concat-doc command model, no Concat code is used.
@@ -36,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::tick::{tick_seconds, tick_seconds_opt, Tick};
-use crate::timeline::{Aspect, Bgm, Clip, Subtitle, Timeline, TransitionKind};
+use crate::timeline::{Aspect, Bgm, Clip, Subtitle, Timeline, Track, TrackKind, TransitionKind};
 
 /// One timeline edit, as data.
 ///
@@ -65,6 +66,24 @@ pub enum Command {
     /// cross tracks), so the caller removes the transition
     /// first. Moving onto the clip's current track is a no-op.
     MoveClipToTrack { index: usize, track: String },
+    /// Append a new empty track of `kind` (P1-3 step 5). Id
+    /// is the next free `<prefix><n>` (`v`/`a`/`t` + number,
+    /// e.g. `v2`, `a1`); name defaults to the upper-case form
+    /// (`V2`, `A1`) unless `name` is given (a blank given
+    /// name is rejected, not silently replaced).
+    AddTrack {
+        kind: TrackKind,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Rename the track with id `track` (blank names are
+    /// rejected; renaming to the current name is a no-op, so
+    /// no commit is produced).
+    RenameTrack { track: String, name: String },
+    /// Remove the track with id `track`. The main track and
+    /// any track holding clips are rejected (move the clips
+    /// off first); an empty non-main track deletes cleanly.
+    DeleteTrack { track: String },
     /// Copy the clip at `index` right after itself.
     DuplicateClip { index: usize },
     /// Split the clip at `index` into two exact halves.
@@ -192,6 +211,9 @@ impl Command {
             Command::RemoveClip { .. } => "remove_clip",
             Command::MoveClip { .. } => "move_clip",
             Command::MoveClipToTrack { .. } => "move_clip_to_track",
+            Command::AddTrack { .. } => "add_track",
+            Command::RenameTrack { .. } => "rename_track",
+            Command::DeleteTrack { .. } => "delete_track",
             Command::DuplicateClip { .. } => "duplicate_clip",
             Command::SplitClip { .. } => "split_clip",
             Command::SetClipDuration { .. } => "set_clip_duration",
@@ -212,6 +234,35 @@ impl Command {
             Command::ClearBgm => "clear_bgm",
             Command::Batch { .. } => "batch",
         }
+    }
+}
+
+/// Chinese label for a track kind, for commit descriptions.
+fn track_kind_label(kind: TrackKind) -> &'static str {
+    match kind {
+        TrackKind::Video => "视频",
+        TrackKind::Audio => "音频",
+        TrackKind::Title => "标题",
+    }
+}
+
+/// Next free track id + default name for `kind`: prefix
+/// `v`/`a`/`t` plus the smallest unused positive number (so
+/// deleting v2 and adding again reuses v2, it does not jump
+/// to v3). The frontend mirrors this rule in `suggestTrack`.
+fn next_track_id(timeline: &Timeline, kind: TrackKind) -> (String, String) {
+    let prefix = match kind {
+        TrackKind::Video => "v",
+        TrackKind::Audio => "a",
+        TrackKind::Title => "t",
+    };
+    let mut n = 1;
+    loop {
+        let id = format!("{prefix}{n}");
+        if !timeline.tracks.iter().any(|t| t.id == id) {
+            return (id, format!("{}{n}", prefix.to_ascii_uppercase()));
+        }
+        n += 1;
     }
 }
 
@@ -283,6 +334,52 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             }
             timeline.clips[*index].track = track.clone();
             Ok(format!("第 {} 个片段移至轨道 {track}", index + 1))
+        }
+        Command::AddTrack { kind, name } => {
+            let (id, default_name) = next_track_id(timeline, *kind);
+            let name = match name {
+                Some(given) if !given.trim().is_empty() => given.trim().to_string(),
+                Some(_) => return Err(reject("add_track: name 不能为空")),
+                None => default_name,
+            };
+            timeline.tracks.push(Track {
+                id: id.clone(),
+                kind: *kind,
+                name: name.clone(),
+                visible: true,
+                muted: false,
+            });
+            Ok(format!(
+                "添加{}轨道 {name}（{id}）",
+                track_kind_label(*kind)
+            ))
+        }
+        Command::RenameTrack { track, name } => {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(reject("rename_track: name 不能为空"));
+            }
+            let Some(t) = timeline.tracks.iter_mut().find(|t| t.id == *track) else {
+                return Err(reject(format!("rename_track: 轨道 {track} 不存在")));
+            };
+            t.name = name.to_string();
+            Ok(format!("轨道 {track} 改名为 {name}"))
+        }
+        Command::DeleteTrack { track } => {
+            if !timeline.tracks.iter().any(|t| t.id == *track) {
+                return Err(reject(format!("delete_track: 轨道 {track} 不存在")));
+            }
+            if track == timeline.main_track_id() {
+                return Err(reject(format!("delete_track: 主轨 {track} 不能删除")));
+            }
+            let n = timeline.clips_on_track(track).len();
+            if n > 0 {
+                return Err(reject(format!(
+                    "delete_track: 轨道 {track} 上还有 {n} 个片段，请先移走"
+                )));
+            }
+            timeline.tracks.retain(|t| t.id != *track);
+            Ok(format!("删除轨道 {track}"))
         }
         Command::DuplicateClip { index } => {
             let clip = clip_at(timeline, *index, "duplicate_clip")?.clone();
@@ -929,6 +1026,156 @@ mod tests {
         let cmd = Command::from_json(r#"{"op": "move_clip_to_track", "index": 1, "track": "v2"}"#)
             .unwrap();
         assert!(matches!(cmd, Command::MoveClipToTrack { .. }));
+    }
+
+    #[test]
+    fn add_track_assigns_next_free_id_and_default_name() {
+        let mut t = base_timeline();
+        let commit = apply(
+            &mut t,
+            Command::AddTrack {
+                kind: TrackKind::Video,
+                name: None,
+            },
+        )
+        .unwrap()
+        .expect("a real change commits");
+        assert_eq!(t.tracks.len(), 2);
+        assert_eq!(t.tracks[1].id, "v2");
+        assert_eq!(t.tracks[1].name, "V2");
+        assert_eq!(t.tracks[1].kind, TrackKind::Video);
+        assert!(commit.description.contains("V2"));
+        // Audio and title tracks get their own prefixes.
+        apply(
+            &mut t,
+            Command::AddTrack {
+                kind: TrackKind::Audio,
+                name: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(t.tracks[2].id, "a1");
+        assert_eq!(t.tracks[2].name, "A1");
+        apply(
+            &mut t,
+            Command::AddTrack {
+                kind: TrackKind::Title,
+                name: Some("片头".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(t.tracks[3].id, "t1");
+        assert_eq!(t.tracks[3].name, "片头");
+        // A deleted id is reused: remove v2, add again -> v2.
+        apply(&mut t, Command::DeleteTrack { track: "v2".into() }).unwrap();
+        apply(
+            &mut t,
+            Command::AddTrack {
+                kind: TrackKind::Video,
+                name: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(t.tracks.last().unwrap().id, "v2");
+        // A blank custom name is rejected, timeline untouched.
+        let before = serde_json::to_string(&t).unwrap();
+        assert!(apply(
+            &mut t,
+            Command::AddTrack {
+                kind: TrackKind::Video,
+                name: Some("  ".into())
+            }
+        )
+        .is_err());
+        assert_eq!(serde_json::to_string(&t).unwrap(), before);
+        // JSON round-trips through the MCP op shape.
+        let cmd = Command::from_json(r#"{"op": "add_track", "kind": "audio"}"#).unwrap();
+        assert!(matches!(
+            cmd,
+            Command::AddTrack {
+                kind: TrackKind::Audio,
+                name: None
+            }
+        ));
+    }
+
+    #[test]
+    fn rename_track_ok_noop_and_rejects() {
+        let mut t = two_track_timeline();
+        let commit = apply(
+            &mut t,
+            Command::RenameTrack {
+                track: "v2".into(),
+                name: "叠加二".into(),
+            },
+        )
+        .unwrap()
+        .expect("a real change commits");
+        assert_eq!(t.tracks[1].name, "叠加二");
+        assert!(commit.description.contains("叠加二"));
+        // Renaming to the same name: no commit.
+        assert!(apply(
+            &mut t,
+            Command::RenameTrack {
+                track: "v2".into(),
+                name: "叠加二".into()
+            }
+        )
+        .unwrap()
+        .is_none());
+        // Blank name and unknown track rejected, untouched.
+        let before = serde_json::to_string(&t).unwrap();
+        assert!(apply(
+            &mut t,
+            Command::RenameTrack {
+                track: "v2".into(),
+                name: " ".into()
+            }
+        )
+        .is_err());
+        assert!(apply(
+            &mut t,
+            Command::RenameTrack {
+                track: "v9".into(),
+                name: "X".into()
+            }
+        )
+        .is_err());
+        assert_eq!(serde_json::to_string(&t).unwrap(), before);
+    }
+
+    #[test]
+    fn delete_track_rules() {
+        let mut t = two_track_timeline();
+        // v2 is empty: deletes cleanly.
+        apply(&mut t, Command::DeleteTrack { track: "v2".into() }).unwrap();
+        assert_eq!(t.tracks.len(), 1);
+        // The main track cannot go, even when it is the only one.
+        let before = serde_json::to_string(&t).unwrap();
+        assert!(apply(&mut t, Command::DeleteTrack { track: "v1".into() }).is_err());
+        assert!(apply(&mut t, Command::DeleteTrack { track: "v9".into() }).is_err());
+        assert_eq!(serde_json::to_string(&t).unwrap(), before);
+        // A track holding clips cannot go: move a clip off first.
+        let mut t2 = two_track_timeline();
+        t2.transitions.clear();
+        apply(
+            &mut t2,
+            Command::MoveClipToTrack {
+                index: 0,
+                track: "v2".into(),
+            },
+        )
+        .unwrap();
+        assert!(apply(&mut t2, Command::DeleteTrack { track: "v2".into() }).is_err());
+        assert_eq!(t2.tracks.len(), 2);
+        // Undo restores a deleted track.
+        let mut h = History::new(two_track_timeline());
+        h.apply(Command::DeleteTrack { track: "v2".into() })
+            .unwrap();
+        assert_eq!(h.current().tracks.len(), 1);
+        assert!(h.undo());
+        assert_eq!(h.current().tracks.len(), 2);
+        assert_eq!(h.current().tracks[1].id, "v2");
     }
 
     #[test]

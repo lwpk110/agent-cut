@@ -47,6 +47,7 @@ import {
   scaleSubtitles,
   serializeTimeline,
   shiftSubtitles,
+  suggestTrack,
   totalDuration,
   validateLocally,
 } from "../src/timeline.ts";
@@ -406,4 +407,14 @@ check("校验：跨轨转场 / 未知轨道 / 重复轨道 id 拒绝，非法轨
   );
 });
 
-console.log(`\n${passed}/24 timeline-format assertions passed`);
+check("新增轨道建议 id 与默认名：按类型前缀取最小未用序号", () => {
+  const t = twoTrackTimeline();
+  assert.deepEqual(suggestTrack(t, "video"), { id: "v3", name: "V3" });
+  assert.deepEqual(suggestTrack(t, "audio"), { id: "a1", name: "A1" });
+  assert.deepEqual(suggestTrack(t, "title"), { id: "t1", name: "T1" });
+  // 删掉 v2 再新增会复用 v2（与后端 next_track_id 同规则）。
+  t.tracks = t.tracks.filter((tr) => tr.id !== "v2");
+  assert.deepEqual(suggestTrack(t, "video"), { id: "v2", name: "V2" });
+});
+
+console.log(`\n${passed}/25 timeline-format assertions passed`);
