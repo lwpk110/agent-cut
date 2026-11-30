@@ -82,6 +82,9 @@
 //     不变，撤销后回到两行；再新增复用 v3，改名“叠加二”后删除回
 //     到两行；删有片段的 v2 被拒绝、总时长与分布不变；主轨没有删
 //     除按钮（放在多轨道测试之后）。
+// 21. 落点拖拽：把 v2 上无转场的第 3 个片段向右拖 96px（+2 秒），
+//     落到 v2 的 2 秒处：块前留出 96px 空白、总时长不变，撤销后
+//     空白消失（放在多轨道测试之后、新增轨道测试之前）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -1202,6 +1205,43 @@ async function main() {
         totalAfterReject === "5.5 秒" &&
         laneCountsAfterReject.join(",") === "2,1",
       `提示：“${loadMsgAfterDrag}”，总时长仍 ${totalAfterReject}，每行片段数仍 ${laneCountsAfterReject.join(",")}`,
+    );
+
+    // 落点拖拽：第 3 个片段（v2 叠加轨 10 秒，无转场）向右拖 96px
+    // （= +2 秒），落到 v2 的 2 秒处：块前留出 96px 空白，总时长
+    // 仍 5.5 秒；撤销后空白消失。
+    const block2 = await page.$('[data-track-clip="2"]');
+    await block2.scrollIntoView();
+    const box2 = await block2.boundingBox();
+    const clipsBoxBefore = await (
+      await page.$('[data-lane="v2"] .track-lane-clips')
+    ).boundingBox();
+    const gapBefore = box2.x - clipsBoxBefore.x;
+    await page.mouse.move(box2.x + box2.width / 2, box2.y + box2.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box2.x + box2.width / 2 + 96, box2.y + box2.height / 2, { steps: 12 });
+    await page.mouse.up();
+    await sleep(700);
+    const box2After = await (await page.$('[data-track-clip="2"]')).boundingBox();
+    const clipsBoxAfter = await (
+      await page.$('[data-lane="v2"] .track-lane-clips')
+    ).boundingBox();
+    const gapAfter = box2After.x - clipsBoxAfter.x;
+    const totalAfterPlace = await page.$eval("#total-duration", (e) => e.textContent);
+    await page.click("#undo-btn");
+    await sleep(500);
+    const box2Undo = await (await page.$('[data-track-clip="2"]')).boundingBox();
+    const clipsBoxUndo = await (
+      await page.$('[data-lane="v2"] .track-lane-clips')
+    ).boundingBox();
+    const gapUndo = box2Undo.x - clipsBoxUndo.x;
+    record(
+      "多轨道：落点拖拽 +2 秒",
+      Math.abs(gapBefore) < 3 &&
+        Math.abs(gapAfter - 96) < 3 &&
+        totalAfterPlace === "5.5 秒" &&
+        Math.abs(gapUndo) < 3,
+      `拖前空白 ${gapBefore.toFixed(1)}px，拖后空白 ${gapAfter.toFixed(1)}px（期望 96px），总时长 ${totalAfterPlace}，撤销后空白 ${gapUndo.toFixed(1)}px`,
     );
 
     // 20. 新增轨道入口：点「＋ 新增轨道」多一行空视频轨 v3，

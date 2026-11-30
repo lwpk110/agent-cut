@@ -93,7 +93,14 @@
 //     按住片段块身上下拖到另一行都能跨轨移动（发 move_clip_to_track
 //     命令，可撤销；带转场且邻片不在目标轨时拒绝）；总时长只计主轨，
 //     叠加轨不拉长总时长；旧单轨文件默认落主轨 v1。
-// 21. 新增轨道入口（前端）：轨道区上方选类型（视频 / 音频 / 标题）
+// 21. 落点拖拽（前端）：按住片段块身拖到某轨某时间点，松手发
+//     place_clip 命令（可撤销）：落点 = 拖前窗口开始 + 横向位移
+//     换算的秒数（毫秒取整、≥ 0）；首选轨放不下时后端自动换同种
+//     空轨、都没有则新建一轨；带转场的片段须先移除转场；主轨只
+//     接受顺序位置。4px 以内的点按不产生落点。显式 start 的片段
+//     在轨道行里按窗口位置显示（前面有空隙时留出相应宽度的空白），
+//     前端 Clip 类型与 validateLocally 与后端 start 四条规则同步。
+// 22. 新增轨道入口（前端）：轨道区上方选类型（视频 / 音频 / 标题）
 //     点「＋ 新增轨道」发 add_track 命令（id 按 v / a / t + 最小未
 //     用序号自动编、默认名 V2 / A1 这类），可撤销；每行表头 ✎ 改名
 //     （行内输入框，回车 / 失焦提交、Esc 取消，发 rename_track 命
@@ -119,9 +126,11 @@ import {
   scaleSubtitles,
   serializeTimeline,
   shiftSubtitles,
+  simulatePlaceClip,
   suggestTrack,
   totalDuration,
   trackLabel,
+  trackWindows,
   validateLocally,
 } from "./timeline";
 import type {
@@ -363,12 +372,18 @@ let dragState: {
   startDuration: number;
   pointerId: number;
 } | null = null;
-/** 跨轨拖拽：按住片段块身上下拖到另一行轨道，松手时调
- *  move_clip_to_track；只点住不换行时什么都不做。 */
+/** 跨轨 / 落点拖拽：按住片段块身拖到某轨某时间点，松手时调
+ *  place_clip；只点住不动（4px 以内且没换行）时什么都不做。
+ *  落点 = 拖前窗口开始（startMs，毫秒）+ 横向位移换算的秒数。 */
 let moveDragState: {
   index: number;
   pointerId: number;
   targetTrack: string | null;
+  startX: number;
+  startY: number;
+  lastX: number;
+  lastY: number;
+  startMs: number;
 } | null = null;
 let previewTimer: number | undefined;
 let previewIndex = 0;
@@ -1204,11 +1219,23 @@ function renderTrack(): void {
   track.innerHTML = lanes
     .map((lane) => {
       const parts: string[] = [];
+      // 显式 start 的片段按窗口位置显示：窗口开始晚于上一窗口
+      // 结束时，前面留出相应宽度的空白（转场标记仍画在两片段之间，
+      // 空白画在标记之后）。顺序放置的片段窗口首尾相接，无空白。
+      const windows = new Map(
+        trackWindows(t, lane.id).map((w) => [w.index, w]),
+      );
+      let prevEndMs = 0;
       lane.indices.forEach((i, j) => {
         const c = t.clips[i];
         const w = Math.max(24, c.duration * PX_PER_SEC);
         const invalid = !Number.isFinite(c.duration) || c.duration <= 0;
         const cap = (c.caption ?? "").trim() || fileNameOf(c.src);
+        const win = windows.get(i);
+        if (win && win.startMs > prevEndMs) {
+          const gapPx = ((win.startMs - prevEndMs) / 1000) * PX_PER_SEC;
+          parts.push(`<div class="clip-gap" style="width:${gapPx}px"></div>`);
+        }
         parts.push(
           `<div class="clip-block${invalid ? " invalid" : ""}" style="width:${w}px" data-track-clip="${i}" title="${esc(fileNameOf(c.src))}">` +
             `<span>${esc(cap)}</span>` +
@@ -1216,6 +1243,7 @@ function renderTrack(): void {
             `<div class="clip-handle" data-handle="${i}" title="拖动改时长"></div>` +
             `</div>`,
         );
+        if (win) prevEndMs = Math.max(prevEndMs, win.endMs);
         // 转场只画在同一轨道上全局相邻的两个片段之间。
         const next = lane.indices[j + 1];
         if (next === i + 1 && i < t.transitions.length) {
@@ -1286,6 +1314,54 @@ async function moveClipToTrack(index: number, trackId: string): Promise<void> {
   }
   pushUndo();
   clip.track = trackId;
+  renderClips();
+  renderMeta();
+  renderTrack();
+  scheduleValidation();
+}
+
+/** 把第 index（0 起）个片段落点到轨道 trackId 的 startSecs 秒处：
+ *  Tauri 应用内发 place_clip 命令走后端 History（可撤销；首选轨
+ *  放不下时后端自动换同种空轨、都没有则新建一轨；带转场时后端
+ *  拒绝；主轨只接受顺序位置）；浏览器预览下走本地同规则试放
+ *  （simulatePlaceClip）。落点与原位置相同时无操作。 */
+async function placeClip(
+  index: number,
+  trackId: string,
+  startSecs: number,
+): Promise<void> {
+  if (!timeline) return;
+  const clip = timeline.clips[index];
+  if (!clip) return;
+  const outcome = await applyTimelineCommand({
+    op: "place_clip",
+    index,
+    track: trackId,
+    start: startSecs,
+  });
+  if (outcome.status === "applied" || outcome.status === "stale") return;
+  if (outcome.status === "rejected") {
+    showEditRejection(outcome.error);
+    renderClips();
+    renderTrack();
+    return;
+  }
+  const sim = simulatePlaceClip(timeline, index, trackId, startSecs);
+  if (!sim.ok) {
+    showEditRejection(sim.error ?? "无法落点。");
+    renderClips();
+    renderTrack();
+    return;
+  }
+  if (sim.noop) return;
+  pushUndo();
+  if (sim.newTrack) timeline.tracks.push(sim.newTrack);
+  clip.track = sim.track as string;
+  if (sim.start === null || sim.start === undefined) {
+    delete clip.start;
+  } else {
+    clip.start = sim.start;
+  }
   renderClips();
   renderMeta();
   renderTrack();
@@ -1424,6 +1500,8 @@ function laneIdAtPoint(clientY: number): string | null {
 function onMoveDragMove(e: PointerEvent): void {
   const state = moveDragState;
   if (!state || !timeline) return;
+  state.lastX = e.clientX;
+  state.lastY = e.clientY;
   const current = timeline.clips[state.index]?.track ?? DEFAULT_TRACK_ID;
   const target = laneIdAtPoint(e.clientY);
   state.targetTrack = target;
@@ -1444,7 +1522,28 @@ async function endMoveDrag(): Promise<void> {
     (lane as HTMLElement).classList.remove("drag-target");
   });
   if (!state.targetTrack) return;
-  await moveClipToTrack(state.index, state.targetTrack);
+  const clip = timeline?.clips[state.index];
+  if (!clip) return;
+  const currentTrack = clip.track ?? DEFAULT_TRACK_ID;
+  // 4px 以内的点按不产生落点（防手抖误拖）；只上下换行、横向
+  // 没动时落点就是原窗口开始，place_clip 会自己判断是否无操作。
+  const dx = state.lastX - state.startX;
+  const dy = state.lastY - state.startY;
+  if (
+    Math.abs(dx) < 4 &&
+    Math.abs(dy) < 4 &&
+    state.targetTrack === currentTrack
+  ) {
+    return;
+  }
+  // 落点 = 拖前窗口开始 + 横向位移（毫秒取整，不小于 0）；
+  // 纵向只定目标轨道。转场标记占 30px 宽，渲染上的时间刻度
+  // 本就有近似，落点按位移算，不按指针绝对 x 算。
+  const dropMs = Math.max(
+    0,
+    state.startMs + Math.round((dx / PX_PER_SEC) * 1000),
+  );
+  await placeClip(state.index, state.targetTrack, dropMs / 1000);
 }
 
 function onDragMove(e: PointerEvent): void {
@@ -2847,7 +2946,8 @@ function wireEvents(): void {
   el("shift-subtitles-back-btn").addEventListener("click", () => void shiftAllSubtitles(-1));
   el("shift-subtitles-forward-btn").addEventListener("click", () => void shiftAllSubtitles(1));
 
-  // 轨道拖拽：按住片段右边缘拖动改时长；按住片段块身上下拖动跨轨移动。
+  // 轨道拖拽：按住片段右边缘拖动改时长；按住片段块身拖到某轨某
+  // 时间点落点（place_clip，横向位移换算落点时间、纵向定目标轨）。
   el("track").addEventListener("pointerdown", (e) => {
     if (!timeline) return;
     const handle = (e.target as HTMLElement).closest("[data-handle]") as HTMLElement | null;
@@ -2866,8 +2966,21 @@ function wireEvents(): void {
     if (!block) return;
     const idx = Number(block.dataset.trackClip);
     if (!Number.isInteger(idx) || !timeline.clips[idx]) return;
-    // 只点住不换行时松手什么都不做（endMoveDrag 里 targetTrack 为空即返回）。
-    moveDragState = { index: idx, pointerId: e.pointerId, targetTrack: null };
+    // 落点拖拽：记下拖前窗口开始（毫秒），松手时落点 = 它 + 横向位移；
+    // 只点住不动时松手什么都不做（endMoveDrag 里 4px 阈值判断）。
+    const clipTrack = timeline.clips[idx].track ?? DEFAULT_TRACK_ID;
+    const startMs =
+      trackWindows(timeline, clipTrack).find((w) => w.index === idx)?.startMs ?? 0;
+    moveDragState = {
+      index: idx,
+      pointerId: e.pointerId,
+      targetTrack: null,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      startMs,
+    };
     block.setPointerCapture(e.pointerId);
     e.preventDefault();
   });

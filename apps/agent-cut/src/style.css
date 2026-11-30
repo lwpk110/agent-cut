@@ -358,6 +358,10 @@ pre.plan {
   color: var(--muted);
   padding-left: 4px;
 }
+/* 显式 start 留出的空白：宽按（窗口开始 − 上一窗口结束）× 48px/s 算。 */
+.clip-gap {
+  flex: 0 0 auto;
+}
 .clip-block {
   position: relative;
   flex: 0 0 auto;

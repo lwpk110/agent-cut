@@ -33,6 +33,17 @@
 //     跨轨转场不参与主轨重叠扣除。
 // 24. 校验：跨轨转场拒绝、片段轨道不存在拒绝、轨道 id 重复拒绝、
 //     轨道类型非法时解析抛错。
+// 25. 校验：标题轨纯文字片段 src 可空须有 caption，其他轨 src 空仍拒绝。
+// 26. 新增轨道建议 id 与默认名：按类型前缀取最小未用序号。
+// 27. trackWindows：顺序放置 / 显式 start / 转场重叠的窗口位置。
+// 28. start 解析保留、序列化写回、无 start 时不写 start 键。
+// 29. 校验：显式 start 为负、主轨显式 start 拒绝。
+// 30. 校验：同轨重叠拒绝、转场连入须等于顺序位置（等于时通过）。
+// 31. simulatePlaceClip：首选轨放得下、原位置 noop。
+// 32. simulatePlaceClip：首选轨被占 → 自动换同种空轨。
+// 33. simulatePlaceClip：没有空轨道 → 新建一轨。
+// 34. simulatePlaceClip：主轨只接受顺序位置。
+// 35. simulatePlaceClip：带转场 / 负落点 / 未知轨道拒绝。
 
 import assert from "node:assert/strict";
 import {
@@ -47,8 +58,10 @@ import {
   scaleSubtitles,
   serializeTimeline,
   shiftSubtitles,
+  simulatePlaceClip,
   suggestTrack,
   totalDuration,
+  trackWindows,
   validateLocally,
 } from "../src/timeline.ts";
 
@@ -452,4 +465,185 @@ check("新增轨道建议 id 与默认名：按类型前缀取最小未用序号
   assert.deepEqual(suggestTrack(t, "video"), { id: "v2", name: "V2" });
 });
 
-console.log(`\n${passed}/26 timeline-format assertions passed`);
+// 落点拖拽共用夹具：v1 有 a(3)、b(3)（转场 0.5 相连），v2 有
+// c(4)、d(2)；c、d 都没有转场连接，可自由落点。
+function placeFixture(withV3 = false) {
+  return parseTimeline({
+    title: "place",
+    aspect: "9:16",
+    fps: 30,
+    tracks: [
+      { id: "v1", kind: "video", name: "V1" },
+      { id: "v2", kind: "video", name: "V2" },
+      ...(withV3 ? [{ id: "v3", kind: "video", name: "V3" }] : []),
+    ],
+    clips: [
+      { src: "a.webp", duration: 3, track: "v1" },
+      { src: "b.webp", duration: 3, track: "v1" },
+      { src: "c.webp", duration: 4, track: "v2" },
+      { src: "d.webp", duration: 2, track: "v2" },
+    ],
+    transitions: [{ type: "cross-fade", duration: 0.5 }],
+    bgm: null,
+    subtitles: [],
+  });
+}
+
+check("trackWindows：顺序放置 / 显式 start / 转场重叠的窗口位置", () => {
+  const t = placeFixture();
+  // 主轨：a 0..3，b 从 3 − 0.5 转场重叠 = 2.5 起。
+  assert.deepEqual(trackWindows(t, "v1"), [
+    { index: 0, startMs: 0, endMs: 3000 },
+    { index: 1, startMs: 2500, endMs: 5500 },
+  ]);
+  // 叠加轨：c 0..4，d 顺序跟在 4 起。
+  assert.deepEqual(trackWindows(t, "v2"), [
+    { index: 2, startMs: 0, endMs: 4000 },
+    { index: 3, startMs: 4000, endMs: 6000 },
+  ]);
+  // c 显式落到 2 秒：c 2..6，d 顺序跟在 6 起。
+  t.clips[2].start = 2;
+  assert.deepEqual(trackWindows(t, "v2"), [
+    { index: 2, startMs: 2000, endMs: 6000 },
+    { index: 3, startMs: 6000, endMs: 8000 },
+  ]);
+});
+
+check("start 解析保留、序列化写回、无 start 时不写 start 键", () => {
+  const t = placeFixture();
+  t.clips[2].start = 2;
+  const out = JSON.parse(serializeTimeline(t));
+  assert.equal(out.clips[2].start, 2);
+  assert.equal("start" in out.clips[0], false);
+  assert.equal("start" in out.clips[3], false);
+  // 字段顺序与后端 serde 一致：src、duration、track、start、caption。
+  assert.deepEqual(Object.keys(out.clips[2]), ["src", "duration", "track", "start"]);
+  const t2 = parseTimeline(out);
+  assert.equal(t2.clips[2].start, 2);
+  assert.equal(t2.clips[0].start, undefined);
+  assert.equal(validateLocally(t2).ok, true);
+});
+
+check("校验：显式 start 为负、主轨显式 start 拒绝", () => {
+  const neg = placeFixture();
+  neg.clips[2].start = -1;
+  const v1 = validateLocally(neg);
+  assert.equal(v1.ok, false);
+  assert.match(v1.errors.join("；"), /片段 3 的开始时间不能为负/);
+
+  const onMain = placeFixture();
+  onMain.clips[0].start = 0;
+  const v2 = validateLocally(onMain);
+  assert.equal(v2.ok, false);
+  assert.match(v2.errors.join("；"), /片段 1 在主轨上有显式开始时间/);
+});
+
+check("校验：同轨重叠拒绝、转场连入须等于顺序位置（等于时通过）", () => {
+  // d 显式落到 3 秒：与 c（0..4）重叠。
+  const overlap = placeFixture();
+  overlap.clips[3].start = 3;
+  const v1 = validateLocally(overlap);
+  assert.equal(v1.ok, false);
+  assert.match(v1.errors.join("；"), /片段 4 与同轨上一个片段重叠/);
+  // d 落到 4 秒：贴合 c 的结束，通过。
+  overlap.clips[3].start = 4;
+  assert.equal(validateLocally(overlap).ok, true);
+
+  // 转场连入的片段：v2 上 c、d 全局相邻且有转场时，d 的开始
+  // 须等于顺序位置（c 结束 4 − 转场 0.5 = 3.5）。
+  const joined = parseTimeline({
+    title: "joined",
+    aspect: "9:16",
+    fps: 30,
+    tracks: [
+      { id: "v1", kind: "video", name: "V1" },
+      { id: "v2", kind: "video", name: "V2" },
+    ],
+    clips: [
+      { src: "c.webp", duration: 2, track: "v2" },
+      { src: "d.webp", duration: 2, track: "v2" },
+      { src: "a.webp", duration: 3, track: "v1" },
+    ],
+    transitions: [{ type: "cross-fade", duration: 0.5 }],
+    bgm: null,
+    subtitles: [],
+  });
+  joined.clips[1].start = 1.5;
+  assert.equal(validateLocally(joined).ok, true);
+  joined.clips[1].start = 2;
+  const v2 = validateLocally(joined);
+  assert.equal(v2.ok, false);
+  assert.match(v2.errors.join("；"), /开始时间须等于顺序位置 1.5 秒/);
+});
+
+check("simulatePlaceClip：首选轨放得下、原位置 noop", () => {
+  const t = placeFixture();
+  // c 从 0..4 拖到 6 秒：贴合 d 的结束（4..6），放得下。
+  const r1 = simulatePlaceClip(t, 2, "v2", 6);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.track, "v2");
+  assert.equal(r1.start, 6);
+  assert.equal(r1.newTrack, undefined);
+  // c 已在 6 秒处：再落同一点是无操作。
+  t.clips[2].start = 6;
+  const r2 = simulatePlaceClip(t, 2, "v2", 6);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.noop, true);
+});
+
+check("simulatePlaceClip：首选轨被占 → 自动换同种空轨", () => {
+  const t = placeFixture(true);
+  // d 拖到 v2 的 2 秒：与 c（0..4）重叠；主轨顺序位置 5.5 ≠ 2；
+  // 空 v3 放得下。
+  const r = simulatePlaceClip(t, 3, "v2", 2);
+  assert.equal(r.ok, true);
+  assert.equal(r.track, "v3");
+  assert.equal(r.start, 2);
+  assert.equal(r.newTrack, undefined);
+});
+
+check("simulatePlaceClip：没有空轨道 → 新建一轨", () => {
+  const t = placeFixture();
+  const r = simulatePlaceClip(t, 3, "v2", 2);
+  assert.equal(r.ok, true);
+  assert.equal(r.track, "v3");
+  assert.equal(r.start, 2);
+  assert.deepEqual(r.newTrack, {
+    id: "v3",
+    kind: "video",
+    name: "V3",
+    visible: true,
+    muted: false,
+  });
+});
+
+check("simulatePlaceClip：主轨只接受顺序位置", () => {
+  const t = placeFixture();
+  // d 顺序落到主轨：a 0..3、b 2.5..5.5，d 跟在 5.5 起（与 b 不
+  // 全局相邻，无转场重叠），start 回 null。
+  const r1 = simulatePlaceClip(t, 3, "v1", 5.5);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.track, "v1");
+  assert.equal(r1.start, null);
+  // d 落到主轨 2 秒：不是顺序位置，主轨不接受；v2 被 c 占着，
+  // 只能新建 v3。
+  const r2 = simulatePlaceClip(t, 3, "v1", 2);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.track, "v3");
+  assert.equal(r2.start, 2);
+});
+
+check("simulatePlaceClip：带转场 / 负落点 / 未知轨道拒绝", () => {
+  const t = placeFixture();
+  const joined = simulatePlaceClip(t, 1, "v2", 0);
+  assert.equal(joined.ok, false);
+  assert.match(joined.error, /有转场连接/);
+  const neg = simulatePlaceClip(t, 3, "v2", -1);
+  assert.equal(neg.ok, false);
+  assert.match(neg.error, /不能为负/);
+  const unknown = simulatePlaceClip(t, 3, "v9", 0);
+  assert.equal(unknown.ok, false);
+  assert.match(unknown.error, /轨道 v9 不存在/);
+});
+
+console.log(`\n${passed}/35 timeline-format assertions passed`);

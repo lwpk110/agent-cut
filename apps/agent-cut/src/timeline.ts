@@ -81,11 +81,119 @@ export function suggestTrack(
   return { id: `${prefix}${n}`, name: `${prefix.toUpperCase()}${n}` };
 }
 
+/** 落点试放的结果。 */
+export interface PlaceClipSimulation {
+  ok: boolean;
+  error?: string;
+  /** 落点与原位置相同，不产生改动。 */
+  noop?: boolean;
+  /** 落到的轨道 id。 */
+  track?: string;
+  /** 落点后的显式 start（秒）；主轨为 null（顺序放置）。 */
+  start?: number | null;
+  /** 没有空轨道时需新建的轨道（调用方 append 到 tracks）。 */
+  newTrack?: Track;
+}
+
+/** 落点试放（与后端 `place_clip` 命令同规则，供浏览器预览降级
+ *  用；Tauri 应用内直接发命令走后端 History）。候选轨：首选轨
+ *  先试，同种其他轨按时间线顺序再试，都放不下则新建一轨；主轨
+ *  只接受顺序位置（落下后 start 为 null）；带转场的片段须先移
+ *  除转场；贴合算放得下。返回落到的轨道与 start，或拒绝原因；
+ *  落点与原位置相同返回 noop。 */
+export function simulatePlaceClip(
+  t: Timeline,
+  index: number,
+  trackId: string,
+  startSecs: number,
+): PlaceClipSimulation {
+  const clip = t.clips[index];
+  if (!clip) return { ok: false, error: `第 ${index + 1} 个片段不存在。` };
+  if (!Number.isFinite(startSecs) || startSecs < 0) {
+    return { ok: false, error: "落点时间不能为负。" };
+  }
+  const pref = t.tracks.find((tr) => tr.id === trackId);
+  if (!pref) return { ok: false, error: `轨道 ${trackId} 不存在。` };
+  const curTrack = clip.track ?? DEFAULT_TRACK_ID;
+  // 带转场的片段不能自由落点（与后端 place_clip 同约定，调用方
+  // 先移除转场；转场只看同轨邻片）。
+  const joinedPrev =
+    index > 0 &&
+    index - 1 < t.transitions.length &&
+    (t.clips[index - 1].track ?? DEFAULT_TRACK_ID) === curTrack;
+  const joinedNext =
+    index < t.transitions.length &&
+    index + 1 < t.clips.length &&
+    (t.clips[index + 1].track ?? DEFAULT_TRACK_ID) === curTrack;
+  if (joinedPrev || joinedNext) {
+    return { ok: false, error: `第 ${index + 1} 个片段有转场连接，请先移除转场再落点。` };
+  }
+  const startMs = secsToMs(startSecs);
+  const main = mainTrackId(t);
+  const endMs = startMs + secsToMs(Number(clip.duration) || 0);
+  // 每条候选轨都在模拟副本上试：改 track / start 后用
+  // trackWindows 算窗口，试不中不留任何痕迹。
+  const tryOn = (cand: string): boolean => {
+    const sim = JSON.parse(JSON.stringify(t)) as Timeline;
+    sim.clips[index].track = cand;
+    if (cand === main) {
+      // 主轨只接受顺序位置，落下后 start 保持 null。
+      delete sim.clips[index].start;
+      const pos = trackWindows(sim, cand).find((w) => w.index === index)?.startMs;
+      return pos === startMs;
+    }
+    sim.clips[index].start = startSecs;
+    return trackWindows(sim, cand).every(
+      (w) => w.index === index || !(startMs < w.endMs && w.startMs < endMs),
+    );
+  };
+  const candidates = [
+    trackId,
+    ...t.tracks
+      .filter((tr) => tr.kind === pref.kind && tr.id !== trackId)
+      .map((tr) => tr.id),
+  ];
+  let landed: string | undefined;
+  for (const cand of candidates) {
+    if (tryOn(cand)) {
+      landed = cand;
+      break;
+    }
+  }
+  let newTrack: Track | undefined;
+  if (!landed) {
+    // 没有空轨道：新建一轨（与 add_track 同 id 规则），空轨一定放得下。
+    const suggested = suggestTrack(t, pref.kind);
+    newTrack = {
+      id: suggested.id,
+      kind: pref.kind,
+      name: suggested.name,
+      visible: true,
+      muted: false,
+    };
+    landed = newTrack.id;
+  }
+  const resolvedStart: number | null = landed === main ? null : startSecs;
+  if (landed === curTrack && resolvedStart === (clip.start ?? null)) {
+    return { ok: true, noop: true, track: landed, start: resolvedStart };
+  }
+  return {
+    ok: true,
+    track: landed,
+    start: resolvedStart,
+    ...(newTrack ? { newTrack } : {}),
+  };
+}
+
 export interface Clip {
   src: string;
   duration: number;
   /** 所在轨道 id（缺失时默认主轨 "v1"；须是 tracks 里已有的 id）。 */
   track: string;
+  /** 显式开始时间（秒；PUSH-82）：缺失 / null = 顺序放置，从同轨
+   *  上一片段结束处起播；有值 = 自由落点在该时间。主轨不接受
+   *  显式开始时间（见 validateLocally 的四条规则）。 */
+  start?: number | null;
   caption?: string | null;
   /** 未知 clip 字段，解析时收进、序列化时原样写回。 */
   extra?: Record<string, unknown>;
@@ -242,6 +350,45 @@ export function totalDuration(t: Timeline): number {
 export function formatSecs(secs: number | null | undefined): string {
   if (secs === null || secs === undefined || !Number.isFinite(secs)) return "—";
   return `${formatSecsNum(secs)} 秒`;
+}
+
+/** 一条轨道上各片段的播放窗口（与后端 Rust `track_windows` 同规则，
+ *  是“片段在轨上从哪开始”的唯一定义）：有显式 `start` 的片段从
+ *  该时间起播，否则从上一片段结束处起播（全局相邻且有转场时减去
+ *  转场重叠，最多 1 秒）；窗口 end 是内容结束（start + duration），
+ *  转场重叠不扣。时间一律整数毫秒；窗口仍可能重叠（显式 start
+ *  落在上一片段结束之前），那是无效时间线，由 validateLocally 拒绝，
+ *  这里只算。 */
+export interface ClipWindow {
+  /** 片段在 clips 里的全局序号。 */
+  index: number;
+  startMs: number;
+  endMs: number;
+}
+
+export function trackWindows(t: Timeline, trackId: string): ClipWindow[] {
+  const onTrack = t.clips
+    .map((c, i) => ({ c, i }))
+    .filter(({ c }) => (c.track ?? DEFAULT_TRACK_ID) === trackId);
+  const out: ClipWindow[] = [];
+  let cursorMs = 0;
+  onTrack.forEach(({ c, i }, idx) => {
+    const startMs =
+      c.start === undefined || c.start === null ? cursorMs : secsToMs(c.start);
+    const endMs = startMs + secsToMs(Number(c.duration) || 0);
+    out.push({ index: i, startMs, endMs });
+    // 游标推到本片段结束处，减去连向同轨下一片段的转场重叠
+    // （全局相邻的片段对才有，最多 1 秒）。
+    let overlapMs = 0;
+    if (idx + 1 < onTrack.length) {
+      const next = onTrack[idx + 1];
+      if (next.i === i + 1 && i < t.transitions.length) {
+        overlapMs = Math.min(secsToMs(Number(t.transitions[i].duration) || 0), 1000);
+      }
+    }
+    cursorMs = endMs - overlapMs;
+  });
+  return out;
 }
 
 /** 短格式（shot_list 用）："0.75s"、"3s"。 */
@@ -424,6 +571,48 @@ export function validateLocally(t: Timeline): ValidationResult {
     }
     if (!t.bgm.src || !t.bgm.src.trim()) errors.push("bgm 的 src 为空");
   }
+  // 显式开始时间（PUSH-82，后端 validate 同规则）：自由落点只给
+  // 叠加轨；主轨保持顺序排列；同轨不能重叠；转场连入的片段开始
+  // 时间必须等于顺序位置（上一片段结束 − 转场重叠）。
+  const main = mainTrackId(t);
+  for (const tr of t.tracks) {
+    const windows = trackWindows(t, tr.id);
+    for (let idx = 0; idx < windows.length; idx++) {
+      const { index: gi, startMs } = windows[idx];
+      const clip = t.clips[gi];
+      if (clip.start === undefined || clip.start === null) continue;
+      if (startMs < 0) {
+        errors.push(`片段 ${gi + 1} 的开始时间不能为负（${formatSecsNum(msToSecs(startMs))}）`);
+        continue;
+      }
+      if (tr.id === main) {
+        errors.push(
+          `片段 ${gi + 1} 在主轨上有显式开始时间 ${formatSecs(msToSecs(startMs))}，主轨是顺序排列，请把片段放到叠加轨`,
+        );
+        continue;
+      }
+      if (idx === 0) continue;
+      const prev = windows[idx - 1];
+      const joins =
+        prev.index + 1 === gi && prev.index < t.transitions.length;
+      if (joins) {
+        const overlapMs = Math.min(
+          secsToMs(Number(t.transitions[prev.index].duration) || 0),
+          1000,
+        );
+        const seqPosMs = prev.endMs - overlapMs;
+        if (startMs !== seqPosMs) {
+          errors.push(
+            `转场 ${prev.index + 1} 连接片段 ${gi + 1}，开始时间须等于顺序位置 ${formatSecs(msToSecs(seqPosMs))}，当前 ${formatSecs(msToSecs(startMs))}`,
+          );
+        }
+      } else if (startMs < prev.endMs) {
+        errors.push(
+          `片段 ${gi + 1} 与同轨上一个片段重叠（开始 ${formatSecs(msToSecs(startMs))}，上一片段 ${formatSecs(msToSecs(prev.endMs))} 结束）`,
+        );
+      }
+    }
+  }
   const total = totalDuration(t);
   t.subtitles.forEach((s, i) => {
     if (
@@ -522,7 +711,7 @@ export function parseTimeline(raw: unknown): Timeline {
   for (const [k, v] of Object.entries(obj)) {
     if (!KNOWN_TOP.has(k)) extra[k] = v;
   }
-  const KNOWN_CLIP = new Set(["src", "duration", "track", "caption"]);
+  const KNOWN_CLIP = new Set(["src", "duration", "track", "start", "caption"]);
 
   return {
     "agent-cut-project": PROJECT_FORMAT_VERSION,
@@ -543,6 +732,7 @@ export function parseTimeline(raw: unknown): Timeline {
           typeof clip.track === "string" && clip.track
             ? clip.track
             : DEFAULT_TRACK_ID,
+        start: typeof clip.start === "number" ? clip.start : undefined,
         caption:
           typeof clip.caption === "string" ? clip.caption : undefined,
         ...(Object.keys(clipExtra).length > 0 ? { extra: clipExtra } : {}),
@@ -583,6 +773,7 @@ export function serializeTimeline(t: Timeline): string {
       src: c.src,
       duration: c.duration,
       track: c.track ?? DEFAULT_TRACK_ID,
+      ...(c.start !== undefined && c.start !== null ? { start: c.start } : {}),
       ...(c.caption !== undefined && c.caption !== null ? { caption: c.caption } : {}),
       ...(c.extra ?? {}),
     })),
