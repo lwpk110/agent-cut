@@ -1,8 +1,12 @@
 # PUSH-90 — 空白段底色可选（P1-3 收尾第十一件）
 
 - 时间：2026-12-01 00:26 轮
-- 提交：adaaeed5（内容提交）+ 清单同步提交（本提交）
-- 发版：v0.1.0-dev 重打到清单同步提交（tag 待验证）；Release run 待核查；CI run 待核查。
+- 提交：adaaeed5（内容提交）+ 清单同步提交 221b01e6 + 发版结论补充（本提交）
+- 发版：v0.1.0-dev 重打到 221b01e6（tag 已验证）；Release run
+  46466434911 completed SUCCESS（2026-12-01 00:41 CST 核查，5 jobs 全过，
+  含 Android APK；发版 15 个产物，含 arm64-debug APK + latest.json，
+  Pre-release）；CI run 46466295764（221b01e6）与 46466113444（adaaeed5）
+  均 completed SUCCESS。发版链已闭合。
 - 目标：P1-3 收尾第十一件——补上 PUSH-84 / PUSH-89 已知限制里的
   “空白段是纯黑画面，没有底色可选”。主轨空隙可设底色，缺省仍是黑。
 
