@@ -1,0 +1,96 @@
+# MCP 参考
+
+**实现：** `crates/agent-cut-mcp/`（rmcp stdio 服务器），
+工具表在 `src/lib.rs` 的 `list_tools()`，调用分发在
+`src/server.rs`。全部工具只做本地事：不联网、不上传、不发布。
+渲染执行的那一步有单独的确认门（见 `render`）。
+
+时间线模型本身见 [TIMELINE.md](TIMELINE.md)；本页只写 MCP 这一层：
+八个工具、批量编辑的操作表、紧凑摘要的字段与已知限制。
+
+## 八个工具
+
+| 工具 | 做什么 | 关键参数 | 安全要点 |
+| --- | --- | --- | --- |
+| `validate_timeline` | 校验时间线 JSON 是否合法 | `timeline`（JSON 文本） | 只校验，不渲染、不写文件。返回是否通过、总时长与分镜列表。 |
+| `plan_render` | 规划渲染，返回 ffmpeg 命令行参数 | `timeline`、`output`（本地输出路径，如 `out.mp4`） | 只规划，不执行 ffmpeg、不写文件。 |
+| `render` | 执行渲染 | `timeline`、`output`、`confirm`（必须为 `true`） | **必须先调 `plan_render`、把分镜、参数与输出路径展示给用户并得到明确确认，再调本工具且 `confirm=true`；`confirm=false` 或缺失时不执行任何操作。** 跑本地 ffmpeg，跑完用 ffprobe 校验并返回结果。 |
+| `search_media` | 在本地媒体索引中按文件名子串搜索，可按类型过滤 | `query`（空字符串返回全部已索引条目）、`kind?` | 只查本地；空索引返回空列表。索引只含用户用 `add_media_root` 明确添加过的文件夹。 |
+| `add_media_root` | 把一个本地文件夹加入媒体索引 | `path`（必须存在且为目录） | 递归扫描其中的视频 / 图片 / 音频文件（按扩展名识别），重复添加不重复索引。只扫用户明确给出的文件夹。 |
+| `add_media_file` | 把单个本地文件加入媒体索引 | `path`（必须存在且为文件） | 按扩展名识别为视频 / 图片 / 音频；重复添加返回已索引条目不重复。非媒体文件报错，不静默跳过。 |
+| `edit_apply` | 批量编辑时间线（见下） | `timeline`、`operations`（操作数组） | 只改内存里的时间线，不写文件、不渲染。 |
+| `timeline_read` | 读时间线的紧凑摘要 | `timeline` | 只读。先解析并校验，非法时间线直接报错，不返回局部摘要。 |
+
+stdio 集成测试（`src/lib.rs` 末尾 + `src/server.rs`）覆盖握手、
+`tools/list` 与各工具调用。
+
+## `edit_apply`：批量编辑，原子批处理
+
+一次传入多个操作，按顺序执行，一批算一步。解析 `timeline` 与
+`operations`（整个数组包成一个 `Command::Batch`），在副本上
+先校验、通过后才换入；任一操作失败或最终校验不通过时**整批不做、
+原时间线不变**，不静默截断或修正。嵌套的
+`{"op": "batch", "commands": [...]}` 展平进同一原子单元。
+空操作数组不做任何事，返回原时间线。
+
+成功返回 `{"ok": true, "applied": …, "timeline_json": …,
+"total_duration_secs": …, "summary": …}`，其中 `timeline_json`
+是新时间线（未知字段保留、格式版本不变），`summary` 是
+`timeline_summary` 的结果。
+
+### 操作表（`op` 字段，序号均为 0 起）
+
+| op | 参数 | 说明 |
+| --- | --- | --- |
+| `add_clip` | `src`, `duration`, `caption?` | 加片段到末尾。 |
+| `remove_clip` | `index` | 删片段。 |
+| `move_clip` | `index`, `to` | 片段换位。 |
+| `move_clip_to_track` | `index`, `track` | 移到指定轨道 id；目标轨道必须存在；带转场的片段跨轨会被拒绝。 |
+| `place_clip` | `index`, `track`, `start` | 放到某轨道某时间点；首选轨道放不下时自动换到同种空轨道，都没有则新建一轨；主轨也可落点，空隙渲染为空白段；带转场的片段先移除转场。详见 [TIMELINE.md](TIMELINE.md)。 |
+| `add_track` | `kind`, `name?` | 新增空轨道，`kind` 为 `video` / `audio` / `title`；id 按 `v` / `a` / `t` + 最小未用序号自动编，`name` 不给时默认 `V2` / `A1` 这类。 |
+| `rename_track` | `track`, `name` | 轨道改名，空名拒绝。 |
+| `delete_track` | `track` | 删轨道；主轨与有片段的轨道删不掉。 |
+| `duplicate_clip` | `index` | 复制片段（新片段不继承显式 `start`）。 |
+| `split_clip` | `index` | 中点切两段（新片段不继承显式 `start`）。 |
+| `set_clip_duration` | `index`, `duration` | 改单个片段时长。 |
+| `set_all_clip_durations` | `duration` | 全部片段设为同一时长。 |
+| `set_clip_caption` | `index`, `caption` | 改片段文案（`null` 清空）。 |
+| `set_transition_duration` | `index`, `duration` | 改转场时长。 |
+| `set_transition_type` | `index`, `type` | 转场类型：`cross-fade`、`fade-black`、`fade-white`、`wipe-left`、`wipe-right`、`dissolve`；`fade` 等同 `cross-fade`。 |
+| `scale_clips` | `factor` | 片段与字幕同倍数缩放。 |
+| `shift_subtitles` | `seconds` | 全部字幕整体平移。 |
+| `add_subtitle` | `start`, `end`, `text` | 加字幕。 |
+| `remove_subtitle` | `index` | 删字幕。 |
+| `set_subtitle` | `index`, `start?`, `end?`, `text?` | 改字幕。 |
+| `set_title` | `title` | 改标题。 |
+| `set_aspect` | `aspect` | 改画幅（`"9:16"` / `"16:9"`）。 |
+| `set_fps` | `fps` | 改帧率。 |
+| `set_bgm` | `src`, `volume?` | 设 BGM。 |
+| `set_bgm_volume` | `volume` | 只改 BGM 音量。 |
+| `clear_bgm` | — | 清 BGM。 |
+| `batch` | `commands` | 嵌套批量，展平进同一原子单元。 |
+
+操作名与参数和 `crates/agent-cut-core/src/command.rs` 的
+`Command` 枚举一一对应（`#[serde(tag = "op")]`）；加新操作先加
+core 命令，再同步这里的表与工具描述。
+
+## `timeline_summary`：紧凑摘要
+
+`timeline_read` 与 `edit_apply` 成功时返回的 `summary`，字段：
+
+- `ok`、`title`、`aspect`、`fps`、`clip_count`、
+  `total_duration_secs`（`total_duration()` 的秒数）、
+  `transition_count`、`subtitle_count`、`bgm`（`{src, volume}` 或 null）。
+- `clips[]`：每片 `{index, src, duration, start, end, caption}`。
+- `transitions[]`：每转场 `{index, type, duration}`。
+
+摘要故意不含字幕文本与未知字段，省 context。
+
+**已知限制：摘要里的片段起止是按 `clips` 顺序累进算的**
+（每片 start = 前一片 end − 转场重叠，重叠 clamp 到 1 秒），
+**不反映显式 `start`，也不反映片段所在的轨道。**
+多轨 / 自由落点的时间线要看精确窗口，请读 `timeline_json`
+里的 `clips[].start` / `clips[].track`，按
+[TIMELINE.md](TIMELINE.md) 的 `track_windows` 规则推导。
+摘要的这个算法是 PUSH-58 的紧凑摘要原样，自由落点（PUSH-82
+起）之后没有改过；改它属于功能改动，不在本轮文档里做。

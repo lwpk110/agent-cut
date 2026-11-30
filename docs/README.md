@@ -13,6 +13,8 @@
 ## docs/（本文档所在目录）
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — 架构说明。
+- [TIMELINE.md](TIMELINE.md) — 时间线模型参考：文件格式、轨道与片段、窗口与总时长定义、校验规则、空隙渲染、落点算法、转场。
+- [MCP.md](MCP.md) — MCP 参考：八个工具、批量编辑 `edit_apply` 的操作表、紧凑摘要的字段与已知限制。
 - [MOBILE.md](MOBILE.md) — 移动端（Android / iOS）接线现状：接线已写好，真机未验证。
 - [RELEASE.md](RELEASE.md) — 发版流程：版本号、dev 预发布覆盖重打步骤、更新器。
 - [README.md](README.md) — 本文件，文档总索引。
@@ -28,7 +30,7 @@
 - [CLI-ANYTHING-RESEARCH.md](research/CLI-ANYTHING-RESEARCH.md) — CLI-Anything（HKUDS，Apache-2.0）研究结论：Agent 原生契约 H=(S,C,I,R,V,D)、harness 设计、Shotcut 实例。
 - [CLI-ANYTHING-PLAN.md](research/CLI-ANYTHING-PLAN.md) — Agent 原生 CLI 任务清单 C0–C9：把 Concat 计划 P1-6 的一行升级成完整规格。
 
-## docs/history/ — 功能清单（PUSH-01 至 PUSH-68）
+## docs/history/ — 功能清单（PUSH-01 至 PUSH-86）
 
 每个功能一个提交、一份清单，记录改了什么、怎么验证的。按编号查：
 
@@ -43,6 +45,10 @@
 - PUSH-58 至 PUSH-62 — MCP 批量编辑与紧凑摘要、Android APK 进发版、命令模型进 core、Android SDK 包列表修复、MCP 改走 core 命令。
 - PUSH-63 至 PUSH-67 — Android platform 包名次版本号、APK 上传路径修正、Tauri 历史命令层、core 命令补齐、前端 mutation 改走 core History。
 - PUSH-68 — 整数 Tick 时间类型落地（P1-2 第一步：`Tick` 类型、换算与精确十进制显示，字段迁移是下一步）。
+- PUSH-69 至 PUSH-72 — 整数时间收尾：Tick 进时间线字段、前端改整数毫秒、时长显示收尾、拖拽 / 微调 / 批量缩放改毫秒取整。
+- PUSH-73 至 PUSH-77 — 多轨道时间线：core 模型、跨轨移动命令、前端按轨渲染与轨道区 UI、多轨道渲染分层、新增轨道入口。
+- PUSH-78 至 PUSH-81 — 多轨道渲染收尾：叠加轨内转场 xfade、音频轨混音、标题轨标题卡、标题轨内转场 xfade。
+- PUSH-82 至 PUSH-86 — 自由落点与自动换轨：片段显式 `start`、主轨空隙渲染、前端落点拖拽、`place_clip` 自动换轨命令、主轨落点。
 
 ## 应用与测试
 

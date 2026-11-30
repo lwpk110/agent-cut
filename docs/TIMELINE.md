@@ -1,0 +1,151 @@
+# 时间线模型参考
+
+**权威实现：** `crates/agent-cut-core/src/timeline.rs`（`Timeline::validate`、
+`Timeline::track_windows`、`Timeline::total_duration`）、
+`crates/agent-cut-core/src/command.rs`（`place_clip` 与全部编辑命令）、
+`crates/agent-cut-core/src/render.rs`（`plan_ffmpeg`）。
+本文档只描述模型，不复制实现；实现改了，文档要跟着改。
+
+## 文件格式（timeline.json）
+
+顶层字段（旧文件缺字段时按默认值读，不报错）：
+
+| 字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `agent-cut-project` | 整数 | `1` | 项目格式版本（`PROJECT_FORMAT_VERSION`）。不是 `1` 时拒绝加载。 |
+| `title` | 字符串 | — | 标题，必填。 |
+| `aspect` | `"9:16"` / `"16:9"` | `"9:16"` | 画幅；输出尺寸 1080×1920 / 1920×1080。 |
+| `fps` | 整数 | `30` | 帧率；为 `0` 时校验拒绝。 |
+| `tracks` | 数组 | `[主轨]` | 轨道，见下。 |
+| `clips` | 数组 | — | 片段，至少一个。 |
+| `transitions` | 数组 | `[]` | 转场，见下。 |
+| `bgm` | 对象 / null | null | `{src, volume}`，volume 在 0..1。 |
+| `subtitles` | 数组 | `[]` | `{start, end, text}`，起止必须在总时长内。 |
+| 其他顶层字段 | 任意 | — | 未知字段原样保留，保存时写回（`extra`，PUSH-56）。 |
+
+时间在文件里写十进制秒；内部是整数 `Tick`（1 tick = 0.1 微秒，
+`TICKS_PER_SECOND = 10_000_000`），加减乘按 tick 取整，不攒浮点误差。
+旧文件（无 `start`、无 `track`、无 `agent-cut-project`）按默认值读入，
+与新文件语义相同。
+
+## 轨道（Track）
+
+- `id`：非空、轨道内唯一。主轨默认 `v1`（`DEFAULT_TRACK_ID`）。
+- `kind`：`"video"` / `"audio"` / `"title"`，其他值解析时拒绝。
+  - video：画面叠加，主轨是底图，后面的视频轨盖在上面。
+  - audio：混音。
+  - title：文字叠加（标题卡）。
+- `name`：显示名；`visible` / `muted`：默认 true / false。
+
+**主轨** = 第一个 video 轨道，否则为第一个轨道（`main_track_id`）。
+新建轨道时 id 按 kind 自动编号：`v` / `a` / `t` + 最小未用序号
+（`next_track_id`），name 默认 `V2` / `A1` 这类。
+
+## 片段（Clip）
+
+- `src`：源文件路径。标题轨上的纯文字卡可以为空 `src`（须有非空
+  `caption`，PUSH-80）；其他片段空 `src` 校验拒绝。
+- `duration`：时长，必须 > 0。
+- `track`：所在轨道 id，缺省为 `v1`；必须指向已存在的轨道。
+- `start`：可选，显式落点时间（秒）。缺省 = 顺序摆放，见
+  `track_windows`。`duplicate_clip` / `split_clip` 产生的新片段
+  不继承显式 `start`（PUSH-82）。
+- `caption`：可选文案。标题轨上是标题卡文字（96pt 居中大标题，
+  与字幕走同一条 ASS 路径，PUSH-80）。
+
+## 片段窗口：`track_windows` 是唯一定义
+
+`Timeline::track_windows(track_id)` 返回该轨道上每个片段的
+`(全局序号, start, end)`，按时间线顺序。规则：
+
+- 有显式 `start` 的片段播在 `start`；没有的播在前一片结束处。
+- 相邻两片之间有转场时（全局相邻、同一轨道），后一片的顺序位置是
+  前一片结束 − 转场重叠，重叠 = 转场时长 clamp 到 1 秒。
+- `end` 是内容结束（`start + duration`），**不减**转场重叠；需要
+  显示窗口的调用方自己减（如 `render.rs` 的 `title_windows`）。
+
+`validate`、渲染的各轨循环、前端的 `trackWindows` 都读同一套规则，
+不要在别处另算一套。
+
+## 总时长：`total_duration`
+
+输出时长 = 最后一个**主轨**窗口的结束。顺序主轨时等于
+`片段时长和 − 主轨转场重叠和`；主轨有空隙时空隙计入总时长
+（PUSH-84）。叠加轨、音频轨、标题轨的片段不拉长总时长。
+
+## 校验规则（`validate`，按检查顺序）
+
+1. `fps != 0`；`tracks` 非空；轨道 id 非空且唯一。
+2. `clips` 非空；每片 `src` 非空（标题轨纯文字卡除外）、
+   `duration > 0`、`track` 存在。
+3. 转场：`duration > 0`；连接的两个片段必须在同一轨道；
+   转场时长必须短于它连接的两个片段。
+4. 显式 `start`（PUSH-82 起，PUSH-84 起主轨也适用）：
+   - 不能为负；
+   - 同轨道上不能与前一片重叠，**贴合算放得下**（`start == 前一片 end` 通过）；
+   - 有转场连入时，`start` 必须等于顺序位置（前一片结束 − 转场重叠），
+     否则渲染的 xfade 链会错位。
+5. `bgm.volume` 在 0..1；`bgm.src` 非空。
+6. 每条字幕：`0 <= start < end <= 总时长`。越界直接报错，不静默钳制。
+
+校验失败时调用方修数据，核心不替调用方改时间。
+
+## 空隙怎么渲染
+
+主轨片段带显式 `start`、前面留出空隙时，空隙渲染为一段黑色空白：
+`nullsrc=size=WxH:duration=空隙:rate=fps,format=yuv420p,setsar=1`，
+与裁剪后的片段同尺寸、同帧率、同像素格式（PUSH-84）。
+主轨链路按“段序列”组织：每段是一个主轨片段或一段空白，相邻两段
+有转场时 xfade、其余 concat。叠加轨 / 音频轨 / 标题轨的空隙不产生
+空白段，只影响该轨片段的启用窗口（overlay enable、音频 adelay、
+标题窗口）。
+
+**已知限制：** 空白段是纯黑画面，没有底色可选（PUSH-84 已记）。
+
+## 落点：`place_clip`（PUSH-83、PUSH-86）
+
+`{"op": "place_clip", "index", "track", "start"}`，把片段放到某轨道某
+时间点：
+
+1. 拒绝：`start` 为负、轨道不存在、片段带转场连接（先移除转场再落点）。
+2. 候选轨：首选轨在前，其次同种（同 kind）其他轨按时间线顺序；
+   每条候选轨都在模拟副本上试放（设 `start` 后按 `track_windows`
+   查重叠，贴合算放得下）。
+3. 都放不下：按 `add_track` 的编号规则新建一条同种轨道，落上去
+   （空轨一定放得下）。
+4. 落点一律带显式 `start`（落在主轨也不例外，主轨是普通候选轨，
+   PUSH-86）；同一落点再发一次无提交。
+
+**待用户定（PUSH-86 记下，未改）：** 拖到被占的叠加轨时，若主轨有
+空位，自动换轨现在可能把片段落到主轨、变成底图；另一种做法是自动
+换轨跳过主轨、只在明确拖到主轨行时才落主轨。
+
+## 转场（Transition）
+
+- `type`：`cross-fade`、`fade-black`、`fade-white`、`wipe-left`、
+  `wipe-right`、`dissolve`；旧写法 `fade` 仍解析为 `cross-fade`。
+  其他字符串解析时拒绝，不静默退回硬切。
+- `duration`：必须短于它连接的两个片段；渲染规划时 clamp 到 1 秒。
+- 转场 `i` 连接片段 `i` 与片段 `i+1`（全局序号），两者必须在同一轨道。
+- 同一标题轨上相邻两张标题卡先链后 xfade（PUSH-81）；纯文字标题卡
+  打断卡片链。
+
+## 其他渲染要点
+
+- 标题轨：`src` 为全幅卡片（全幅叠加在画面上，不是画中画），
+  `caption` 为居中大标题；空 `src` + `caption` 的纯文字卡也支持
+  （PUSH-80）。
+- 音频轨：同轨转场连接的片段先链后整链一次 adelay；链长 = 时长和 −
+  转场重叠；超出总时长截断、起点在总时长之后跳过、静音轨整轨跳过
+  （PUSH-79）。0 个音频源 → `-an`，1 个直接 `-map`，≥ 2 个 amix；
+  BGM 链加 48kHz 立体声归一化。
+- 字幕：ASS 烧录；字幕起止越界由校验拒绝，不钳制。
+
+## 兼容承诺
+
+- 旧 timeline.json 文件（无 `start` / `track` / `agent-cut-project`
+  字段）按默认值读入，语义不变；未知字段原样保留并写回。
+- `track_windows` / `total_duration` / `validate` 三处是模型定义，
+  前端 `timeline.ts` 的 `trackWindows` / `totalDuration` /
+  `validateLocally` 与后端同规则改动（PUSH-82、PUSH-84、PUSH-85、
+  PUSH-86），改一边要同步另一边。
