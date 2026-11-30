@@ -153,7 +153,7 @@ pub fn list_tools() -> Vec<Tool> {
         },
         Tool {
             name: "edit_apply",
-            description: "批量编辑时间线：一次传入多个操作，按顺序执行，一批算一步。操作名（op 字段）：add_clip{src, duration, caption?}、remove_clip{index}、move_clip{index, to}、duplicate_clip{index}、split_clip{index}（中点切两段）、set_clip_duration{index, duration}、set_all_clip_durations{duration}（全部片段设为同一时长）、set_transition_duration{index, duration}、set_transition_type{index, type}（cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；fade 等同 cross-fade）、scale_clips{factor}（片段与字幕同倍数缩放）、shift_subtitles{seconds}、set_bgm{src, volume?}、clear_bgm{}。序号均为 0 起。任一操作失败或最终校验不通过时整批不做、原时间线不变；不静默截断或修正。返回新的时间线 JSON 与紧凑摘要。只改内存里的时间线，不写文件、不渲染、不联网。",
+            description: "批量编辑时间线：一次传入多个操作，按顺序执行，一批算一步。操作名（op 字段）：add_clip{src, duration, caption?}、remove_clip{index}、move_clip{index, to}、move_clip_to_track{index, track}（把片段移到指定轨道 id；目标轨道必须存在，带转场的片段跨轨会被拒绝）、duplicate_clip{index}、split_clip{index}（中点切两段）、set_clip_duration{index, duration}、set_all_clip_durations{duration}（全部片段设为同一时长）、set_transition_duration{index, duration}、set_transition_type{index, type}（cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；fade 等同 cross-fade）、scale_clips{factor}（片段与字幕同倍数缩放）、shift_subtitles{seconds}、set_bgm{src, volume?}、clear_bgm{}。序号均为 0 起。任一操作失败或最终校验不通过时整批不做、原时间线不变；不静默截断或修正。返回新的时间线 JSON 与紧凑摘要。只改内存里的时间线，不写文件、不渲染、不联网。",
             input_schema: object_schema(
                 json!({
                     "timeline_json": {
@@ -864,6 +864,43 @@ mod tests {
         // The summary travels with the result.
         assert_eq!(out["summary"]["clip_count"], json!(4));
         assert_eq!(out["summary"]["subtitle_count"], json!(1));
+    }
+
+    #[test]
+    fn edit_apply_moves_clip_to_track() {
+        // Two tracks, no transitions (a transition would block
+        // the cross-track move). Clip 1 (b) goes to v2; total
+        // duration then counts only v1: 3 + 3 = 6 s.
+        let timeline = r#"{
+            "agent-cut-project": 1,
+            "title": "tracks",
+            "aspect": "9:16",
+            "fps": 30,
+            "tracks": [
+                {"id": "v1", "kind": "video", "name": "V1"},
+                {"id": "v2", "kind": "video", "name": "V2"}
+            ],
+            "clips": [
+                {"src": "a.webp", "duration": 3},
+                {"src": "b.webp", "duration": 3},
+                {"src": "c.webp", "duration": 3}
+            ],
+            "transitions": [],
+            "bgm": null,
+            "subtitles": []
+        }"#;
+        let ops = json!([{"op": "move_clip_to_track", "index": 1, "track": "v2"}]);
+        let out = edit_apply_json(timeline, &ops).unwrap();
+        assert_eq!(out["ok"], json!(true));
+        let t =
+            agent_cut_core::timeline::Timeline::from_json(out["timeline_json"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(t.clips[1].track, "v2");
+        assert_eq!(t.clips[0].track, "v1");
+        assert!((out["total_duration_secs"].as_f64().unwrap() - 6.0).abs() < 1e-9);
+        // Unknown track rejects the whole batch, timeline untouched.
+        let bad = json!([{"op": "move_clip_to_track", "index": 0, "track": "v9"}]);
+        assert!(edit_apply_json(timeline, &bad).is_err());
     }
 
     #[test]

@@ -58,6 +58,13 @@ pub enum Command {
     RemoveClip { index: usize },
     /// Move the clip at `index` to final position `to`.
     MoveClip { index: usize, to: usize },
+    /// Move the clip at `index` onto the track with id `track`
+    /// (P1-3 step 2). The target track must exist; moving a
+    /// clip that a transition joins to another clip is
+    /// rejected by the final `validate` (transitions cannot
+    /// cross tracks), so the caller removes the transition
+    /// first. Moving onto the clip's current track is a no-op.
+    MoveClipToTrack { index: usize, track: String },
     /// Copy the clip at `index` right after itself.
     DuplicateClip { index: usize },
     /// Split the clip at `index` into two exact halves.
@@ -184,6 +191,7 @@ impl Command {
             Command::AddClip { .. } => "add_clip",
             Command::RemoveClip { .. } => "remove_clip",
             Command::MoveClip { .. } => "move_clip",
+            Command::MoveClipToTrack { .. } => "move_clip_to_track",
             Command::DuplicateClip { .. } => "duplicate_clip",
             Command::SplitClip { .. } => "split_clip",
             Command::SetClipDuration { .. } => "set_clip_duration",
@@ -238,8 +246,8 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             timeline.clips.push(Clip {
                 src: src.clone(),
                 duration: *duration,
-                // New clips land on the main track; moving a clip
-                // to another track is a later P1-3 step.
+                // New clips land on the main track; move them
+                // with `MoveClipToTrack` afterwards.
                 track: timeline.main_track_id().to_string(),
                 caption: caption.clone(),
                 extra: Default::default(),
@@ -262,6 +270,19 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             let clip = timeline.clips.remove(*index);
             timeline.clips.insert(*to, clip);
             Ok(format!("移动片段 {} → {}", index + 1, to + 1))
+        }
+        Command::MoveClipToTrack { index, track } => {
+            if *index >= timeline.clips.len() {
+                return Err(reject(format!(
+                    "move_clip_to_track: index {index} 超出片段数 {}",
+                    timeline.clips.len()
+                )));
+            }
+            if !timeline.tracks.iter().any(|t| t.id == *track) {
+                return Err(reject(format!("move_clip_to_track: 轨道 {track} 不存在")));
+            }
+            timeline.clips[*index].track = track.clone();
+            Ok(format!("第 {} 个片段移至轨道 {track}", index + 1))
         }
         Command::DuplicateClip { index } => {
             let clip = clip_at(timeline, *index, "duplicate_clip")?.clone();
@@ -588,7 +609,7 @@ impl History {
 mod tests {
     use super::*;
     use crate::timeline::{
-        Aspect, Subtitle, Track, Transition, DEFAULT_TRACK_ID, PROJECT_FORMAT_VERSION,
+        Aspect, Subtitle, Track, TrackKind, Transition, DEFAULT_TRACK_ID, PROJECT_FORMAT_VERSION,
     };
 
     fn base_timeline() -> Timeline {
@@ -815,6 +836,99 @@ mod tests {
             back,
             Command::AddClip { duration, .. } if duration == Tick::from_seconds(0.8)
         ));
+    }
+
+    /// base_timeline plus a second video track ("v2", empty).
+    fn two_track_timeline() -> Timeline {
+        let mut t = base_timeline();
+        t.tracks.push(Track {
+            id: "v2".into(),
+            kind: TrackKind::Video,
+            name: "V2".into(),
+            visible: true,
+            muted: false,
+        });
+        t
+    }
+
+    #[test]
+    fn move_clip_to_track_moves_and_commits() {
+        // base_timeline joins clips 0 and 1 with a transition,
+        // so moving clip 0 across tracks is rejected by the
+        // final validate; drop the transition first.
+        let mut t = two_track_timeline();
+        assert!(apply(
+            &mut t,
+            Command::MoveClipToTrack {
+                index: 0,
+                track: "v2".into()
+            }
+        )
+        .is_err());
+        t.transitions.clear();
+        let commit = apply(
+            &mut t,
+            Command::MoveClipToTrack {
+                index: 0,
+                track: "v2".into(),
+            },
+        )
+        .unwrap()
+        .expect("a real change commits");
+        assert_eq!(t.clips[0].track, "v2");
+        assert_eq!(t.clips[1].track, "v1");
+        assert!(commit.description.contains("v2"));
+        // Main-track total duration now counts only the clip
+        // left on v1: 3s, not 3+3.
+        assert_eq!(t.total_duration(), Tick::from_seconds(3.0));
+        // Moving onto the same track is a no-op: no commit.
+        assert!(apply(
+            &mut t,
+            Command::MoveClipToTrack {
+                index: 0,
+                track: "v2".into()
+            }
+        )
+        .unwrap()
+        .is_none());
+        // Undo restores the clip to v1.
+        let mut moved = two_track_timeline();
+        moved.transitions.clear();
+        let mut h = History::new(moved);
+        h.apply(Command::MoveClipToTrack {
+            index: 1,
+            track: "v2".into(),
+        })
+        .unwrap();
+        assert_eq!(h.current().clips[1].track, "v2");
+        assert!(h.undo());
+        assert_eq!(h.current().clips[1].track, "v1");
+    }
+
+    #[test]
+    fn move_clip_to_track_rejects_bad_target() {
+        let mut t = two_track_timeline();
+        let before = serde_json::to_string(&t).unwrap();
+        assert!(apply(
+            &mut t,
+            Command::MoveClipToTrack {
+                index: 0,
+                track: "v9".into()
+            }
+        )
+        .is_err());
+        assert!(apply(
+            &mut t,
+            Command::MoveClipToTrack {
+                index: 9,
+                track: "v2".into()
+            }
+        )
+        .is_err());
+        assert_eq!(serde_json::to_string(&t).unwrap(), before);
+        let cmd = Command::from_json(r#"{"op": "move_clip_to_track", "index": 1, "track": "v2"}"#)
+            .unwrap();
+        assert!(matches!(cmd, Command::MoveClipToTrack { .. }));
     }
 
     #[test]
