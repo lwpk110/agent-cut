@@ -1,23 +1,23 @@
 # agent-cut 本机验证状态
 
-## 当前状态（截至 PUSH-92，2026-12-01 02:26 CST）
+## 当前状态（截至 PUSH-93，2026-12-01 03:26 CST）
 
 - 项目：Rust 核心 + 无框架 TypeScript 前端 + Tauri 2 打包五端的 Agent
-  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，147 个提交
-  （含本轮功能提交 fa0e4c20；同内容重复推了一次 a5be3023，见清单），
-  默认分支 main，dev 预发布 `v0.1.0-dev` 覆盖重打。
-- 进度：P1-3 收尾 13 项全部落地（PUSH-78~86 的 9 项：叠加轨 xfade、
+  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，150 个提交
+  （含本轮功能提交 a85981d9），默认分支 main，dev 预发布 `v0.1.0-dev` 覆盖重打。
+- 进度：P1-3 收尾 14 项全部落地（PUSH-78~86 的 9 项：叠加轨 xfade、
   音频混音、标题卡、标题轨 xfade、自由落点 `start`、主轨空隙渲染、
   前端落点拖拽、`place_clip`、主轨落点；+ PUSH-89 拖拽幽灵块；
   + PUSH-90 空白段底色可选；+ PUSH-91 底色 hex 文本输入；
-  + PUSH-92 标题卡底色）；文档收尾全部完成（PUSH-87 的
+  + PUSH-92 标题卡底色；+ PUSH-93 字幕轨底色）；文档收尾全部完成（PUSH-87 的
   `docs/TIMELINE.md` 与 `docs/MCP.md` + PUSH-88 的 STATUS.md 分节与
   ARCHITECTURE.md 刷新）。
-- 门禁（本轮已重跑）：core 155/155、MCP 25 单元 + 1 stdio、Tauri
-  19/19、clippy 干净；`cargo fmt` 通过；前端断言 40/40、e2e 38/38；
+- 门禁（本轮已重跑）：core 160/160、MCP 25 单元 + 1 stdio、Tauri
+  19/19、clippy 干净；`cargo fmt` 通过；前端断言 41/41、e2e 39/39；
   发版链本轮重打待核查。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
-  主轨行时才落主轨）；② 可选小项：字幕轨底色。
+  主轨行时才落主轨）；② 可选小项：字幕底框透明度（`BackColour`
+  alpha 字节）；③ Concat 计划 P0 的后续（等用户决定自动换轨后再排）。
 - 卡点（待用户动手）：① 两条日志 blob 域名审批（2026-11-29 18:29 /
   21:27 CST）——点“始终允许”；② 本机 JVM 直连 TCP 的 `other_tcp`
   Deny → Ask，否则 APK 只能由 CI 编、本地编不了。
@@ -26,7 +26,10 @@
   是稠密数组，叠加轨 / 标题轨转场只有在片段排在全局顺序的轨边界之前
   时才能写进项目文件；拖拽幽灵块位置与落点计算共用转场标记 30px 宽
   的刻度近似；标题卡底色卡是单张纯色卡，不参与卡片链 xfade
-  （设计如此，见 `docs/TIMELINE.md`）。
+  （设计如此，见 `docs/TIMELINE.md`）；字幕底框是 ASS
+  `BorderStyle=4` 逐行底框，紧贴文字、无额外内边距，多行字幕每行
+  各一个框；本机 libass 0.17.1 对 `BorderStyle=3` 完全不画底框，
+  故用 `4`（2026-12-01 实测，见 PUSH-93 清单）。
 
 ## 历史验证记录（2026-11-28 起，按时间顺序）
 
@@ -532,4 +535,4 @@
 
 ## 文档索引
 
-仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / TIMELINE / MCP / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-89 功能清单，共 89 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。
+仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / TIMELINE / MCP / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-93 功能清单，共 93 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。
