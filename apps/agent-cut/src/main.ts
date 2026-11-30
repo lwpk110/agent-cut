@@ -1,6 +1,6 @@
 // agent-cut 时间轴前端（深色编辑器布局）。
 //
-// 做二十四件事：
+// 做二十五件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
@@ -119,6 +119,10 @@
 //     timeline.gapColor（#RRGGBB，浏览器 color 输入恒合法）、触发
 //     重校验；点「恢复黑色」清掉 gapColor，缺省仍是黑色；保存时
 //     serializeTimeline 把它写回 gap_color 字段。
+// 25. 空白段底色 hex 文本输入（前端）：颜色选择器旁的文本框可直接
+//     输 #RRGGBB 精确值，合法时即时写 timeline.gapColor（统一小写）
+//     并同步颜色选择器；非法值不写入时间线、只把文本框标红，失焦 /
+//     回车时恢复为当前值；空值视为编辑中途、不标红。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -132,6 +136,7 @@ import {
   formatSecs,
   formatSecsNum,
   formatSecsShort,
+  isValidGapColor,
   isValidTransitionType,
   mainTrackId,
   parseTimeline,
@@ -539,6 +544,7 @@ function renderShell(): void {
                 <label for="gap-color-input">空白段底色</label>
                 <div class="row">
                   <input id="gap-color-input" type="color" value="#000000" aria-label="空白段底色" />
+                  <input id="gap-color-hex-input" type="text" value="#000000" maxlength="7" spellcheck="false" aria-label="空白段底色 hex 值" />
                   <button id="gap-color-clear-btn" type="button" class="mini">恢复黑色</button>
                 </div>
               </div>
@@ -677,6 +683,9 @@ function renderMeta(): void {
   el<HTMLSelectElement>("aspect-select").value = timeline.aspect;
   el<HTMLInputElement>("fps-input").value = String(timeline.fps);
   el<HTMLInputElement>("gap-color-input").value = timeline.gapColor ?? "#000000";
+  const gapHex = el<HTMLInputElement>("gap-color-hex-input");
+  gapHex.value = timeline.gapColor ?? "#000000";
+  gapHex.classList.remove("invalid");
   el("meta-summary").textContent =
     `${timeline.clips.length} 个片段 · ${timeline.tracks.length} 条轨道 · ${timeline.transitions.length} 个转场 · ` +
     `${timeline.subtitles.length} 条字幕 · ` +
@@ -2887,16 +2896,60 @@ function wireEvents(): void {
 
   // 空白段底色（PUSH-90）：颜色选择器恒产合法 #RRGGBB，改后
   // 即时写 timeline.gapColor 并重校验；「恢复黑色」清掉字段。
+  // hex 文本框与选择器双向同步。
   el<HTMLInputElement>("gap-color-input").addEventListener("input", (e) => {
     if (!timeline) return;
     timeline.gapColor = (e.target as HTMLInputElement).value;
+    const hex = el<HTMLInputElement>("gap-color-hex-input");
+    hex.value = timeline.gapColor;
+    hex.classList.remove("invalid");
     scheduleValidation();
+  });
+
+  // 空白段底色 hex 文本输入（PUSH-91）：合法 #RRGGBB 即时写
+  // timeline.gapColor（统一小写）并同步颜色选择器；非法值不写
+  // 入时间线、只标红文本框；空值视为编辑中途、不标红；失焦 /
+  // 回车（change）时合法值归一化为小写、非法值（含空值）恢复
+  // 为当前值并去掉标红。
+  const gapHexInput = el<HTMLInputElement>("gap-color-hex-input");
+  gapHexInput.addEventListener("input", () => {
+    if (!timeline) return;
+    const v = gapHexInput.value.trim();
+    if (v === "") {
+      gapHexInput.classList.remove("invalid");
+      return;
+    }
+    if (isValidGapColor(v)) {
+      timeline.gapColor = v.toLowerCase();
+      el<HTMLInputElement>("gap-color-input").value = timeline.gapColor;
+      gapHexInput.classList.remove("invalid");
+      scheduleValidation();
+    } else {
+      gapHexInput.classList.add("invalid");
+    }
+  });
+  gapHexInput.addEventListener("change", () => {
+    if (!timeline) return;
+    const v = gapHexInput.value.trim();
+    if (isValidGapColor(v)) {
+      timeline.gapColor = v.toLowerCase();
+      gapHexInput.value = timeline.gapColor;
+      el<HTMLInputElement>("gap-color-input").value = timeline.gapColor;
+      gapHexInput.classList.remove("invalid");
+      scheduleValidation();
+    } else {
+      gapHexInput.value = timeline.gapColor ?? "#000000";
+      gapHexInput.classList.remove("invalid");
+    }
   });
 
   el("gap-color-clear-btn").addEventListener("click", () => {
     if (!timeline) return;
     timeline.gapColor = undefined;
     el<HTMLInputElement>("gap-color-input").value = "#000000";
+    const hex = el<HTMLInputElement>("gap-color-hex-input");
+    hex.value = "#000000";
+    hex.classList.remove("invalid");
     scheduleValidation();
   });
 

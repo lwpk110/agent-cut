@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 二十四件事：
+// 二十五件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -101,6 +101,10 @@
 // 24. 空白段底色：颜色选择器改成 #1a2b3c 后校验仍通过；点「恢复
 //     黑色」后选择器回到 #000000、校验通过（放在幽灵块测试之后、
 //     新增轨道测试之前）。
+// 25. 空白段底色 hex 输入：文本框输合法 #ff8800 后颜色选择器同步、
+//     校验通过；输非法值文本框标红、选择器不变；失焦后恢复为当前值；
+//     点「恢复黑色」后两框都回到 #000000（放在底色测试之后、新增
+//     轨道测试之前）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -1492,6 +1496,63 @@ async function main() {
         gapColorAfterClear === "#000000" &&
         validationAfterGapClear.includes("校验通过"),
       `选色后输入框 ${gapColorAfterSet}、${validationAfterGapSet.slice(0, 20)}；恢复后输入框 ${gapColorAfterClear}、${validationAfterGapClear.slice(0, 20)}`,
+    );
+
+    // 25. 空白段底色 hex 输入（PUSH-91）：文本框输合法 #ff8800 后
+    //     颜色选择器同步、校验通过；输非法值文本框标红、选择器不变；
+    //     失焦（change）后恢复为当前值；点「恢复黑色」后两框都回到
+    //     #000000。
+    const setHex = async (v) => {
+      await page.$eval(
+        "#gap-color-hex-input",
+        (e, val) => {
+          const input = e;
+          const setter = Object.getOwnPropertyDescriptor(
+            window.HTMLInputElement.prototype,
+            "value",
+          )?.set;
+          setter?.call(input, val);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        },
+        v,
+      );
+    };
+    await setHex("#ff8800");
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#validate-result")?.textContent?.includes("校验通过"),
+      { timeout: 5000 },
+    );
+    const pickerAfterHex = await page.$eval("#gap-color-input", (e) => e.value);
+    const validationAfterHex = await page.$eval("#validate-result", (e) => e.textContent);
+    await setHex("red");
+    await sleep(600);
+    const hexInvalid = await page.$eval("#gap-color-hex-input", (e) =>
+      e.classList.contains("invalid"),
+    );
+    const pickerAfterBadHex = await page.$eval("#gap-color-input", (e) => e.value);
+    await page.$eval("#gap-color-hex-input", (e) => {
+      e.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const hexAfterRevert = await page.$eval("#gap-color-hex-input", (e) => e.value);
+    const hexInvalidAfterRevert = await page.$eval("#gap-color-hex-input", (e) =>
+      e.classList.contains("invalid"),
+    );
+    await page.click("#gap-color-clear-btn");
+    await sleep(600);
+    const hexAfterClear = await page.$eval("#gap-color-hex-input", (e) => e.value);
+    const pickerAfterHexClear = await page.$eval("#gap-color-input", (e) => e.value);
+    record(
+      "空白段底色 hex 输入：输 #ff8800 同步选择器、非法标红且不写入、失焦恢复、恢复黑色同步",
+      pickerAfterHex === "#ff8800" &&
+        validationAfterHex.includes("校验通过") &&
+        hexInvalid === true &&
+        pickerAfterBadHex === "#ff8800" &&
+        hexAfterRevert === "#ff8800" &&
+        hexInvalidAfterRevert === false &&
+        hexAfterClear === "#000000" &&
+        pickerAfterHexClear === "#000000",
+      `合法后选择器 ${pickerAfterHex}；非法标红 ${hexInvalid}、选择器仍 ${pickerAfterBadHex}；失焦恢复 ${hexAfterRevert}；清除后 hex ${hexAfterClear}、选择器 ${pickerAfterHexClear}`,
     );
 
     // 20. 新增轨道入口：点「＋ 新增轨道」多一行空视频轨 v3，

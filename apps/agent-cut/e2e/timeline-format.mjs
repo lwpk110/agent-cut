@@ -48,6 +48,7 @@
 // 36. 总时长计主轨空隙：中间空隙拉长总时长，叠加轨仍不计。
 // 37. 空白段底色：gap_color 解析保留、序列化写回、缺失时不写键；
 //     validateLocally 接受 #RRGGBB、拒绝非 hex。
+// 38. 空白段底色 hex 校验：isValidGapColor 只接受 #RRGGBB。
 
 import assert from "node:assert/strict";
 import {
@@ -57,6 +58,7 @@ import {
   formatSecs,
   formatSecsNum,
   formatSecsShort,
+  isValidGapColor,
   mainTrackId,
   parseTimeline,
   scaleSubtitles,
@@ -695,4 +697,16 @@ check("空白段底色：解析保留、序列化写回、缺失不写键、校�
   assert.match(r.errors.join(" "), /red/);
 });
 
-console.log(`\n${passed}/37 timeline-format assertions passed`);
+check("空白段底色 hex 校验：只接受 #RRGGBB", () => {
+  assert.equal(isValidGapColor("#1a2b3c"), true);
+  assert.equal(isValidGapColor("#FFFFFF"), true);
+  assert.equal(isValidGapColor("#000000"), true);
+  assert.equal(isValidGapColor("red"), false);
+  assert.equal(isValidGapColor("#12345"), false);
+  assert.equal(isValidGapColor("#1234567"), false);
+  assert.equal(isValidGapColor("1a2b3c"), false);
+  assert.equal(isValidGapColor("#gggggg"), false);
+  assert.equal(isValidGapColor(""), false);
+});
+
+console.log(`\n${passed}/38 timeline-format assertions passed`);
