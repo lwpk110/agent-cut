@@ -87,12 +87,19 @@
 //     快照、可撤销；非法类型本地校验报错；渲染规划按类型映射到
 //     ffmpeg xfade（fade / fadeblack / fadewhite / wipeleft /
 //     wiperight / dissolve），旧名单词 fade 等同 cross-fade。
+// 20. 多轨道时间线（前端）：轨道区按 tracks 各成一行（表头：名
+//     称 · 类型，主轨标“（主轨）”），片段按 track 落行，转场标记
+//     只画在同一轨道上全局相邻的片段之间；片段表“轨道”下拉框与
+//     按住片段块身上下拖到另一行都能跨轨移动（发 move_clip_to_track
+//     命令，可撤销；带转场且邻片不在目标轨时拒绝）；总时长只计主轨，
+//     叠加轨不拉长总时长；旧单轨文件默认落主轨 v1。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
 
 import "./style.css";
 import {
+  DEFAULT_TRACK_ID,
   SAMPLE_TIMELINE,
   TRANSITION_TYPES,
   defaultClipDuration,
@@ -100,11 +107,13 @@ import {
   formatSecsNum,
   formatSecsShort,
   isValidTransitionType,
+  mainTrackId,
   parseTimeline,
   scaleSubtitles,
   serializeTimeline,
   shiftSubtitles,
   totalDuration,
+  trackLabel,
   validateLocally,
 } from "./timeline";
 import type {
@@ -345,6 +354,13 @@ let dragState: {
   startDuration: number;
   pointerId: number;
 } | null = null;
+/** 跨轨拖拽：按住片段块身上下拖到另一行轨道，松手时调
+ *  move_clip_to_track；只点住不换行时什么都不做。 */
+let moveDragState: {
+  index: number;
+  pointerId: number;
+  targetTrack: string | null;
+} | null = null;
 let previewTimer: number | undefined;
 let previewIndex = 0;
 let previewPlaying = false;
@@ -509,7 +525,7 @@ function renderShell(): void {
             <div class="table-wrap">
               <table>
                 <thead>
-                  <tr><th style="width:44px">序号</th><th>素材</th><th style="width:100px">时长（秒）</th><th>字幕 caption</th><th style="width:280px">操作</th></tr>
+                  <tr><th style="width:44px">序号</th><th>素材</th><th style="width:100px">时长（秒）</th><th style="width:110px">轨道</th><th>字幕 caption</th><th style="width:280px">操作</th></tr>
                 </thead>
                 <tbody id="clip-rows"></tbody>
               </table>
@@ -591,8 +607,8 @@ function renderShell(): void {
 
         <footer class="timeline-dock">
           <section class="card" id="track-card" hidden>
-            <h2>时间轴（拖拽改时长）</h2>
-            <p class="note">拖动片段右侧边缘改时长（48px = 1 秒，最短 0.1 秒），松手后自动重校验；表格里的时长输入框同步更新。</p>
+            <h2>时间轴（多轨道，可跨轨移动）</h2>
+            <p class="note">每条轨道一行：拖动片段右侧边缘改时长（48px = 1 秒，最短 0.1 秒），按住片段块身上下拖到另一行可跨轨移动；片段表里的“轨道”下拉框也能换轨。带转场的片段跨轨前要先去掉相邻转场。</p>
             <div class="track-scroll"><div class="track" id="track"></div></div>
           </section>
         </footer>
@@ -608,7 +624,7 @@ function renderMeta(): void {
   el<HTMLSelectElement>("aspect-select").value = timeline.aspect;
   el<HTMLInputElement>("fps-input").value = String(timeline.fps);
   el("meta-summary").textContent =
-    `${timeline.clips.length} 个片段 · ${timeline.transitions.length} 个转场 · ` +
+    `${timeline.clips.length} 个片段 · ${timeline.tracks.length} 条轨道 · ${timeline.transitions.length} 个转场 · ` +
     `${timeline.subtitles.length} 条字幕 · ` +
     (timeline.bgm ? `BGM：${fileNameOf(timeline.bgm.src)}（音量 ${timeline.bgm.volume}）` : "无 BGM");
   renderExtraSummary();
@@ -890,6 +906,13 @@ function diffTimelineCommands(before: Timeline, after: Timeline): unknown[] | nu
     if (clip.duration !== next.duration) {
       commands.push({ op: "set_clip_duration", index: i, duration: next.duration });
     }
+    if ((clip.track ?? DEFAULT_TRACK_ID) !== (next.track ?? DEFAULT_TRACK_ID)) {
+      commands.push({
+        op: "move_clip_to_track",
+        index: i,
+        track: next.track ?? DEFAULT_TRACK_ID,
+      });
+    }
     if ((clip.caption ?? null) !== (next.caption ?? null)) {
       commands.push({
         op: "set_clip_caption",
@@ -968,7 +991,7 @@ function renderClips(): void {
   const body = el("clip-rows");
   const clips = timeline.clips;
   if (clips.length === 0) {
-    body.innerHTML = `<tr><td colspan="5" class="empty">暂无片段</td></tr>`;
+    body.innerHTML = `<tr><td colspan="6" class="empty">暂无片段</td></tr>`;
     return;
   }
   body.innerHTML = clips
@@ -978,6 +1001,7 @@ function renderClips(): void {
         <td><span class="src" title="${esc(c.src)}">${esc(fileNameOf(c.src))}</span></td>
         <td><input type="number" min="0.1" step="0.001" value="${formatSecsNum(c.duration)}"
              data-clip="${i}" data-field="duration" aria-label="片段 ${i + 1} 时长" /></td>
+        <td><select data-clip-track="${i}" aria-label="片段 ${i + 1} 轨道">${trackOptions(c.track ?? DEFAULT_TRACK_ID)}</select></td>
         <td><input type="text" value="${esc(c.caption ?? "")}"
              data-clip="${i}" data-field="caption" placeholder="无字幕"
              aria-label="片段 ${i + 1} 字幕" /></td>
@@ -985,6 +1009,27 @@ function renderClips(): void {
       </tr>`,
     )
     .join("");
+}
+
+/** 片段行“轨道”下拉框的选项：每条轨道一项；片段落在未知轨道
+ *  id 上时多渲染一项原值并选中，值不丢、校验会报错提示
+ *  （与转场类型下拉框的未知值处理同一模式）。 */
+function trackOptions(currentTrackId: string): string {
+  if (!timeline) return "";
+  const t = timeline;
+  const known = t.tracks.some((tr) => tr.id === currentTrackId);
+  const unknown = !known
+    ? `<option value="${esc(currentTrackId)}" selected>未知轨道：${esc(currentTrackId)}</option>`
+    : "";
+  return (
+    unknown +
+    t.tracks
+      .map(
+        (tr) =>
+          `<option value="${esc(tr.id)}"${tr.id === currentTrackId ? " selected" : ""}>${esc(trackLabel(t, tr))}</option>`,
+      )
+      .join("")
+  );
 }
 
 function renderSubtitles(): void {
@@ -1110,26 +1155,145 @@ function renderTrack(): void {
     track.innerHTML = "";
     return;
   }
-  const parts: string[] = [];
+  // 片段按 track 分组；轨道按 tracks 顺序各成一行，未知轨道 id
+  // 的片段单独成行（校验会报错，这里不丢显示）。
+  const byTrack = new Map<string, number[]>();
   t.clips.forEach((c, i) => {
-    const w = Math.max(24, c.duration * PX_PER_SEC);
-    const invalid = !Number.isFinite(c.duration) || c.duration <= 0;
-    const cap = (c.caption ?? "").trim() || fileNameOf(c.src);
-    parts.push(
-      `<div class="clip-block${invalid ? " invalid" : ""}" style="width:${w}px" data-track-clip="${i}" title="${esc(fileNameOf(c.src))}">` +
-        `<span>${esc(cap)}</span>` +
-        `<span class="clip-dur" data-track-dur="${i}">${formatSecsShort(c.duration)}</span>` +
-        `<div class="clip-handle" data-handle="${i}" title="拖动改时长"></div>` +
-        `</div>`,
-    );
-    if (i < t.transitions.length) {
-      const tr = t.transitions[i];
-      parts.push(
-        `<div class="transition-mark" title="转场 ${esc(tr.type)}">${esc(tr.type)}<br>${formatSecsShort(tr.duration)}</div>`,
-      );
-    }
+    const id = c.track ?? DEFAULT_TRACK_ID;
+    const list = byTrack.get(id) ?? [];
+    list.push(i);
+    byTrack.set(id, list);
   });
-  track.innerHTML = parts.join("");
+  const lanes: { id: string; head: string; indices: number[] }[] = t.tracks.map((tr) => ({
+    id: tr.id,
+    head: trackLabel(t, tr),
+    indices: byTrack.get(tr.id) ?? [],
+  }));
+  for (const [id, indices] of byTrack) {
+    if (!t.tracks.some((tr) => tr.id === id)) {
+      lanes.push({ id, head: `未知轨道 ${id}`, indices });
+    }
+  }
+  track.innerHTML = lanes
+    .map((lane) => {
+      const parts: string[] = [];
+      lane.indices.forEach((i, j) => {
+        const c = t.clips[i];
+        const w = Math.max(24, c.duration * PX_PER_SEC);
+        const invalid = !Number.isFinite(c.duration) || c.duration <= 0;
+        const cap = (c.caption ?? "").trim() || fileNameOf(c.src);
+        parts.push(
+          `<div class="clip-block${invalid ? " invalid" : ""}" style="width:${w}px" data-track-clip="${i}" title="${esc(fileNameOf(c.src))}">` +
+            `<span>${esc(cap)}</span>` +
+            `<span class="clip-dur" data-track-dur="${i}">${formatSecsShort(c.duration)}</span>` +
+            `<div class="clip-handle" data-handle="${i}" title="拖动改时长"></div>` +
+            `</div>`,
+        );
+        // 转场只画在同一轨道上全局相邻的两个片段之间。
+        const next = lane.indices[j + 1];
+        if (next === i + 1 && i < t.transitions.length) {
+          const tr = t.transitions[i];
+          parts.push(
+            `<div class="transition-mark" title="转场 ${esc(tr.type)}">${esc(tr.type)}<br>${formatSecsShort(tr.duration)}</div>`,
+          );
+        }
+      });
+      const empty =
+        parts.length === 0 ? `<div class="lane-empty">空轨道，把片段拖到这里</div>` : "";
+      return `<div class="track-lane" data-lane="${esc(lane.id)}"><div class="track-lane-head">${esc(lane.head)}</div><div class="track-lane-clips">${parts.join("")}${empty}</div></div>`;
+    })
+    .join("");
+}
+
+/** 把第 index（0 起）个片段移到轨道 trackId：
+ *  Tauri 应用内发 move_clip_to_track 命令走后端 History（可撤销；
+ *  带转场且邻片不在目标轨时后端拒绝）；浏览器预览下走本地快照栈，
+ *  同样先拦住会让转场跨轨的移动。移到当前轨道是无操作。 */
+async function moveClipToTrack(index: number, trackId: string): Promise<void> {
+  if (!timeline) return;
+  const clip = timeline.clips[index];
+  if (!clip) return;
+  if ((clip.track ?? DEFAULT_TRACK_ID) === trackId) return;
+  const outcome = await applyTimelineCommand({
+    op: "move_clip_to_track",
+    index,
+    track: trackId,
+  });
+  if (outcome.status === "applied" || outcome.status === "stale") return;
+  if (outcome.status === "rejected") {
+    showEditRejection(outcome.error);
+    renderClips();
+    renderTrack();
+    return;
+  }
+  const t = timeline;
+  if (!t.tracks.some((tr) => tr.id === trackId)) {
+    showEditRejection(`轨道 ${trackId} 不存在。`);
+    renderClips();
+    renderTrack();
+    return;
+  }
+  // 本地降级也要守住后端同一条规则：移动后仍与邻片相连的转场
+  // 不能跨轨（邻片已在目标轨上时不拦，与后端 validate 一致）。
+  const blocked = [index - 1, index + 1].some((n) => {
+    if (n < 0 || n >= t.clips.length) return false;
+    const trIdx = Math.min(index, n);
+    return (
+      trIdx < t.transitions.length &&
+      (t.clips[n].track ?? DEFAULT_TRACK_ID) !== trackId
+    );
+  });
+  if (blocked) {
+    showEditRejection(`第 ${index + 1} 个片段带有转场，跨轨前请先去掉相邻转场。`);
+    renderClips();
+    renderTrack();
+    return;
+  }
+  pushUndo();
+  clip.track = trackId;
+  renderClips();
+  renderMeta();
+  renderTrack();
+  scheduleValidation();
+}
+
+/** 指针纵坐标落在第几行轨道上（跨轨拖拽用；用各行矩形判断，
+ *  不用 elementFromPoint——拖拽时指针捕获在片段块上）。 */
+function laneIdAtPoint(clientY: number): string | null {
+  const lanes = document.querySelectorAll("[data-lane]");
+  for (const lane of lanes) {
+    const rect = (lane as HTMLElement).getBoundingClientRect();
+    if (clientY >= rect.top && clientY <= rect.bottom) {
+      return (lane as HTMLElement).dataset.lane ?? null;
+    }
+  }
+  return null;
+}
+
+function onMoveDragMove(e: PointerEvent): void {
+  const state = moveDragState;
+  if (!state || !timeline) return;
+  const current = timeline.clips[state.index]?.track ?? DEFAULT_TRACK_ID;
+  const target = laneIdAtPoint(e.clientY);
+  state.targetTrack = target;
+  // 只高亮“换了轨”的目标行，当前行不高亮。
+  document.querySelectorAll("[data-lane]").forEach((lane) => {
+    (lane as HTMLElement).classList.toggle(
+      "drag-target",
+      (lane as HTMLElement).dataset.lane === target && target !== current,
+    );
+  });
+}
+
+async function endMoveDrag(): Promise<void> {
+  const state = moveDragState;
+  if (!state) return;
+  moveDragState = null;
+  document.querySelectorAll("[data-lane]").forEach((lane) => {
+    (lane as HTMLElement).classList.remove("drag-target");
+  });
+  if (!state.targetTrack) return;
+  await moveClipToTrack(state.index, state.targetTrack);
 }
 
 function onDragMove(e: PointerEvent): void {
@@ -1502,7 +1666,7 @@ async function addClipToTimeline(
     return `添加片段被拒绝：${outcome.error}`;
   }
   pushUndo();
-  timeline.clips.push({ src, duration, caption: null });
+  timeline.clips.push({ src, duration, track: mainTrackId(timeline), caption: null });
   renderClips();
   renderMeta();
   renderTrack();
@@ -2408,6 +2572,18 @@ function wireEvents(): void {
     scheduleValidation();
   });
 
+  // 片段轨道选择（事件委托）：下拉框改轨道是离散操作，发
+  // move_clip_to_track 命令（可 Ctrl+Z）；带转场且邻片不在
+  // 目标轨时后端/本地都会拒绝并提示，不改时间线。
+  el("clip-rows").addEventListener("change", (e) => {
+    if (!timeline) return;
+    const select = e.target as HTMLSelectElement;
+    const idx = Number(select.dataset.clipTrack);
+    if (!Number.isInteger(idx) || !timeline.clips[idx]) return;
+    if (!select.value) return;
+    void moveClipToTrack(idx, select.value);
+  });
+
   // 转场类型选择（事件委托）：下拉框改类型是离散操作，发
   // set_transition_type 命令（可 Ctrl+Z）；只改类型不改时长，
   // 总时长不变，刷新轨道标记、摘要并触发重校验。
@@ -2500,23 +2676,36 @@ function wireEvents(): void {
   el("shift-subtitles-back-btn").addEventListener("click", () => void shiftAllSubtitles(-1));
   el("shift-subtitles-forward-btn").addEventListener("click", () => void shiftAllSubtitles(1));
 
-  // 轨道拖拽：按住片段右边缘拖动改时长。
+  // 轨道拖拽：按住片段右边缘拖动改时长；按住片段块身上下拖动跨轨移动。
   el("track").addEventListener("pointerdown", (e) => {
     if (!timeline) return;
     const handle = (e.target as HTMLElement).closest("[data-handle]") as HTMLElement | null;
-    if (!handle) return;
-    const idx = Number(handle.dataset.handle);
-    const clip = timeline.clips[idx];
-    if (!clip) return;
-    // 拖拽开始时拍快照（拖前状态）；松手时若时长真变了才进栈。
-    dragSnapshot = snapshotTimeline();
-    dragState = { index: idx, startX: e.clientX, startDuration: clip.duration, pointerId: e.pointerId };
-    handle.setPointerCapture(e.pointerId);
+    if (handle) {
+      const idx = Number(handle.dataset.handle);
+      const clip = timeline.clips[idx];
+      if (!clip) return;
+      // 拖拽开始时拍快照（拖前状态）；松手时若时长真变了才进栈。
+      dragSnapshot = snapshotTimeline();
+      dragState = { index: idx, startX: e.clientX, startDuration: clip.duration, pointerId: e.pointerId };
+      handle.setPointerCapture(e.pointerId);
+      e.preventDefault();
+      return;
+    }
+    const block = (e.target as HTMLElement).closest("[data-track-clip]") as HTMLElement | null;
+    if (!block) return;
+    const idx = Number(block.dataset.trackClip);
+    if (!Number.isInteger(idx) || !timeline.clips[idx]) return;
+    // 只点住不换行时松手什么都不做（endMoveDrag 里 targetTrack 为空即返回）。
+    moveDragState = { index: idx, pointerId: e.pointerId, targetTrack: null };
+    block.setPointerCapture(e.pointerId);
     e.preventDefault();
   });
   document.addEventListener("pointermove", (e) => onDragMove(e));
   document.addEventListener("pointerup", () => void endDrag());
   document.addEventListener("pointercancel", () => void endDrag());
+  document.addEventListener("pointermove", (e) => onMoveDragMove(e));
+  document.addEventListener("pointerup", () => void endMoveDrag());
+  document.addEventListener("pointercancel", () => void endMoveDrag());
 
   // BGM 选择：点曲目设为时间线 bgm，改音量、移除都自动重校验。
   el("bgm-tracks").addEventListener("click", (e) => {

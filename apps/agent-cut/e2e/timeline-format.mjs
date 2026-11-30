@@ -26,6 +26,13 @@
 // 18. defaultClipDuration 按毫秒取整：probe 0.7512 → 0.751（不再抹成 0.8）；
 // 19. 校验报错文案说 0.75 不说 0.8（转场等于相邻片段时长时）；
 // 20. shot_list 用短格式写 0.75s（不再写 0.8s）。
+// 21. 双轨文件解析：tracks 与每片段 track 保留，序列化往返不变；
+//     主轨是第一条 video 轨。
+// 22. 旧文件（无 tracks、无 clip track）迁移到主轨 v1。
+// 23. 总时长只计主轨：叠加轨片段不拉长总时长；主轨间转场重叠仍扣除；
+//     跨轨转场不参与主轨重叠扣除。
+// 24. 校验：跨轨转场拒绝、片段轨道不存在拒绝、轨道 id 重复拒绝、
+//     轨道类型非法时解析抛错。
 
 import assert from "node:assert/strict";
 import {
@@ -35,6 +42,7 @@ import {
   formatSecs,
   formatSecsNum,
   formatSecsShort,
+  mainTrackId,
   parseTimeline,
   scaleSubtitles,
   serializeTimeline,
@@ -283,4 +291,119 @@ check("shot_list 用短格式写 0.75s", () => {
   assert.match(v.shot_list[0], /\(0\.1s\)/);
 });
 
-console.log(`\n${passed}/20 timeline-format assertions passed`);
+function twoTrackTimeline() {
+  return parseTimeline({
+    title: "two-track",
+    aspect: "9:16",
+    fps: 30,
+    tracks: [
+      { id: "v1", kind: "video", name: "V1" },
+      { id: "v2", kind: "video", name: "V2" },
+    ],
+    clips: [
+      { src: "a.webp", duration: 3, track: "v1" },
+      { src: "b.webp", duration: 3, track: "v1" },
+      { src: "c.webp", duration: 10, track: "v2" },
+    ],
+    transitions: [{ type: "cross-fade", duration: 0.5 }],
+    bgm: null,
+    subtitles: [],
+  });
+}
+
+check("双轨文件解析：tracks 与每片段 track 保留，往返不变，主轨是第一条 video 轨", () => {
+  const t = twoTrackTimeline();
+  assert.equal(t.tracks.length, 2);
+  assert.equal(t.tracks[1].id, "v2");
+  assert.equal(t.tracks[1].kind, "video");
+  assert.equal(t.clips[2].track, "v2");
+  assert.equal(mainTrackId(t), "v1");
+  assert.equal(validateLocally(t).ok, true);
+  const out = JSON.parse(serializeTimeline(t));
+  assert.equal(out.tracks.length, 2);
+  assert.equal(out.clips[2].track, "v2");
+  const t2 = parseTimeline(out);
+  assert.equal(t2.tracks[1].name, "V2");
+  assert.equal(t2.clips[2].track, "v2");
+});
+
+check("旧文件（无 tracks、无 clip track）迁移到主轨 v1", () => {
+  const t = parseTimeline(structuredClone(base));
+  assert.equal(t.tracks.length, 1);
+  assert.equal(t.tracks[0].id, "v1");
+  assert.equal(t.tracks[0].kind, "video");
+  assert.equal(t.clips[0].track, "v1");
+  assert.equal(mainTrackId(t), "v1");
+  const out = JSON.parse(serializeTimeline(t));
+  assert.equal(out.tracks[0].id, "v1");
+  assert.equal(out.clips[0].track, "v1");
+});
+
+check("总时长只计主轨：叠加轨 10 秒不拉长总时长，主轨间转场重叠仍扣除", () => {
+  const t = twoTrackTimeline();
+  assert.equal(totalDuration(t), 5.5);
+  // 转场连的是主轨内相邻两片才扣：改成跨轨转场（v1→v2）就不扣。
+  const cross = parseTimeline({
+    title: "cross",
+    aspect: "9:16",
+    fps: 30,
+    tracks: [
+      { id: "v1", kind: "video", name: "V1" },
+      { id: "v2", kind: "video", name: "V2" },
+    ],
+    clips: [
+      { src: "a.webp", duration: 3, track: "v1" },
+      { src: "c.webp", duration: 10, track: "v2" },
+      { src: "b.webp", duration: 3, track: "v1" },
+    ],
+    transitions: [{ type: "cross-fade", duration: 0.5 }],
+    bgm: null,
+    subtitles: [],
+  });
+  assert.equal(totalDuration(cross), 6);
+});
+
+check("校验：跨轨转场 / 未知轨道 / 重复轨道 id 拒绝，非法轨道类型解析抛错", () => {
+  const cross = parseTimeline({
+    title: "cross",
+    aspect: "9:16",
+    fps: 30,
+    tracks: [
+      { id: "v1", kind: "video", name: "V1" },
+      { id: "v2", kind: "video", name: "V2" },
+    ],
+    clips: [
+      { src: "a.webp", duration: 3, track: "v1" },
+      { src: "b.webp", duration: 3, track: "v2" },
+    ],
+    transitions: [{ type: "cross-fade", duration: 0.5 }],
+    bgm: null,
+    subtitles: [],
+  });
+  const v1 = validateLocally(cross);
+  assert.equal(v1.ok, false);
+  assert.match(v1.errors.join("；"), /转场 1 连接了不同轨道的片段/);
+
+  const unknown = twoTrackTimeline();
+  unknown.clips[0].track = "v9";
+  const v2 = validateLocally(unknown);
+  assert.equal(v2.ok, false);
+  assert.match(v2.errors.join("；"), /片段 1 的轨道 "v9" 不存在/);
+
+  const dup = twoTrackTimeline();
+  dup.tracks.push({ id: "v1", kind: "audio", name: "A1" });
+  const v3 = validateLocally(dup);
+  assert.equal(v3.ok, false);
+  assert.match(v3.errors.join("；"), /轨道 id "v1" 重复/);
+
+  assert.throws(
+    () =>
+      parseTimeline({
+        ...structuredClone(base),
+        tracks: [{ id: "x", kind: "3d", name: "X" }],
+      }),
+    /类型 "3d" 不支持/,
+  );
+});
+
+console.log(`\n${passed}/24 timeline-format assertions passed`);

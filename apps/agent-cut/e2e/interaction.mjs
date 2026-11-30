@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 十七件事：
+// 十九件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -72,13 +72,19 @@
 //     （≈ +0.104 秒），时长应变成 3.104 秒、总时长 10.604 秒——
 //     不再吸附到 0.1 秒网格（旧行为会变成 3.1 秒，总时长 10.6 秒）
 //     （放在转场类型测试之后）。
+// 19. 多轨道时间线：上传双轨 timeline.json（v1 主轨 3+3 秒、转场
+//     0.5 秒，v2 叠加轨 10 秒），轨道区两行、总时长只计主轨 5.5 秒；
+//     片段表“轨道”下拉框把第 3 个片段（v2，无转场）换到 v1 后总时长
+//     变成 15.5 秒、v2 行变空，撤销后回到 5.5 秒；把第 1 个片段
+//     （带转场）往下拖到 v2 行时被拒绝、总时长与轨道分布不变
+//     （放在拖拽毫秒精度测试之后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
 
 import { spawn, execSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
@@ -1091,6 +1097,107 @@ async function main() {
       "拖拽毫秒精度",
       totalAfterMsDrag === "10.604 秒" && durInput18 === "3.104",
       `总时长 10.5 秒 → ${totalAfterMsDrag}，表格时长输入框 = ${durInput18}（期望 10.604 秒 / 3.104）`,
+    );
+
+    // 19. 多轨道时间线：上传双轨 timeline.json。
+    const twoTrackFile = join(tmpdir(), "agent-cut-two-track.json");
+    writeFileSync(
+      twoTrackFile,
+      JSON.stringify({
+        "agent-cut-project": 1,
+        title: "双轨测试",
+        aspect: "9:16",
+        fps: 30,
+        tracks: [
+          { id: "v1", kind: "video", name: "V1" },
+          { id: "v2", kind: "video", name: "V2" },
+        ],
+        clips: [
+          { src: "a.webp", duration: 3, track: "v1", caption: "主轨1" },
+          { src: "b.webp", duration: 3, track: "v1", caption: "主轨2" },
+          { src: "c.webp", duration: 10, track: "v2", caption: "叠加" },
+        ],
+        transitions: [{ type: "cross-fade", duration: 0.5 }],
+        bgm: null,
+        subtitles: [],
+      }),
+    );
+    const fileInput = await page.$("#file-input");
+    await fileInput.uploadFile(twoTrackFile);
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "5.5 秒",
+      { timeout: 5000 },
+    );
+    const laneIds = await page.$$eval("[data-lane]", (els) => els.map((e) => e.dataset.lane));
+    const laneHeads = await page.$$eval(".track-lane-head", (els) => els.map((e) => e.textContent));
+    const laneCounts = await page.$$eval("[data-lane]", (els) =>
+      els.map((e) => e.querySelectorAll("[data-track-clip]").length),
+    );
+    record(
+      "多轨道：双轨加载后两行、总时长只计主轨",
+      laneIds.join(",") === "v1,v2" &&
+        laneHeads[0].includes("V1") &&
+        laneHeads[0].includes("主轨") &&
+        laneHeads[1].includes("V2") &&
+        laneCounts.join(",") === "2,1",
+      `轨道行：${laneIds.join(",")}（${laneHeads.join(" / ")}），每行片段数：${laneCounts.join(",")}，总时长 5.5 秒（v2 的 10 秒不计入）`,
+    );
+
+    // 下拉框把第 3 个片段（v2，无转场）换到 v1：总时长 5.5 → 15.5 秒。
+    await page.select('select[data-clip-track="2"]', "v1");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "15.5 秒",
+      { timeout: 5000 },
+    );
+    const laneCountsAfterMove = await page.$$eval("[data-lane]", (els) =>
+      els.map((e) => e.querySelectorAll("[data-track-clip]").length),
+    );
+    const emptyHint = await page.$eval('[data-lane="v2"] .lane-empty', (e) => e.textContent);
+    record(
+      "多轨道：下拉框跨轨移动",
+      laneCountsAfterMove.join(",") === "3,0" && emptyHint.includes("空轨道"),
+      `换轨后每行片段数：${laneCountsAfterMove.join(",")}，总时长 15.5 秒，v2 行显示“${emptyHint}”`,
+    );
+
+    // 撤销回到双轨状态。
+    await page.click("#undo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "5.5 秒",
+      { timeout: 5000 },
+    );
+    const laneCountsAfterUndo = await page.$$eval("[data-lane]", (els) =>
+      els.map((e) => e.querySelectorAll("[data-track-clip]").length),
+    );
+    record(
+      "多轨道：跨轨移动可撤销",
+      laneCountsAfterUndo.join(",") === "2,1",
+      `撤销后每行片段数：${laneCountsAfterUndo.join(",")}，总时长回到 5.5 秒`,
+    );
+
+    // 拖拽第 1 个片段（带转场）到 v2 行：应被拒绝，分布与总时长不变。
+    const block0 = await page.$('[data-track-clip="0"]');
+    await block0.scrollIntoView();
+    const box0 = await block0.boundingBox();
+    const laneV2 = await page.$('[data-lane="v2"]');
+    await laneV2.scrollIntoView();
+    const boxV2 = await laneV2.boundingBox();
+    await page.mouse.move(box0.x + box0.width / 2, box0.y + box0.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(boxV2.x + boxV2.width / 2, boxV2.y + boxV2.height / 2, { steps: 12 });
+    await page.mouse.up();
+    await sleep(700);
+    const loadMsgAfterDrag = await page.$eval("#load-msg", (e) => e.textContent);
+    const totalAfterReject = await page.$eval("#total-duration", (e) => e.textContent);
+    const laneCountsAfterReject = await page.$$eval("[data-lane]", (els) =>
+      els.map((e) => e.querySelectorAll("[data-track-clip]").length),
+    );
+    record(
+      "多轨道：带转场的片段拖拽跨轨被拒绝",
+      loadMsgAfterDrag.includes("被拒绝") &&
+        loadMsgAfterDrag.includes("转场") &&
+        totalAfterReject === "5.5 秒" &&
+        laneCountsAfterReject.join(",") === "2,1",
+      `提示：“${loadMsgAfterDrag}”，总时长仍 ${totalAfterReject}，每行片段数仍 ${laneCountsAfterReject.join(",")}`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});

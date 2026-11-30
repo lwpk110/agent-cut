@@ -1,7 +1,15 @@
 // Timeline JSON 格式（与后端 Rust 结构、Python 原型保持一致，字段名不改）：
-// { "agent-cut-project": 1, title, aspect, fps, clips[{src, duration, caption}],
+// { "agent-cut-project": 1, title, aspect, fps,
+//   tracks[{id, kind, name, visible, muted}],
+//   clips[{src, duration, track, caption}],
 //   transitions[{type, duration}], bgm{src, volume} | null,
 //   subtitles[{start, end, text}] }
+//
+// 多轨道（P1-3）：时间线有一组轨道（video / audio / title），
+// 每个片段写明所在轨道 id。旧文件没有 tracks 时默认一条主视频轨
+// （"v1"，名 "V1"），片段没有 track 时默认落主轨；总时长只计主轨
+// （第一条 video 轨，否则第一条轨道），叠加轨不拉长总时长；转场
+// 只能连同一轨道上相邻的两个片段，跨轨转场校验拒绝。
 //
 // 格式版本：顶层 `"agent-cut-project"` 是项目文件格式版本，当前为 1。
 // 旧文件缺失该字段时按版本 1 加载；版本号不是 1 时加载直接报错拒绝
@@ -14,9 +22,57 @@
 /** 当前项目文件格式版本（timeline.json 顶层 "agent-cut-project"）。 */
 export const PROJECT_FORMAT_VERSION = 1;
 
+/** 默认（主）视频轨道 id。旧单轨文件没有 tracks、片段没有
+ *  track 时都落到这条轨道（与后端 Rust `DEFAULT_TRACK_ID` 一致）。 */
+export const DEFAULT_TRACK_ID = "v1";
+
+/** 轨道类型（与后端 Rust `TrackKind` 同步）：video 视频轨、
+ *  audio 音频轨、title 标题轨。其他字符串解析时报错拒绝。 */
+export type TrackKind = "video" | "audio" | "title";
+
+export function isValidTrackKind(k: string): k is TrackKind {
+  return k === "video" || k === "audio" || k === "title";
+}
+
+export interface Track {
+  id: string;
+  kind: TrackKind;
+  name?: string;
+  visible?: boolean;
+  muted?: boolean;
+}
+
+/** 默认主轨：旧单轨文件迁移到的那条轨道。 */
+export function defaultMainTrack(): Track {
+  return { id: DEFAULT_TRACK_ID, kind: "video", name: "V1", visible: true, muted: false };
+}
+
+/** 主轨 id：第一条 video 轨，否则第一条轨道，再否则默认 id
+ *  （与后端 Rust `main_track_id()` 同规则）。 */
+export function mainTrackId(t: Timeline): string {
+  return (
+    t.tracks.find((tr) => tr.kind === "video")?.id ??
+    t.tracks[0]?.id ??
+    DEFAULT_TRACK_ID
+  );
+}
+
+/** 轨道类型中文名（轨道区表头用）。 */
+export function trackKindLabel(kind: TrackKind): string {
+  return kind === "video" ? "视频" : kind === "audio" ? "音频" : "标题";
+}
+
+/** 轨道显示名：有 name 用 name，否则用 id；主轨后标“（主轨）”。 */
+export function trackLabel(t: Timeline, tr: Track): string {
+  const name = (tr.name ?? "").trim() || tr.id;
+  return `${name} · ${trackKindLabel(tr.kind)}${tr.id === mainTrackId(t) ? "（主轨）" : ""}`;
+}
+
 export interface Clip {
   src: string;
   duration: number;
+  /** 所在轨道 id（缺失时默认主轨 "v1"；须是 tracks 里已有的 id）。 */
+  track: string;
   caption?: string | null;
   /** 未知 clip 字段，解析时收进、序列化时原样写回。 */
   extra?: Record<string, unknown>;
@@ -70,6 +126,8 @@ export interface Timeline {
   title: string;
   aspect: "9:16" | "16:9";
   fps: number;
+  /** 轨道（至少一条；旧文件缺失时默认一条主视频轨）。 */
+  tracks: Track[];
   clips: Clip[];
   transitions: Transition[];
   bgm: Bgm | null;
@@ -145,14 +203,26 @@ export function formatSecsNum(secs: number): string {
 }
 
 /** 总时长（秒），与后端 Rust 的 total_duration() 公式一致：
- *  clips 之和减去转场重叠（每个转场最多计 1000 毫秒，只计前 n-1 个）。
- *  求和在整数毫秒域内做，返回值是毫秒 / 1000（0.1+0.2+0.3 这类
+ *  只计主轨片段之和，减去连接两个主轨片段的转场重叠（每个
+ *  转场最多计 1000 毫秒）；叠加轨片段不拉长总时长。求和在
+ *  整数毫秒域内做，返回值是毫秒 / 1000（0.1+0.2+0.3 这类
  *  组合不再漂成 0.6000000000000001）。 */
 export function totalDuration(t: Timeline): number {
-  const sumMs = t.clips.reduce((acc, c) => acc + secsToMs(Number(c.duration) || 0), 0);
-  const overlapMs = t.transitions
-    .slice(0, Math.max(0, t.clips.length - 1))
-    .reduce((acc, tr) => acc + Math.min(secsToMs(Number(tr.duration) || 0), 1000), 0);
+  const main = mainTrackId(t);
+  const onMain = (c: Clip): boolean => (c.track ?? DEFAULT_TRACK_ID) === main;
+  const sumMs = t.clips
+    .filter(onMain)
+    .reduce((acc, c) => acc + secsToMs(Number(c.duration) || 0), 0);
+  let overlapMs = 0;
+  t.transitions.forEach((tr, i) => {
+    if (
+      i + 1 < t.clips.length &&
+      onMain(t.clips[i]) &&
+      onMain(t.clips[i + 1])
+    ) {
+      overlapMs += Math.min(secsToMs(Number(tr.duration) || 0), 1000);
+    }
+  });
   return msToSecs(Math.max(0, sumMs - overlapMs));
 }
 
@@ -284,10 +354,27 @@ export function validateLocally(t: Timeline): ValidationResult {
   const errors: string[] = [];
   if (!t.fps || t.fps <= 0) errors.push(`fps 必须大于 0，当前 ${t.fps}`);
   if (t.clips.length === 0) errors.push("timeline 没有片段（clips 为空）");
+  const trackIds = new Set<string>();
+  t.tracks.forEach((tr, i) => {
+    if (!tr.id) {
+      errors.push(`轨道 ${i + 1} 的 id 为空`);
+    } else if (trackIds.has(tr.id)) {
+      errors.push(`轨道 id "${tr.id}" 重复`);
+    } else {
+      trackIds.add(tr.id);
+    }
+    if (!isValidTrackKind(tr.kind)) {
+      errors.push(`轨道 ${i + 1}（${tr.id || "?" }）的类型 "${tr.kind}" 不支持（可选：video、audio、title）`);
+    }
+  });
   t.clips.forEach((c, i) => {
     if (!c.src || !c.src.trim()) errors.push(`片段 ${i + 1} 的 src 为空`);
     if (!Number.isFinite(c.duration) || c.duration <= 0) {
       errors.push(`片段 ${i + 1} 的时长必须大于 0，当前 ${Number.isFinite(c.duration) ? formatSecs(c.duration) : c.duration}`);
+    }
+    const trackId = c.track ?? DEFAULT_TRACK_ID;
+    if (!trackIds.has(trackId)) {
+      errors.push(`片段 ${i + 1} 的轨道 "${trackId}" 不存在`);
     }
   });
   t.transitions.forEach((tr, i) => {
@@ -299,9 +386,15 @@ export function validateLocally(t: Timeline): ValidationResult {
     if (!Number.isFinite(tr.duration) || tr.duration <= 0) {
       errors.push(`转场 ${i + 1} 的时长必须大于 0，当前 ${Number.isFinite(tr.duration) ? formatSecs(tr.duration) : tr.duration}`);
     } else if (i + 1 < t.clips.length) {
-      const limit = Math.min(t.clips[i].duration, t.clips[i + 1].duration);
-      if (tr.duration >= limit) {
-        errors.push(`转场 ${i + 1} 的时长 ${formatSecs(tr.duration)} 必须小于相邻片段时长（${formatSecs(limit)}）`);
+      const a = t.clips[i].track ?? DEFAULT_TRACK_ID;
+      const b = t.clips[i + 1].track ?? DEFAULT_TRACK_ID;
+      if (a !== b) {
+        errors.push(`转场 ${i + 1} 连接了不同轨道的片段（${a} → ${b}），请先去掉转场再跨轨移动`);
+      } else {
+        const limit = Math.min(t.clips[i].duration, t.clips[i + 1].duration);
+        if (tr.duration >= limit) {
+          errors.push(`转场 ${i + 1} 的时长 ${formatSecs(tr.duration)} 必须小于相邻片段时长（${formatSecs(limit)}）`);
+        }
       }
     }
   });
@@ -341,8 +434,9 @@ export function validateLocally(t: Timeline): ValidationResult {
 
 /** 宽容解析：bgm 数组取第一项；缺失的可选字段补默认值；不改字段名。
  *  版本：缺失 "agent-cut-project" 时按版本 1 加载；版本号不是 1 时
- *  抛错拒绝（请升级应用后再打开）。未知顶层字段与未知 clip 字段收进
- *  `extra`，序列化时原样写回。 */
+ *  抛错拒绝（请升级应用后再打开）。轨道：缺失 tracks 时默认一条
+ *  主视频轨，片段缺失 track 时默认落主轨；轨道类型非法时抛错拒绝。
+ *  未知顶层字段与未知 clip 字段收进 `extra`，序列化时原样写回。 */
 export function parseTimeline(raw: unknown): Timeline {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new Error("timeline.json 顶层必须是一个对象");
@@ -361,6 +455,31 @@ export function parseTimeline(raw: unknown): Timeline {
   const transitions = Array.isArray(obj.transitions) ? obj.transitions : [];
   const subtitles = Array.isArray(obj.subtitles) ? obj.subtitles : [];
 
+  // 轨道：缺失或空数组时默认一条主视频轨；未知类型直接报错
+  // 拒绝（与后端 serde 解析一致，不静默收进未知轨道）。
+  const rawTracks = Array.isArray(obj.tracks) ? obj.tracks : [];
+  let tracks: Track[];
+  if (rawTracks.length === 0) {
+    tracks = [defaultMainTrack()];
+  } else {
+    tracks = rawTracks.map((tr) => {
+      const t = tr as Record<string, unknown>;
+      const kind = typeof t.kind === "string" ? t.kind : "video";
+      if (!isValidTrackKind(kind)) {
+        throw new Error(
+          `轨道 "${typeof t.id === "string" ? t.id : "?"}" 的类型 "${kind}" 不支持（可选：video、audio、title）`,
+        );
+      }
+      return {
+        id: typeof t.id === "string" && t.id ? t.id : DEFAULT_TRACK_ID,
+        kind,
+        name: typeof t.name === "string" ? t.name : "",
+        visible: typeof t.visible === "boolean" ? t.visible : true,
+        muted: typeof t.muted === "boolean" ? t.muted : false,
+      };
+    });
+  }
+
   let bgm: Bgm | null = null;
   if (Array.isArray(obj.bgm)) {
     bgm = (obj.bgm[0] as Bgm | undefined) ?? null;
@@ -373,6 +492,7 @@ export function parseTimeline(raw: unknown): Timeline {
     "title",
     "aspect",
     "fps",
+    "tracks",
     "clips",
     "transitions",
     "bgm",
@@ -382,13 +502,14 @@ export function parseTimeline(raw: unknown): Timeline {
   for (const [k, v] of Object.entries(obj)) {
     if (!KNOWN_TOP.has(k)) extra[k] = v;
   }
-  const KNOWN_CLIP = new Set(["src", "duration", "caption"]);
+  const KNOWN_CLIP = new Set(["src", "duration", "track", "caption"]);
 
   return {
     "agent-cut-project": PROJECT_FORMAT_VERSION,
     title: typeof obj.title === "string" ? obj.title : "未命名时间线",
     aspect: obj.aspect === "16:9" ? "16:9" : "9:16",
     fps: typeof obj.fps === "number" ? obj.fps : 30,
+    tracks,
     clips: clips.map((c) => {
       const clip = c as Record<string, unknown>;
       const clipExtra: Record<string, unknown> = {};
@@ -398,6 +519,10 @@ export function parseTimeline(raw: unknown): Timeline {
       return {
         src: typeof clip.src === "string" ? clip.src : "",
         duration: typeof clip.duration === "number" ? clip.duration : 0,
+        track:
+          typeof clip.track === "string" && clip.track
+            ? clip.track
+            : DEFAULT_TRACK_ID,
         caption:
           typeof clip.caption === "string" ? clip.caption : undefined,
         ...(Object.keys(clipExtra).length > 0 ? { extra: clipExtra } : {}),
@@ -425,16 +550,19 @@ export function parseTimeline(raw: unknown): Timeline {
 }
 
 /** 序列化回 JSON：字段名与后端一致，bgm 写回对象或 null；
- *  顶层先写 "agent-cut-project" 版本号，未知字段（extra）原样写回。 */
+ *  顶层先写 "agent-cut-project" 版本号，轨道与每片段的 track
+ *  都写回，未知字段（extra）原样写回。 */
 export function serializeTimeline(t: Timeline): string {
   const out: Record<string, unknown> = {
     "agent-cut-project": t["agent-cut-project"],
     title: t.title,
     aspect: t.aspect,
     fps: t.fps,
+    tracks: t.tracks,
     clips: t.clips.map((c) => ({
       src: c.src,
       duration: c.duration,
+      track: c.track ?? DEFAULT_TRACK_ID,
       ...(c.caption !== undefined && c.caption !== null ? { caption: c.caption } : {}),
       ...(c.extra ?? {}),
     })),
@@ -454,25 +582,30 @@ export const SAMPLE_TIMELINE: Timeline = {
   title: "《长生纪年》第一卷推书视频（测试版，10.5 秒）",
   aspect: "9:16",
   fps: 30,
+  tracks: [defaultMainTrack()],
   clips: [
     {
       src: "/home/hatch/workspace/imagine_media/media-generation-qingxi-town-vol1-0-72368ec6-b2cd-4805-9754-394568e627ac.webp",
       duration: 3,
+      track: "v1",
       caption: "青溪雪夜",
     },
     {
       src: "/home/hatch/workspace/imagine_media/media-generation-shen-qingya-vol1-0-694693cc-8b91-4d4b-b3ed-ed52572c70f0.webp",
       duration: 3,
+      track: "v1",
       caption: "沈青崖，25 岁木匠",
     },
     {
       src: "/home/hatch/workspace/imagine_media/media-generation-su-wanqing-vol1-0-b607a15d-c809-4d4b-b3ed-ed52572c70f0.webp",
       duration: 3,
+      track: "v1",
       caption: "苏晚晴，掌心写字",
     },
     {
       src: "/home/hatch/workspace/imagine_media/media-generation-oil-lamp-scene-vol1-0-be57980b-1d33-4992-bea2-f443146d2662.webp",
       duration: 3,
+      track: "v1",
       caption: "油灯下补衣",
     },
   ],
