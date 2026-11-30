@@ -65,6 +65,7 @@ stdio 集成测试（`src/lib.rs` 末尾 + `src/server.rs`）覆盖握手、
 | `set_title` | `title` | 改标题。 |
 | `set_aspect` | `aspect` | 改画幅（`"9:16"` / `"16:9"`）。 |
 | `set_fps` | `fps` | 改帧率。 |
+| `set_gap_color` | `color` | 改空白段底色（`#RRGGBB`，`null` 恢复黑色）；非法颜色拒绝。 |
 | `set_bgm` | `src`, `volume?` | 设 BGM。 |
 | `set_bgm_volume` | `volume` | 只改 BGM 音量。 |
 | `clear_bgm` | — | 清 BGM。 |

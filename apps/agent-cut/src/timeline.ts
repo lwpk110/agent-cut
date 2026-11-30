@@ -34,6 +34,12 @@ export function isValidTrackKind(k: string): k is TrackKind {
   return k === "video" || k === "audio" || k === "title";
 }
 
+/** 空白段底色合法当且仅当是 `#RRGGBB`（与后端
+ *  `is_valid_gap_color` 同规则，PUSH-90）。 */
+export function isValidGapColor(s: string): boolean {
+  return /^#[0-9a-fA-F]{6}$/.test(s);
+}
+
 export interface Track {
   id: string;
   kind: TrackKind;
@@ -247,6 +253,9 @@ export interface Timeline {
   transitions: Transition[];
   bgm: Bgm | null;
   subtitles: Subtitle[];
+  /** 空白段底色（PUSH-90）：`#RRGGBB`，缺省（旧文件）为黑色。
+   *  与后端 Timeline.gap_color 同名字段 `gap_color` 对应。 */
+  gapColor?: string;
   /** 未知顶层字段，解析时收进、序列化时原样写回。 */
   extra?: Record<string, unknown>;
 }
@@ -554,6 +563,11 @@ export function validateLocally(t: Timeline): ValidationResult {
     }
     if (!t.bgm.src || !t.bgm.src.trim()) errors.push("bgm 的 src 为空");
   }
+  // 空白段底色（PUSH-90，后端 validate 同规则）：有值时须是
+  // `#RRGGBB`，否则渲染时 ffmpeg `color` 源会报错；缺省为黑。
+  if (t.gapColor !== undefined && t.gapColor !== null && !isValidGapColor(t.gapColor)) {
+    errors.push(`空白段底色 "${t.gapColor}" 必须是 #RRGGBB 格式（如 #1a1a2e）`);
+  }
   // 显式开始时间（PUSH-82，后端 validate 同规则；PUSH-84 起
   // 主轨也可自由落点，空隙渲染为空白段）：同轨不能重叠；
   // 转场连入的片段开始时间必须等于顺序位置（上一片段结束
@@ -683,6 +697,7 @@ export function parseTimeline(raw: unknown): Timeline {
     "transitions",
     "bgm",
     "subtitles",
+    "gap_color",
   ]);
   const extra: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
@@ -732,6 +747,7 @@ export function parseTimeline(raw: unknown): Timeline {
         text: typeof sub.text === "string" ? sub.text : "",
       };
     }),
+    gapColor: typeof obj.gap_color === "string" ? obj.gap_color : undefined,
     ...(Object.keys(extra).length > 0 ? { extra } : {}),
   };
 }
@@ -757,6 +773,9 @@ export function serializeTimeline(t: Timeline): string {
     transitions: t.transitions,
     bgm: t.bgm,
     subtitles: t.subtitles,
+    ...(t.gapColor !== undefined && t.gapColor !== null
+      ? { gap_color: t.gapColor }
+      : {}),
     ...(t.extra ?? {}),
   };
   return JSON.stringify(out, null, 2);

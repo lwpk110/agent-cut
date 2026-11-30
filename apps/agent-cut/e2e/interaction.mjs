@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 二十三件事：
+// 二十四件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -98,6 +98,9 @@
 //     带转场的第 1 个片段往下拖到 v2 行时幽灵块变红虚线框，松手
 //     被拒绝、分布与总时长不变；只挪 2px 时不出现幽灵块。
 //     （放在主轨落点拖拽测试之后、新增轨道测试之前）。
+// 24. 空白段底色：颜色选择器改成 #1a2b3c 后校验仍通过；点「恢复
+//     黑色」后选择器回到 #000000、校验通过（放在幽灵块测试之后、
+//     新增轨道测试之前）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -1458,6 +1461,37 @@ async function main() {
         ghostTinyTotal === "5.5 秒" &&
         Math.abs(ghostTinyGap) < 3,
       `拖动中幽灵块：${ghostTinyMid === null ? "无" : "有"}，松手后总时长 ${ghostTinyTotal}、块前空白 ${ghostTinyGap.toFixed(1)}px`,
+    );
+
+    // 24. 空白段底色（PUSH-90）：颜色选择器改成 #1a2b3c 后校验
+    //     仍通过；点「恢复黑色」后选择器回到 #000000、校验通过。
+    await page.$eval("#gap-color-input", (e) => {
+      const input = e;
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(input, "#1a2b3c");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#validate-result")?.textContent?.includes("校验通过"),
+      { timeout: 5000 },
+    );
+    const gapColorAfterSet = await page.$eval("#gap-color-input", (e) => e.value);
+    const validationAfterGapSet = await page.$eval("#validate-result", (e) => e.textContent);
+    await page.click("#gap-color-clear-btn");
+    await sleep(600);
+    const gapColorAfterClear = await page.$eval("#gap-color-input", (e) => e.value);
+    const validationAfterGapClear = await page.$eval("#validate-result", (e) => e.textContent);
+    record(
+      "空白段底色：选色 #1a2b3c 后校验通过、恢复黑色后回到 #000000",
+      gapColorAfterSet === "#1a2b3c" &&
+        validationAfterGapSet.includes("校验通过") &&
+        gapColorAfterClear === "#000000" &&
+        validationAfterGapClear.includes("校验通过"),
+      `选色后输入框 ${gapColorAfterSet}、${validationAfterGapSet.slice(0, 20)}；恢复后输入框 ${gapColorAfterClear}、${validationAfterGapClear.slice(0, 20)}`,
     );
 
     // 20. 新增轨道入口：点「＋ 新增轨道」多一行空视频轨 v3，

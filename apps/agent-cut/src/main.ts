@@ -1,6 +1,6 @@
 // agent-cut 时间轴前端（深色编辑器布局）。
 //
-// 做二十三件事：
+// 做二十四件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
@@ -115,6 +115,10 @@
 //     时幽灵块用点状边框、文案带“· 新轨道”；带转场等会被拒绝的落
 //     点幽灵块变红虚线框；4px 以内的点按、无操作落点、指针移出轨道
 //     行时不显示；松手或取消即移除，不进撤销栈。
+// 24. 空白段底色（前端）：时间线信息区有颜色选择器，改后即时写
+//     timeline.gapColor（#RRGGBB，浏览器 color 输入恒合法）、触发
+//     重校验；点「恢复黑色」清掉 gapColor，缺省仍是黑色；保存时
+//     serializeTimeline 把它写回 gap_color 字段。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -532,6 +536,13 @@ function renderShell(): void {
                 <input id="fps-input" type="number" min="1" step="1" />
               </div>
               <div>
+                <label for="gap-color-input">空白段底色</label>
+                <div class="row">
+                  <input id="gap-color-input" type="color" value="#000000" aria-label="空白段底色" />
+                  <button id="gap-color-clear-btn" type="button" class="mini">恢复黑色</button>
+                </div>
+              </div>
+              <div>
                 <label>总时长（片段之和 − 转场重叠）</label>
                 <div class="total"><span id="total-duration">—</span></div>
               </div>
@@ -665,6 +676,7 @@ function renderMeta(): void {
   el<HTMLInputElement>("title-input").value = timeline.title;
   el<HTMLSelectElement>("aspect-select").value = timeline.aspect;
   el<HTMLInputElement>("fps-input").value = String(timeline.fps);
+  el<HTMLInputElement>("gap-color-input").value = timeline.gapColor ?? "#000000";
   el("meta-summary").textContent =
     `${timeline.clips.length} 个片段 · ${timeline.tracks.length} 条轨道 · ${timeline.transitions.length} 个转场 · ` +
     `${timeline.subtitles.length} 条字幕 · ` +
@@ -2870,6 +2882,21 @@ function wireEvents(): void {
     if (!timeline) return;
     const v = Number((e.target as HTMLInputElement).value);
     if (Number.isFinite(v)) timeline.fps = Math.trunc(v);
+    scheduleValidation();
+  });
+
+  // 空白段底色（PUSH-90）：颜色选择器恒产合法 #RRGGBB，改后
+  // 即时写 timeline.gapColor 并重校验；「恢复黑色」清掉字段。
+  el<HTMLInputElement>("gap-color-input").addEventListener("input", (e) => {
+    if (!timeline) return;
+    timeline.gapColor = (e.target as HTMLInputElement).value;
+    scheduleValidation();
+  });
+
+  el("gap-color-clear-btn").addEventListener("click", () => {
+    if (!timeline) return;
+    timeline.gapColor = undefined;
+    el<HTMLInputElement>("gap-color-input").value = "#000000";
     scheduleValidation();
   });
 

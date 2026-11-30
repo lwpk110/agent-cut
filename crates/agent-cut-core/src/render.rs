@@ -19,7 +19,9 @@ use crate::timeline::{Clip, Timeline, TimelineError, TrackKind};
 /// of silently dropping it. A main-track clip with an explicit
 /// `start` leaves a gap before it (PUSH-84): the gap renders
 /// as a black `nullsrc` segment of the same size, frame rate
-/// and pixel format, joined with concat, and the total runs
+/// and pixel format — or a solid `color` segment in the
+/// timeline's `gap_color` when one is set (PUSH-90) —
+/// joined with concat, and the total runs
 /// to the last main-track window's end. The whole base is faded in/out,
 /// then each visible overlay video track paints on top in
 /// `tracks[]` order (later tracks above earlier ones) as
@@ -301,12 +303,32 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
         if start > cursor {
             let gap = start - cursor;
             let label = format!("blk{gi}");
+            // PUSH-90: a set gap color renders the blank
+            // segment with the ffmpeg `color` source
+            // (`0xRRGGBB`); unset stays the black `nullsrc`
+            // of PUSH-84. The color is validated as
+            // `#RRGGBB` by `Timeline::validate` before any
+            // plan is built, so the slice below is safe.
+            let source = match &timeline.gap_color {
+                Some(color) => format!(
+                    "color=c=0x{hex}:size={w}x{h}:duration={gap:.3}:rate={fps}",
+                    hex = &color[1..],
+                    w = w,
+                    h = h,
+                    gap = gap.to_seconds(),
+                    fps = fps,
+                ),
+                None => format!(
+                    "nullsrc=size={w}x{h}:duration={gap:.3}:rate={fps}",
+                    w = w,
+                    h = h,
+                    gap = gap.to_seconds(),
+                    fps = fps,
+                ),
+            };
             filters.push(format!(
-                "nullsrc=size={w}x{h}:duration={gap:.3}:rate={fps},format=yuv420p,setsar=1[{label}]",
-                w = w,
-                h = h,
-                gap = gap.to_seconds(),
-                fps = fps,
+                "{source},format=yuv420p,setsar=1[{label}]",
+                source = source,
                 label = label,
             ));
             segments.push((label, gap, None));
@@ -862,6 +884,7 @@ mod tests {
     fn sample() -> Timeline {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -966,6 +989,7 @@ mod tests {
     fn two_track_sample() -> Timeline {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1131,6 +1155,7 @@ mod tests {
         // bgm, no subtitles.
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1181,6 +1206,31 @@ mod tests {
         assert_eq!(joined.matches("concat=").count(), 2, "{joined}");
         assert!(!joined.contains("xfade="), "no xfade: {joined}");
         assert!(joined.contains("fade=t=out:st=4.500"));
+    }
+
+    #[test]
+    fn main_track_gap_with_color_renders_color_segment() {
+        // PUSH-90: with gap_color set, the blank segment is
+        // a solid `color` source in that hex, not a black
+        // nullsrc; without it the plan is unchanged.
+        let mut t = main_gap_sample();
+        t.clips[0].start = Some(Tick::from_seconds(1.0));
+        t.gap_color = Some("#1a2b3c".into());
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(
+            joined.contains("color=c=0x1a2b3c:size=1080x1920:duration=1.000:rate=30"),
+            "color segment: {joined}"
+        );
+        assert!(!joined.contains("nullsrc="), "no black segment: {joined}");
+        assert!(joined.contains("[blk0][v0]concat="));
+        t.gap_color = None;
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(
+            joined.contains("nullsrc=size=1080x1920:duration=1.000:rate=30"),
+            "default stays black: {joined}"
+        );
     }
 
     #[test]
@@ -1336,6 +1386,7 @@ mod tests {
         // array, not of the planner.
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1466,6 +1517,7 @@ mod tests {
         // bgm present. Total is the main track only, 2 s.
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1702,6 +1754,7 @@ mod tests {
         // 2 s.
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1909,6 +1962,7 @@ mod tests {
         // `overlay_transition_sample`).
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,

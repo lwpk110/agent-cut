@@ -46,6 +46,8 @@
 // 34. simulatePlaceClip：主轨接受落点、带显式 start（PUSH-86）。
 // 35. simulatePlaceClip：带转场 / 负落点 / 未知轨道拒绝。
 // 36. 总时长计主轨空隙：中间空隙拉长总时长，叠加轨仍不计。
+// 37. 空白段底色：gap_color 解析保留、序列化写回、缺失时不写键；
+//     validateLocally 接受 #RRGGBB、拒绝非 hex。
 
 import assert from "node:assert/strict";
 import {
@@ -674,4 +676,23 @@ check("总时长计主轨空隙：中间空隙拉长总时长，叠加轨仍不�
   assert.equal(totalDuration(t), 9);
 });
 
-console.log(`\n${passed}/36 timeline-format assertions passed`);
+check("空白段底色：解析保留、序列化写回、缺失不写键、校验 hex", () => {
+  const t = parseTimeline({ ...base, gap_color: "#1a2b3c" });
+  assert.equal(t.gapColor, "#1a2b3c");
+  assert.equal(validateLocally(t).ok, true);
+  const out = JSON.parse(serializeTimeline(t));
+  assert.equal(out.gap_color, "#1a2b3c");
+  // 往返后仍在。
+  assert.equal(parseTimeline(out).gapColor, "#1a2b3c");
+  // 缺失时不写 gap_color 键（旧文件行为不变）。
+  const plain = parseTimeline({ ...base });
+  assert.equal(plain.gapColor, undefined);
+  assert.equal("gap_color" in JSON.parse(serializeTimeline(plain)), false);
+  // 非 hex 拒绝，错误里点名该值。
+  const bad = parseTimeline({ ...base, gap_color: "red" });
+  const r = validateLocally(bad);
+  assert.equal(r.ok, false);
+  assert.match(r.errors.join(" "), /red/);
+});
+
+console.log(`\n${passed}/37 timeline-format assertions passed`);

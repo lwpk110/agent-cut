@@ -75,7 +75,8 @@
 
 ## 校验规则（`validate`，按检查顺序）
 
-1. `fps != 0`；`tracks` 非空；轨道 id 非空且唯一。
+1. `fps != 0`；`tracks` 非空；轨道 id 非空且唯一；`gap_color`
+   有值时必须是 `#RRGGBB`（PUSH-90）。
 2. `clips` 非空；每片 `src` 非空（标题轨纯文字卡除外）、
    `duration > 0`、`track` 存在。
 3. 转场：`duration > 0`；连接的两个片段必须在同一轨道；
@@ -92,15 +93,16 @@
 
 ## 空隙怎么渲染
 
-主轨片段带显式 `start`、前面留出空隙时，空隙渲染为一段黑色空白：
-`nullsrc=size=WxH:duration=空隙:rate=fps,format=yuv420p,setsar=1`，
-与裁剪后的片段同尺寸、同帧率、同像素格式（PUSH-84）。
+主轨片段带显式 `start`、前面留出空隙时，空隙渲染为一段空白：
+缺省（`gap_color` 未设，含全部旧文件）是黑色 `nullsrc`：
+`nullsrc=size=WxH:duration=空隙:rate=fps,format=yuv420p,setsar=1`；
+设了 `gap_color`（`#RRGGBB`，PUSH-90）时是同尺寸、同帧率、同
+像素格式的纯色段：`color=c=0xRRGGBB:size=WxH:duration=空隙:rate=fps,format=yuv420p,setsar=1`。
+`gap_color` 非 `#RRGGBB` 时校验拒绝，不会进渲染。
 主轨链路按“段序列”组织：每段是一个主轨片段或一段空白，相邻两段
 有转场时 xfade、其余 concat。叠加轨 / 音频轨 / 标题轨的空隙不产生
 空白段，只影响该轨片段的启用窗口（overlay enable、音频 adelay、
 标题窗口）。
-
-**已知限制：** 空白段是纯黑画面，没有底色可选（PUSH-84 已记）。
 
 ## 落点：`place_clip`（PUSH-83、PUSH-86）
 

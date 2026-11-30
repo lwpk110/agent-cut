@@ -25,7 +25,7 @@ Rust 核心（crates/agent-cut-core）
   - timeline.rs：Timeline / Track / Clip / Transition / Bgm / Subtitle、
     track_windows、total_duration、validate
   - tick.rs：Tick（1 tick = 0.1 微秒，TICKS_PER_SECOND = 10_000_000）
-  - command.rs：Command 枚举（27 种操作）+ History 快照式撤销/重做
+  - command.rs：Command 枚举（28 种操作）+ History 快照式撤销/重做
   - render.rs：生成 ffmpeg 命令行的纯函数（规划，不执行）
   - render_exec.rs：执行本地 ffmpeg/ffprobe，返回结构化 RenderResult
   - media.rs：本地媒体索引 MediaLibrary
@@ -71,7 +71,7 @@ timeline 校验、渲染规划、媒体索引、跨平台打包，而不是重�
 - 转场六种：`cross-fade`（默认，旧名单词 `fade` 解析为它）、
   `fade-black`、`fade-white`、`wipe-left`、`wipe-right`、`dissolve`
   （旧版遗留）；非法类型加载时直接报错，不静默兜底。
-- 命令模型：`Command` 枚举 27 种操作（含 `place_clip` 与 `batch`），
+- 命令模型：`Command` 枚举 28 种操作（含 `place_clip` 与 `batch`），
   `apply()` 先校验、克隆上改、整条时间线校验通过才换入；`History`
   是快照式撤销/重做栈，一次真改动 = 一步。MCP `edit_apply` 与
   Tauri 历史命令都走同一份 `Command`，没有第二份 mutation 实现。
@@ -103,7 +103,7 @@ timeline 校验、渲染规划、媒体索引、跨平台打包，而不是重�
   路径并展示给用户，用户明确确认后才调 `render` 且 `confirm=true`；
   `confirm` 缺失或 `false` 时不执行任何操作（确认门先于解析与校验）。
 - `edit_apply` 是原子批处理：副本先校验、任一失败整批不做、嵌套
-  batch 展平；27 个操作与 core `Command` 一一对应。
+  batch 展平；28 个操作与 core `Command` 一一对应。
 - 媒体索引：`search_media` 只查 `MediaLibrary` 已索引的内容；`add_media_root`
   递归索引用户明确给出的文件夹，`add_media_file` 索引用户明确给出的
   单个文件（非媒体类型报错而非静默跳过，重复添加不重复），与 Tauri

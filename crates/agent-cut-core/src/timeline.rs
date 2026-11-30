@@ -48,15 +48,15 @@ pub const DEFAULT_TRACK_ID: &str = "v1";
 /// clip starts where the previous clip on the same track ends
 /// (the old behaviour everywhere). `Some(t)` is free placement:
 /// the clip starts at `t` on its track, leaving a gap when `t`
-/// is later than the previous clip's end. Free placement is for
-/// overlay / audio / title tracks only — the main track stays
-/// sequential (its clips are the base picture, and a gap in it
-/// needs a blank segment render does not build yet). `validate`
-/// rejects an explicit start that overlaps the previous clip
-/// on the same track, and a transition joining into a clip with
-/// an explicit start is only valid when the start equals the
-/// sequential position, so render's xfade chains stay correct
-/// by construction. See [`Timeline::track_windows`].
+/// is later than the previous clip's end. Free placement works
+/// on any track since PUSH-84: a main-track gap renders as a
+/// blank segment (black by default, or the `gap_color` when
+/// set, PUSH-90). `validate` rejects an explicit start that
+/// overlaps the previous clip on the same track, and a
+/// transition joining into a clip with an explicit start is
+/// only valid when the start equals the sequential position,
+/// so render's xfade chains stay correct by construction.
+/// See [`Timeline::track_windows`].
 ///
 /// 字幕策略：字幕起止必须在总时长内，越界直接报错，由调用方修数据，不静默钳制。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,9 +77,22 @@ pub struct Timeline {
     pub bgm: Option<Bgm>,
     #[serde(default)]
     pub subtitles: Vec<Subtitle>,
+    /// Blank-gap background color (PUSH-90): a `#RRGGBB` hex
+    /// color, e.g. `"#1a1a2e"`. `None` — the default, and what
+    /// every old file has — renders gaps as black `nullsrc`
+    /// segments, exactly as before (PUSH-84).
+    #[serde(default)]
+    pub gap_color: Option<String>,
     /// Unknown top-level fields, kept verbatim and written back on save.
     #[serde(flatten, default)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// A gap color is valid when it is a `#RRGGBB` hex color
+/// (7 chars, 6 hex digits). Anything else is rejected so a
+/// bad value can never reach the ffmpeg `color` source.
+pub fn is_valid_gap_color(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn default_project_version() -> u32 {
@@ -322,6 +335,8 @@ pub enum TimelineError {
     TransitionWithExplicitStart(usize, usize, Tick, Tick),
     #[error("transition {0} joins clips on different tracks")]
     CrossTrackTransition(usize),
+    #[error("gap color \"{0}\" must be a #RRGGBB hex color")]
+    InvalidGapColor(String),
     #[error("unsupported agent-cut project version {0} (this build supports version 1)")]
     UnsupportedProjectVersion(u32),
     #[error("failed to parse timeline JSON: {0}")]
@@ -344,6 +359,11 @@ impl Timeline {
         }
         if self.tracks.is_empty() {
             return Err(TimelineError::EmptyTracks);
+        }
+        if let Some(color) = &self.gap_color {
+            if !is_valid_gap_color(color) {
+                return Err(TimelineError::InvalidGapColor(color.clone()));
+            }
         }
         for (i, t) in self.tracks.iter().enumerate() {
             if t.id.trim().is_empty() {
@@ -682,6 +702,7 @@ mod tests {
     fn rejects_empty_clips() {
         let t = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -901,6 +922,7 @@ mod tests {
     fn base_timeline() -> Timeline {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1103,6 +1125,7 @@ mod tests {
         // Main track 3 s; one overlay video track with a 2 s clip.
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1146,6 +1169,7 @@ mod tests {
         // joins its two clips: A 2 s, B 2 s, then the main clip.
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1280,6 +1304,50 @@ mod tests {
         assert!(matches!(
             t.validate(),
             Err(TimelineError::ClipOverlapsOnTrack(2, _))
+        ));
+    }
+
+    #[test]
+    fn gap_color_hex_is_validated() {
+        // PUSH-90: `#RRGGBB` passes, anything else is
+        // rejected before it can reach the ffmpeg `color`
+        // source; `None` (old files) stays black.
+        let mut t = two_track_timeline();
+        assert!(t.validate().is_ok());
+        for good in ["#000000", "#ffffff", "#1A2b3C", "#ff0000"] {
+            t.gap_color = Some(good.into());
+            t.validate().unwrap();
+        }
+        for bad in [
+            "red", "#fff", "#12345", "#1234567", "#gggggg", " #123456", "#12345g", "",
+        ] {
+            t.gap_color = Some(bad.into());
+            assert!(
+                matches!(t.validate(), Err(TimelineError::InvalidGapColor(_))),
+                "{bad} should be rejected"
+            );
+        }
+        t.gap_color = None;
+        t.validate().unwrap();
+    }
+
+    #[test]
+    fn gap_color_round_trips_through_json() {
+        // PUSH-90: the field survives a save/load cycle, and
+        // a file without it still loads as `None` (black).
+        let mut t = two_track_timeline();
+        t.gap_color = Some("#1a1a2e".into());
+        let text = serde_json::to_string(&t).unwrap();
+        assert!(text.contains("\"gap_color\":\"#1a1a2e\""));
+        let back = Timeline::from_json(&text).unwrap();
+        assert_eq!(back.gap_color.as_deref(), Some("#1a1a2e"));
+        let legacy = text.replace(",\"gap_color\":\"#1a1a2e\"", "");
+        let old = Timeline::from_json(&legacy).unwrap();
+        assert_eq!(old.gap_color, None);
+        let bad = legacy.replace("\"title\"", "\"gap_color\":\"red\",\"title\"");
+        assert!(matches!(
+            Timeline::from_json(&bad),
+            Err(TimelineError::InvalidGapColor(_))
         ));
     }
 

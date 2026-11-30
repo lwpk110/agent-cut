@@ -329,6 +329,7 @@ mod tests {
     fn sample_timeline() -> Timeline {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -558,6 +559,7 @@ mod tests {
         }
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "minimal".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -624,6 +626,7 @@ mod tests {
         let blue = make_color_png(&dir, "blue.png", "blue");
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "two-track".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -687,6 +690,7 @@ mod tests {
         let blue = make_color_png(&dir, "blue.png", "blue");
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "explicit-start".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -750,6 +754,7 @@ mod tests {
         let blue = make_color_png(&dir, "blue.png", "blue");
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "main-gap".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -813,6 +818,81 @@ mod tests {
     }
 
     #[test]
+    fn renders_main_track_gap_in_gap_color() {
+        // PUSH-90: same layout as the black-gap test, but
+        // with gap_color "#ff0000" the middle second is red,
+        // not black: duration still 4 s, and blackdetect
+        // reports no black run at all.
+        // Skipped where ffmpeg is unavailable.
+        if !tool_available("ffmpeg") || !tool_available("ffprobe") {
+            return;
+        }
+        let dir = test_dir("main-gap-color-render");
+        let red = make_color_png(&dir, "red.png", "red");
+        let blue = make_color_png(&dir, "blue.png", "blue");
+        let timeline = Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            gap_color: Some("#ff0000".into()),
+            title: "main-gap-color".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![Track::main()],
+            clips: vec![
+                Clip {
+                    src: red.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(2.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    start: None,
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: blue.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(1.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    start: Some(Tick::from_seconds(3.0)),
+                    caption: None,
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        };
+        let out = dir.join("gap-color.mp4");
+        let result = render(&timeline, &out, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        assert_eq!(result.ffmpeg_exit_code, Some(0));
+        let duration = result.duration_secs.expect("duration");
+        assert!((duration - 4.0).abs() < 0.15, "duration {duration}");
+        assert!(out.exists());
+        // The middle second is red, so blackdetect must find
+        // no black run anywhere (the 0.5 s fades in/out are
+        // shorter than blackdetect's 0.9 s minimum).
+        let detect = Command::new("ffmpeg")
+            .args(["-y", "-i"])
+            .arg(&out)
+            .args([
+                "-vf",
+                "blackdetect=d=0.9:pic_th=0.98:pix_th=0.10",
+                "-an",
+                "-f",
+                "null",
+                "-",
+            ])
+            .output();
+        if let Ok(o) = detect {
+            let text = String::from_utf8_lossy(&o.stderr).into_owned();
+            assert!(
+                !text.contains("black_start:"),
+                "red gap should detect no black run, got: {text}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn renders_overlay_transition_xfade() {
         // Real end-to-end proof that an overlay-track
         // transition renders: main track red 2 s, overlay
@@ -828,6 +908,7 @@ mod tests {
         let green = make_color_png(&dir, "green.png", "green");
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "overlay-transition".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -923,6 +1004,7 @@ mod tests {
         let tone = make_tone_wav(&dir, "tone.wav", 440, 2.0);
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "audio-track".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -989,6 +1071,7 @@ mod tests {
         let blue = make_color_png(&dir, "blue.png", "blue");
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "title-track".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1065,6 +1148,7 @@ mod tests {
         let green = make_color_png(&dir, "green.png", "green");
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "title-transition".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1140,6 +1224,7 @@ mod tests {
         let blue = make_color_png(&dir, "blue.png", "blue");
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
             title: "concat".into(),
             aspect: Aspect::Portrait,
             fps: 30,
