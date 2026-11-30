@@ -3,8 +3,13 @@
 - 时间：2026-12-01 02:26 轮
 - 提交：a5be3023 + fa0e4c20（内容提交，同内容推了两次——第一次
   调用输出被截断，误以为没推上又推了一次；两提交树相同，不改写
-  历史）+ 清单同步提交（待推）+ 发版结论补充（待推）
-- 发版：v0.1.0-dev 待重打到清单同步提交；Release run 与 CI run 待核查。
+  历史）+ 清单同步提交 4af70957 + 发版结论补充（本提交）
+- 发版：v0.1.0-dev 重打到 4af70957（tag 已验证）；Release run
+  46489504300 completed SUCCESS（2026-12-01 03:14 CST 核查，5 jobs
+  全过，含 Android APK；发版 15 个产物，含 arm64-debug APK +
+  latest.json，Pre-release）；CI run 46489407342（4af70957）、
+  46489030170（fa0e4c20）、46488962375（a5be3023）均 completed
+  SUCCESS。发版链已闭合。
 - 目标：P1-3 收尾第十三件——补上 PUSH-91 遗留的
   “标题轨纯文字卡背景底色（与主轨 `gap_color` 同机制）”。
   时间线新增 `title_card_color` 字段（`#RRGGBB`，缺省无卡片）：
