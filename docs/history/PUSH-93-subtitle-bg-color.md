@@ -2,7 +2,11 @@
 
 - 时间：2026-12-01 03:26 轮
 - 提交：a85981d9（功能提交，API 核查已在远程 HEAD）
-- 发版：v0.1.0-dev 重打待核查；Release run 待核查
+- 发版：v0.1.0-dev 重打到 63daf545（tag 已验证）；Release run
+  46502625815 completed SUCCESS（2026-12-01 04:23 CST 核查，5 jobs
+  全过，含 Android APK；发版 15 个产物，含 arm64-debug APK +
+  latest.json，Pre-release）；CI run 46502228912（a85981d9）、
+  46502560008（63daf545）均 completed SUCCESS。发版链已闭合。
 - 目标：P1-3 收尾第十四件——补上 PUSH-92 遗留的
   “字幕轨底色（与主轨 `gap_color` 同机制）”。
   时间线新增 `subtitle_bg_color` 字段（`#RRGGBB`，缺省无底框）：
