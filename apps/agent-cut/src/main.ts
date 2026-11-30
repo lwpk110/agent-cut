@@ -1,6 +1,6 @@
 // agent-cut 时间轴前端（深色编辑器布局）。
 //
-// 做十八件事：
+// 做二十三件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
@@ -108,6 +108,13 @@
 //     令，空名拒绝）、✕ 删除空轨道（发 delete_track 命令；主轨没
 //     有删除按钮，有片段的轨道删除时后端拒绝并提示先移走片段）。
 //     浏览器预览下走本地同规则降级（id / 默认名按 suggestTrack 算）。
+// 23. 拖拽幽灵块（前端）：落点拖拽进行中，目标轨道上跟随指针显示
+//     一个半透明虚线幽灵块，标出松手后片段会落在哪里：位置与轨道
+//     是 simulatePlaceClip 算出的真实落点（含自动换轨：首选轨放不
+//     下时幽灵块会跳到能放下的同种轨道）；没有空轨、松手会新建一轨
+//     时幽灵块用点状边框、文案带“· 新轨道”；带转场等会被拒绝的落
+//     点幽灵块变红虚线框；4px 以内的点按、无操作落点、指针移出轨道
+//     行时不显示；松手或取消即移除，不进撤销栈。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -1513,12 +1520,91 @@ function onMoveDragMove(e: PointerEvent): void {
       (lane as HTMLElement).dataset.lane === target && target !== current,
     );
   });
+  updateDragGhost();
+}
+
+/** 落点拖拽的落点毫秒数（与 endMoveDrag 同规则：拖前窗口开始 +
+ *  横向位移换算，不小于 0），幽灵块与松手落点共用这一算式。 */
+function dropMsOf(state: NonNullable<typeof moveDragState>): number {
+  return Math.max(
+    0,
+    state.startMs + Math.round(((state.lastX - state.startX) / PX_PER_SEC) * 1000),
+  );
+}
+
+/** 移除拖拽幽灵块（松手、取消、点按无操作时调；renderTrack 重建
+ *  innerHTML 时幽灵块作为子节点也一并消失，这里是显式兜底）。 */
+function hideDragGhost(): void {
+  document.querySelector(".drag-ghost")?.remove();
+}
+
+/** 按当前拖拽状态刷新幽灵块：只在会产生改动的落点上显示，位置
+ *  与轨道取 simulatePlaceClip 的真实落点（含自动换轨）；落点被拒
+ *  绝时在指针所在行显示红虚线块；无空轨、松手会新建一轨时在指针
+ *  所在行显示点状边框块（文案带“· 新轨道”）；4px 以内的点按、
+ *  无操作落点、指针移出轨道行时隐藏。 */
+function updateDragGhost(): void {
+  const state = moveDragState;
+  if (!state || !timeline) {
+    hideDragGhost();
+    return;
+  }
+  const clip = timeline.clips[state.index];
+  const target = state.targetTrack;
+  if (!clip || !target) {
+    hideDragGhost();
+    return;
+  }
+  const currentTrack = clip.track ?? DEFAULT_TRACK_ID;
+  const dx = state.lastX - state.startX;
+  const dy = state.lastY - state.startY;
+  // 4px 以内的点按不产生落点（与 endMoveDrag 同阈值），不显示幽灵块。
+  if (Math.abs(dx) < 4 && Math.abs(dy) < 4 && target === currentTrack) {
+    hideDragGhost();
+    return;
+  }
+  const dropMs = dropMsOf(state);
+  const sim = simulatePlaceClip(timeline, state.index, target, dropMs / 1000);
+  if (sim.noop) {
+    hideDragGhost();
+    return;
+  }
+  // 落点被拒绝（带转场等）：在指针所在行、落点处显示红虚线块。
+  // 没有空轨、松手会新建一轨：新轨在 DOM 里还不存在，同样在指针
+  // 所在行显示，点状边框 + 文案后缀标明会新建轨道。
+  const ghostLane = sim.ok && !sim.newTrack && sim.track ? sim.track : target;
+  const ghostStartSecs = sim.ok && !sim.newTrack && sim.start != null ? sim.start : dropMs / 1000;
+  const laneClips = document.querySelector(
+    `[data-lane="${ghostLane}"] .track-lane-clips`,
+  ) as HTMLElement | null;
+  if (!laneClips) {
+    hideDragGhost();
+    return;
+  }
+  let ghost = document.querySelector(".drag-ghost") as HTMLElement | null;
+  if (!ghost) {
+    ghost = document.createElement("div");
+    ghost.className = "drag-ghost";
+  }
+  const cap = (clip.caption ?? "").trim() || fileNameOf(clip.src);
+  ghost.textContent = `${cap} · ${formatSecsShort(clip.duration)}${sim.ok && sim.newTrack ? " · 新轨道" : ""}`;
+  ghost.title = sim.ok
+    ? sim.newTrack
+      ? "松手后新建轨道并落到这里"
+      : `松手后落到 ${ghostLane} 的 ${formatSecsShort(ghostStartSecs)} 处`
+    : (sim.error ?? "该落点会被拒绝");
+  ghost.classList.toggle("ghost-invalid", !sim.ok);
+  ghost.classList.toggle("ghost-new-track", Boolean(sim.ok && sim.newTrack));
+  ghost.style.left = `${ghostStartSecs * PX_PER_SEC}px`;
+  ghost.style.width = `${Math.max(24, clip.duration * PX_PER_SEC)}px`;
+  if (ghost.parentElement !== laneClips) laneClips.appendChild(ghost);
 }
 
 async function endMoveDrag(): Promise<void> {
   const state = moveDragState;
   if (!state) return;
   moveDragState = null;
+  hideDragGhost();
   document.querySelectorAll("[data-lane]").forEach((lane) => {
     (lane as HTMLElement).classList.remove("drag-target");
   });
@@ -1540,10 +1626,7 @@ async function endMoveDrag(): Promise<void> {
   // 落点 = 拖前窗口开始 + 横向位移（毫秒取整，不小于 0）；
   // 纵向只定目标轨道。转场标记占 30px 宽，渲染上的时间刻度
   // 本就有近似，落点按位移算，不按指针绝对 x 算。
-  const dropMs = Math.max(
-    0,
-    state.startMs + Math.round((dx / PX_PER_SEC) * 1000),
-  );
+  const dropMs = dropMsOf(state);
   await placeClip(state.index, state.targetTrack, dropMs / 1000);
 }
 

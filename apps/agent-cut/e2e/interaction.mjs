@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 二十二件事：
+// 二十三件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -90,6 +90,14 @@
 //     留 0.5 秒空隙）：v1 行 3 个片段、v2 行变空，总时长 5.5 →
 //     16 秒，v1 行出现空隙块；撤销后回到 5.5 秒、两行 2,1
 //     （放在落点拖拽测试之后、新增轨道测试之前）。
+// 23. 拖拽幽灵块：同轨右拖 96px（+2 秒）时 v2 行出现幽灵块，
+//     左偏移 96px、宽 480px（10 秒），松手后幽灵块消失、块前留出
+//     96px 空白，总时长仍 5.5 秒；撤销后空白消失。再向主轨行拖、
+//     向右 288px（+6 秒）时幽灵块出现在 v1 行 288px 处，松手落到
+//     主轨 6 秒处、总时长 16 秒、幽灵块消失；撤销后回到 5.5 秒。
+//     带转场的第 1 个片段往下拖到 v2 行时幽灵块变红虚线框，松手
+//     被拒绝、分布与总时长不变；只挪 2px 时不出现幽灵块。
+//     （放在主轨落点拖拽测试之后、新增轨道测试之前）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -1290,6 +1298,166 @@ async function main() {
         Math.abs(gapV1Width - 24) < 3 &&
         laneCountsAfterMainUndo.join(",") === "2,1",
       `拖后总时长 ${totalAfterMainPlace}，每行片段数：${laneCountsAfterMainPlace.join(",")}，v1 行空隙块宽 ${gapV1Width.toFixed(1)}px（期望 24px），撤销后每行片段数：${laneCountsAfterMainUndo.join(",")}、总时长回到 5.5 秒`,
+    );
+
+    // 23. 拖拽幽灵块：同轨右拖时幽灵块跟随在落点处，松手即消失；
+    //     跨轨拖到主轨时幽灵块出现在主轨行；带转场的片段拖跨轨时
+    //     幽灵块变红虚线框、松手被拒绝；只挪 2px 时不出现幽灵块。
+    // A. 同轨：v2 上第 3 个片段（10 秒）向右拖 96px（+2 秒），拖动
+    //    中 v2 行幽灵块左偏移 96px、宽 480px；松手后幽灵块消失、
+    //    块前留出 96px 空白，总时长仍 5.5 秒；撤销后空白消失。
+    const ghostBlock = await page.$('[data-track-clip="2"]');
+    await ghostBlock.scrollIntoView();
+    const ghostBox = await ghostBlock.boundingBox();
+    const ghostClipsV2 = await (
+      await page.$('[data-lane="v2"] .track-lane-clips')
+    ).boundingBox();
+    await page.mouse.move(ghostBox.x + ghostBox.width / 2, ghostBox.y + ghostBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(ghostBox.x + ghostBox.width / 2 + 96, ghostBox.y + ghostBox.height / 2, {
+      steps: 12,
+    });
+    await sleep(300);
+    const ghostMid = await page.$('[data-lane="v2"] .drag-ghost');
+    const ghostMidBox = ghostMid ? await ghostMid.boundingBox() : null;
+    const ghostMidLeft = ghostMidBox ? ghostMidBox.x - ghostClipsV2.x : -1;
+    const ghostMidWidth = ghostMidBox ? ghostMidBox.width : -1;
+    await page.mouse.up();
+    await sleep(700);
+    const ghostAfterDrop = await page.$(".drag-ghost");
+    const ghostBoxAfter = await (await page.$('[data-track-clip="2"]')).boundingBox();
+    const ghostClipsAfter = await (
+      await page.$('[data-lane="v2"] .track-lane-clips')
+    ).boundingBox();
+    const ghostGapAfter = ghostBoxAfter.x - ghostClipsAfter.x;
+    const ghostTotalAfter = await page.$eval("#total-duration", (e) => e.textContent);
+    await page.click("#undo-btn");
+    await sleep(500);
+    const ghostBoxUndo = await (await page.$('[data-track-clip="2"]')).boundingBox();
+    const ghostClipsUndo = await (
+      await page.$('[data-lane="v2"] .track-lane-clips')
+    ).boundingBox();
+    const ghostGapUndo = ghostBoxUndo.x - ghostClipsUndo.x;
+    record(
+      "拖拽幽灵块：同轨右拖 96px 时幽灵块在落点处、松手消失",
+      ghostMid !== null &&
+        Math.abs(ghostMidLeft - 96) < 3 &&
+        Math.abs(ghostMidWidth - 480) < 3 &&
+        ghostAfterDrop === null &&
+        Math.abs(ghostGapAfter - 96) < 3 &&
+        ghostTotalAfter === "5.5 秒" &&
+        Math.abs(ghostGapUndo) < 3,
+      `拖动中幽灵块左偏移 ${ghostMidLeft.toFixed(1)}px（期望 96px）、宽 ${ghostMidWidth.toFixed(1)}px（期望 480px），松手后幽灵块：${ghostAfterDrop === null ? "已消失" : "还在"}，块前空白 ${ghostGapAfter.toFixed(1)}px，总时长 ${ghostTotalAfter}，撤销后空白 ${ghostGapUndo.toFixed(1)}px`,
+    );
+
+    // B. 跨轨：同一片段向下拖到 v1 行、再向右 288px（+6 秒），拖动
+    //    中幽灵块出现在 v1 行 288px 处；松手落到主轨 6 秒处，总时长
+    //    5.5 → 16 秒，幽灵块消失；撤销后回到 5.5 秒、两行 2,1。
+    const ghostBlockMain = await page.$('[data-track-clip="2"]');
+    await ghostBlockMain.scrollIntoView();
+    const ghostBoxMain = await ghostBlockMain.boundingBox();
+    const laneV1Ghost = await page.$('[data-lane="v1"]');
+    await laneV1Ghost.scrollIntoView();
+    const boxV1Ghost = await laneV1Ghost.boundingBox();
+    const clipsV1Ghost = await (
+      await page.$('[data-lane="v1"] .track-lane-clips')
+    ).boundingBox();
+    await page.mouse.move(
+      ghostBoxMain.x + ghostBoxMain.width / 2,
+      ghostBoxMain.y + ghostBoxMain.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(ghostBoxMain.x + ghostBoxMain.width / 2 + 288, boxV1Ghost.y + boxV1Ghost.height / 2, {
+      steps: 12,
+    });
+    await sleep(300);
+    const ghostMainMid = await page.$('[data-lane="v1"] .drag-ghost');
+    const ghostMainMidBox = ghostMainMid ? await ghostMainMid.boundingBox() : null;
+    const ghostMainMidLeft = ghostMainMidBox ? ghostMainMidBox.x - clipsV1Ghost.x : -1;
+    await page.mouse.up();
+    await sleep(700);
+    const ghostMainAfter = await page.$(".drag-ghost");
+    const ghostTotalMain = await page.$eval("#total-duration", (e) => e.textContent);
+    const ghostCountsMain = await page.$$eval("[data-lane]", (els) =>
+      els.map((e) => e.querySelectorAll("[data-track-clip]").length),
+    );
+    await page.click("#undo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "5.5 秒",
+      { timeout: 5000 },
+    );
+    record(
+      "拖拽幽灵块：跨轨拖到主轨 6 秒处时幽灵块在 v1 行 288px 处",
+      ghostMainMid !== null &&
+        Math.abs(ghostMainMidLeft - 288) < 3 &&
+        ghostMainAfter === null &&
+        ghostTotalMain === "16 秒" &&
+        ghostCountsMain.join(",") === "3,0",
+      `拖动中 v1 行幽灵块左偏移 ${ghostMainMidLeft.toFixed(1)}px（期望 288px），松手后幽灵块：${ghostMainAfter === null ? "已消失" : "还在"}，总时长 ${ghostTotalMain}，每行片段数：${ghostCountsMain.join(",")}，撤销后回到 5.5 秒`,
+    );
+
+    // C. 无效落点：带转场的第 1 个片段往下拖到 v2 行，幽灵块变红虚
+    //    线框；松手被拒绝、分布与总时长不变，幽灵块消失。
+    const ghostBlockBad = await page.$('[data-track-clip="0"]');
+    await ghostBlockBad.scrollIntoView();
+    const ghostBoxBad = await ghostBlockBad.boundingBox();
+    const laneV2Ghost = await page.$('[data-lane="v2"]');
+    await laneV2Ghost.scrollIntoView();
+    const boxV2Ghost = await laneV2Ghost.boundingBox();
+    await page.mouse.move(ghostBoxBad.x + ghostBoxBad.width / 2, ghostBoxBad.y + ghostBoxBad.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(ghostBoxBad.x + ghostBoxBad.width / 2, boxV2Ghost.y + boxV2Ghost.height / 2, {
+      steps: 12,
+    });
+    await sleep(300);
+    const ghostBadMid = await page.$('[data-lane="v2"] .drag-ghost.ghost-invalid');
+    await page.mouse.up();
+    await sleep(500);
+    const ghostBadMsg = await page.$eval("#load-msg", (e) => e.textContent);
+    const ghostBadTotal = await page.$eval("#total-duration", (e) => e.textContent);
+    const ghostBadCounts = await page.$$eval("[data-lane]", (els) =>
+      els.map((e) => e.querySelectorAll("[data-track-clip]").length),
+    );
+    const ghostBadAfter = await page.$(".drag-ghost");
+    record(
+      "拖拽幽灵块：带转场的片段拖跨轨时幽灵块变红、松手被拒绝",
+      ghostBadMid !== null &&
+        ghostBadMsg.includes("被拒绝") &&
+        ghostBadMsg.includes("转场") &&
+        ghostBadTotal === "5.5 秒" &&
+        ghostBadCounts.join(",") === "2,1" &&
+        ghostBadAfter === null,
+      `拖动中 v2 行红虚线幽灵块：${ghostBadMid === null ? "无" : "有"}，提示：“${ghostBadMsg}”，总时长仍 ${ghostBadTotal}，每行片段数仍 ${ghostBadCounts.join(",")}，松手后幽灵块：${ghostBadAfter === null ? "已消失" : "还在"}`,
+    );
+
+    // D. 只挪 2px（4px 阈值内）：不出现幽灵块，松手后什么都不变。
+    const ghostBlockTiny = await page.$('[data-track-clip="2"]');
+    await ghostBlockTiny.scrollIntoView();
+    const ghostBoxTiny = await ghostBlockTiny.boundingBox();
+    await page.mouse.move(
+      ghostBoxTiny.x + ghostBoxTiny.width / 2,
+      ghostBoxTiny.y + ghostBoxTiny.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(ghostBoxTiny.x + ghostBoxTiny.width / 2 + 2, ghostBoxTiny.y + ghostBoxTiny.height / 2, {
+      steps: 4,
+    });
+    await sleep(300);
+    const ghostTinyMid = await page.$(".drag-ghost");
+    await page.mouse.up();
+    await sleep(500);
+    const ghostTinyTotal = await page.$eval("#total-duration", (e) => e.textContent);
+    const ghostTinyBox = await (await page.$('[data-track-clip="2"]')).boundingBox();
+    const ghostTinyClips = await (
+      await page.$('[data-lane="v2"] .track-lane-clips')
+    ).boundingBox();
+    const ghostTinyGap = ghostTinyBox.x - ghostTinyClips.x;
+    record(
+      "拖拽幽灵块：只挪 2px 时不出现幽灵块、松手无变化",
+      ghostTinyMid === null &&
+        ghostTinyTotal === "5.5 秒" &&
+        Math.abs(ghostTinyGap) < 3,
+      `拖动中幽灵块：${ghostTinyMid === null ? "无" : "有"}，松手后总时长 ${ghostTinyTotal}、块前空白 ${ghostTinyGap.toFixed(1)}px`,
     );
 
     // 20. 新增轨道入口：点「＋ 新增轨道」多一行空视频轨 v3，

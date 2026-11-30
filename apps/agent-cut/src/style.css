@@ -347,6 +347,7 @@ pre.plan {
   margin-bottom: 10px;
 }
 .track-lane-clips {
+  position: relative;
   display: flex;
   align-items: stretch;
   gap: 0;
@@ -381,6 +382,38 @@ pre.plan {
 .clip-block:active { cursor: grabbing; }
 .clip-block .clip-dur { display: block; color: var(--accent-strong); font-weight: 600; }
 .clip-block.invalid { border-color: var(--bad); background: var(--bad-soft); }
+/* 拖拽幽灵块：落点拖拽中跟随指针的半透明预览块，显示在模拟落点
+ * （simulatePlaceClip 算出的真实落轨与 start，含自动换轨）处；
+ * absolute 出 flex 流、不占布局、不拦截指针；松手或取消即移除。
+ * ghost-invalid：该落点会被拒绝（带转场等），红虚线框；
+ * ghost-new-track：没有空轨、松手会新建一轨，点状边框 + 文案后缀。 */
+.drag-ghost {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 24px;
+  background: rgba(90, 162, 255, 0.18);
+  border: 1px dashed var(--accent);
+  border-radius: 6px;
+  padding: 6px 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: #dbeafe;
+  opacity: 0.65;
+  pointer-events: none;
+  z-index: 2;
+}
+.drag-ghost.ghost-invalid {
+  background: var(--bad-soft);
+  border-color: var(--bad);
+  color: #ffb3b3;
+}
+.drag-ghost.ghost-new-track {
+  border-style: dotted;
+  background: rgba(90, 162, 255, 0.08);
+}
 .clip-handle {
   position: absolute;
   top: 0;
