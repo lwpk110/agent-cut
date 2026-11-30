@@ -57,12 +57,15 @@ use crate::timeline::{Clip, Timeline, TimelineError, TrackKind};
 /// `caption`) needs no input at all. A hidden title track is
 /// skipped entirely; a card running past the total length is
 /// trimmed to it, one starting at or after it is skipped.
-/// Title-track transitions are NOT xfade-chained in this step:
-/// two title clips joined by a transition still play back to
-/// back in sequential windows (the transition is not rendered),
-/// unlike overlay video tracks — chaining them is a later
-/// step, and the dense `transitions` array has the same
-/// expressibility note as for overlay tracks (see PUSH-78).
+/// Two cards on the same title track joined by a transition
+/// are xfade-joined first (P1-3 wrap-up, PUSH-81): the
+/// overlap shortens the track exactly like the overlay video
+/// tracks, and the joined stream is overlaid once with a
+/// single enable window; a text-only title has no card, so it
+/// breaks a card chain (its caption still shows, in its own
+/// overlap-adjusted window). The dense `transitions` array
+/// has the same expressibility note as for overlay tracks
+/// (see PUSH-78).
 ///
 /// Not rendered yet: video clips' own audio is not mixed —
 /// only audio-track clips and the bgm reach the audio output.
@@ -72,7 +75,14 @@ use crate::timeline::{Clip, Timeline, TimelineError, TrackKind};
 /// visible title track, in `tracks[]` order and clip order
 /// within each track. Clips on one title track play in order
 /// from t=0 of that track, so a clip's window starts where
-/// the previous clip on the same track ended; windows are
+/// the previous clip on the same track ended — minus the
+/// transition overlap when a transition joins it to the
+/// next clip on the same track (same rule as the overlay
+/// and audio chains: duration clamped to 1 s, the overlap
+/// shortens the track). A clip joined to the next one ends
+/// where the next one starts, so two captions never overlap
+/// in the ASS file: the outgoing caption leaves exactly
+/// when the incoming card starts fading in. Windows are
 /// clamped to the total duration and a clip starting at or
 /// after it is dropped. Hidden title tracks contribute
 /// nothing. Both the card overlay in [`plan_ffmpeg`] and the
@@ -86,15 +96,35 @@ pub(crate) fn title_windows(timeline: &Timeline) -> Vec<(usize, Tick, Tick)> {
         if track.kind != TrackKind::Title || !track.visible {
             continue;
         }
+        let track_clips = timeline.clips_on_track(&track.id);
         let mut track_time = Tick::ZERO;
-        for (gi, clip) in timeline.clips_on_track(&track.id) {
+        for (idx, (gi, clip)) in track_clips.iter().enumerate() {
             let start = track_time;
-            track_time += clip.duration;
+            // A transition joins this clip to the next one on
+            // the same track when the pair is globally
+            // adjacent (dense `transitions` array, same rule
+            // as the overlay chains). `validate` guarantees
+            // the transition is shorter than both clips, so
+            // the overlap can never push the next start
+            // before this one.
+            let mut overlap = Tick::ZERO;
+            if idx + 1 < track_clips.len() {
+                let (next_gi, _) = track_clips[idx + 1];
+                if next_gi == *gi + 1 {
+                    if let Some(t) = timeline.transitions.get(*gi) {
+                        overlap = t.duration.min(Tick::SECOND);
+                    }
+                }
+            }
+            track_time += clip.duration - overlap;
             if start >= total {
                 continue;
             }
-            let end = (start + clip.duration).min(total);
-            out.push((gi, start, end));
+            let mut end = (start + clip.duration).min(total);
+            if overlap > Tick::ZERO {
+                end = end.min(start + clip.duration - overlap);
+            }
+            out.push((*gi, start, end));
         }
     }
     out
@@ -412,32 +442,119 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
     // Title tracks, in tracks[] order: each card is scaled /
     // cropped to the full frame and overlaid opaque at 0,0,
     // shown only during its window on its own track (see
-    // `title_windows`). A text-only title has no card, so it
-    // contributes no filter here — its caption is burned by
-    // the ASS pass below. Cards stack in track order, later
-    // tracks above earlier ones, and above the video overlays.
-    for (gi, start, end) in title_windows(timeline) {
-        let clip = &timeline.clips[gi];
-        if clip.src.trim().is_empty() {
+    // `title_windows`). Clips on one track that a transition
+    // joins are xfade-joined first (same rules as the
+    // overlay video tracks: duration clamped to 1 s, the
+    // overlap shortens the track), then the joined stream is
+    // overlaid once with a single enable window. A text-only
+    // title has no card, so it breaks a card chain — its
+    // caption still rides the ASS pass below. Cards stack in
+    // track order, later tracks above earlier ones, and above
+    // the video overlays.
+    let windows = title_windows(timeline);
+    let mut wi = 0usize;
+    while wi < windows.len() {
+        // Grow a chain of consecutive card clips joined by a
+        // transition (globally adjacent, like the overlay
+        // tracks). A chain of one is the old single-card
+        // path; a longer chain is xfade-joined and its span
+        // is the durations minus the overlaps.
+        let mut chain: Vec<(usize, Tick, Tick)> = vec![windows[wi]];
+        while wi + 1 < windows.len() {
+            let (prev_gi, _, _) = windows[wi];
+            let (next_gi, _, _) = windows[wi + 1];
+            let prev_clip = &timeline.clips[prev_gi];
+            let next_clip = &timeline.clips[next_gi];
+            let joined = next_gi == prev_gi + 1
+                && prev_clip.track == next_clip.track
+                && !prev_clip.src.trim().is_empty()
+                && !next_clip.src.trim().is_empty()
+                && timeline.transitions.get(prev_gi).is_some();
+            if !joined {
+                break;
+            }
+            chain.push(windows[wi + 1]);
+            wi += 1;
+        }
+        let (first_gi, start, _) = chain[0];
+        // The chain ends where its last card's window ends:
+        // that is the natural chain end (start + durations
+        // minus overlaps, clamped to the total), except when
+        // the last card is joined to a following text-only
+        // title — then the chain leaves exactly when that
+        // title starts, so the bare picture is behind its
+        // caption.
+        let (_, _, end) = chain[chain.len() - 1];
+        let shown = end - start;
+        wi += 1;
+        // A text-only title has no card: it forms a chain of
+        // one and contributes no filter here — its caption
+        // rides the ASS pass below.
+        if timeline.clips[first_gi].src.trim().is_empty() {
             continue;
         }
-        let inp = input_index[gi].expect("title card is a video input");
-        let shown = end - start;
-        let scaled = format!("tc{gi}");
+        // Scale/crop every card in the chain to the full
+        // frame. A lone card is trimmed to what is shown
+        // (the old behaviour); chained cards are trimmed to
+        // their own duration and the joined stream is cut to
+        // `shown` below, so a chain running past the total
+        // length does not dangle.
+        for &(gi, _, _) in &chain {
+            let inp = input_index[gi].expect("title card is a video input");
+            let dur = if chain.len() == 1 {
+                shown
+            } else {
+                timeline.clips[gi].duration
+            };
+            let scaled = format!("tc{gi}");
+            filters.push(format!(
+                "[{inp}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps={fps},format=yuva420p,trim=0:{dur},setpts=PTS-STARTPTS[{scaled}]",
+                inp = inp,
+                w = w,
+                h = h,
+                fps = fps,
+                dur = dur.to_seconds(),
+                scaled = scaled,
+            ));
+        }
+        // xfade-join the chain, exactly like the overlay
+        // tracks.
+        let mut cur = format!("tc{}", chain[0].0);
+        let mut offset = timeline.clips[chain[0].0].duration;
+        for win in chain.windows(2) {
+            let (prev_gi, _, _) = win[0];
+            let (next_gi, _, _) = win[1];
+            let t = &timeline.transitions[prev_gi];
+            let d = t.duration.min(Tick::SECOND);
+            let kind = t.kind.xfade_name();
+            let nxt = format!("tx{prev_gi}");
+            filters.push(format!(
+                "[{cur}][tc{next_gi}]xfade=transition={kind}:duration={d}:offset={off:.3}[{nxt}]",
+                cur = cur,
+                next_gi = next_gi,
+                kind = kind,
+                d = d.to_seconds(),
+                off = (offset - d).to_seconds(),
+                nxt = nxt,
+            ));
+            cur = nxt;
+            offset += timeline.clips[next_gi].duration - d;
+        }
+        if chain.len() > 1 {
+            let trimmed = format!("tt{}", chain[0].0);
+            filters.push(format!(
+                "[{cur}]trim=0:{shown},setpts=PTS-STARTPTS[{trimmed}]",
+                cur = cur,
+                shown = shown.to_seconds(),
+                trimmed = trimmed,
+            ));
+            cur = trimmed;
+        }
+        let nxt = format!("tl{}", chain[0].0);
         filters.push(format!(
-            "[{inp}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps={fps},format=yuva420p,trim=0:{dur},setpts=PTS-STARTPTS[{scaled}]",
-            inp = inp,
-            w = w,
-            h = h,
-            fps = fps,
-            dur = shown.to_seconds(),
-            scaled = scaled,
-        ));
-        let nxt = format!("tl{gi}");
-        filters.push(format!(
-            "[{last_v}][{scaled}]overlay=x=0:y=0:enable='between(t,{s:.3},{e:.3})'[{nxt}]",
+            "[{last_v}][{cur}]overlay=x=0:y=0:enable='between(t,{s:.3},{e:.3})'[{nxt}]",
             last_v = last_v,
-            scaled = scaled,
+            cur = cur,
             s = start.to_seconds(),
             e = end.to_seconds(),
             nxt = nxt,
@@ -1508,5 +1625,193 @@ mod tests {
         assert!(!joined.contains("subtitles="), "no ASS: {joined}");
         let ass = build_ass(&t);
         assert!(!ass.contains("Title,,0,0,0,,"), "no dialogue: {ass}");
+    }
+
+    fn title_transition_sample() -> Timeline {
+        // The title clips come first in global order, so
+        // transitions[0] joins them (both on t1) and the
+        // main clip has no transition: total is the main
+        // track only, 6 s. Same dense-array expressibility
+        // note as the overlay transitions (see
+        // `overlay_transition_sample`).
+        Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            title: "test".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![
+                Track::main(),
+                Track {
+                    id: "t1".into(),
+                    kind: TrackKind::Title,
+                    name: "标题".into(),
+                    visible: true,
+                    muted: false,
+                },
+            ],
+            clips: vec![
+                Clip {
+                    src: "card1.webp".into(),
+                    duration: Tick::from_seconds(2.0),
+                    track: "t1".into(),
+                    caption: Some("第一章".into()),
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "card2.webp".into(),
+                    duration: Tick::from_seconds(2.0),
+                    track: "t1".into(),
+                    caption: Some("第二章".into()),
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "a.webp".into(),
+                    duration: Tick::from_seconds(6.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![Transition {
+                kind: TransitionKind::CrossFade,
+                duration: Tick::from_seconds(0.5),
+            }],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn title_transition_xfades_within_track() {
+        // Two 2 s title cards joined by a 0.5 s cross-fade:
+        // one xfade (offset 2 - 0.5 = 1.5), one overlay filter
+        // with a single 0..3.5 enable window, both cards
+        // scaled to the full frame. The main track has a
+        // single clip, so the only xfade in the plan is the
+        // title one; total stays the main track's 6 s. The
+        // captions split at the overlap: the first ends where
+        // the second starts, so two titles never show at
+        // once.
+        let t = title_transition_sample();
+        assert_eq!(t.total_duration(), Tick::from_seconds(6.0));
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert_eq!(joined.matches("xfade=").count(), 1, "{joined}");
+        assert!(
+            joined.contains("xfade=transition=fade:duration=0.5:offset=1.500"),
+            "title xfade: {joined}"
+        );
+        assert_eq!(joined.matches("overlay=").count(), 1, "{joined}");
+        assert!(
+            joined.contains("overlay=x=0:y=0:enable='between(t,0.000,3.500)'"),
+            "single enable window: {joined}"
+        );
+        assert_eq!(
+            joined
+                .matches("force_original_aspect_ratio=increase")
+                .count(),
+            3,
+            "main + 2 cards: {joined}"
+        );
+        assert!(joined.contains("-map [vsub]"), "map: {joined}");
+        let ass = build_ass(&t);
+        assert!(
+            ass.contains("Dialogue: 0,0:00:00.00,0:00:01.50,Title,,0,0,0,,第一章"),
+            "first caption ends at overlap: {ass}"
+        );
+        assert!(
+            ass.contains("Dialogue: 0,0:00:01.50,0:00:03.50,Title,,0,0,0,,第二章"),
+            "second caption: {ass}"
+        );
+    }
+
+    #[test]
+    fn title_chain_shortens_later_clips_on_same_track() {
+        // A third title card (1 s, no transition) follows
+        // the xfade-joined pair: it starts at 2 + 2 - 0.5 =
+        // 3.5, not at 4.0 — the transition overlap shortens
+        // the track, exactly like the overlay tracks.
+        let mut t = title_transition_sample();
+        t.clips.insert(
+            2,
+            Clip {
+                src: "card3.webp".into(),
+                duration: Tick::from_seconds(1.0),
+                track: "t1".into(),
+                caption: None,
+                extra: Default::default(),
+            },
+        );
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert_eq!(joined.matches("overlay=").count(), 2, "{joined}");
+        assert!(
+            joined.contains("overlay=x=0:y=0:enable='between(t,0.000,3.500)'"),
+            "chain window: {joined}"
+        );
+        assert!(
+            joined.contains("overlay=x=0:y=0:enable='between(t,3.500,4.500)'"),
+            "later card starts after overlap: {joined}"
+        );
+    }
+
+    #[test]
+    fn text_only_title_breaks_card_chain() {
+        // A text-only title between two cards breaks the
+        // xfade chain (there is no card to fade from or to):
+        // no xfade at all, two separate card overlays, but
+        // the windows still shorten by the overlaps — the
+        // first card ends where the text title starts, and
+        // the second card starts after it.
+        let mut t = title_transition_sample();
+        t.clips.insert(
+            1,
+            Clip {
+                src: "".into(),
+                duration: Tick::from_seconds(2.0),
+                track: "t1".into(),
+                caption: Some("插曲".into()),
+                extra: Default::default(),
+            },
+        );
+        t.transitions.push(Transition {
+            kind: TransitionKind::CrossFade,
+            duration: Tick::from_seconds(0.5),
+        });
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert_eq!(joined.matches("xfade=").count(), 0, "{joined}");
+        assert_eq!(joined.matches("overlay=").count(), 2, "{joined}");
+        assert!(
+            joined.contains("overlay=x=0:y=0:enable='between(t,0.000,1.500)'"),
+            "first card window: {joined}"
+        );
+        assert!(
+            joined.contains("overlay=x=0:y=0:enable='between(t,3.000,5.000)'"),
+            "second card window: {joined}"
+        );
+        let ass = build_ass(&t);
+        assert!(
+            ass.contains("Dialogue: 0,0:00:01.50,0:00:03.00,Title,,0,0,0,,插曲"),
+            "text title caption: {ass}"
+        );
+    }
+
+    #[test]
+    fn title_chain_past_total_is_trimmed() {
+        // Main track is 2 s; the title chain spans 3.5 s.
+        // The joined stream is trimmed to the shown 0..2 s
+        // and the enable window ends at the total.
+        let mut t = title_transition_sample();
+        t.clips[2].duration = Tick::from_seconds(2.0);
+        assert_eq!(t.total_duration(), Tick::from_seconds(2.0));
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(joined.contains("[tx0]trim=0:2"), "trimmed chain: {joined}");
+        assert!(
+            joined.contains("overlay=x=0:y=0:enable='between(t,0.000,2.000)'"),
+            "window clamped: {joined}"
+        );
     }
 }
