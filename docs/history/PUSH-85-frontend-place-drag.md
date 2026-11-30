@@ -1,8 +1,8 @@
 # PUSH-85 — 前端落点拖拽（P1-3 收尾第七件·同轨重叠自动换轨第三步）
 
 - 时间：2026-11-30 18:26 轮
-- 提交：功能提交 4a878a2d + 清单同步提交（待填）
-- 发版：v0.1.0-dev 已重打到（待填）（tag 已验证）；Release run（待填）；CI run（待填）。发版链已闭合。
+- 提交：功能提交 4a878a2d + 清单同步提交 38e5cbed
+- 发版：v0.1.0-dev 已重打到 38e5cbed（tag 已验证）；Release run 46401845849 completed SUCCESS（5 jobs 全过，含 Android APK；发版 15 个产物，含 APK + latest.json）；CI run 46401792773（38e5cbed）与 46401682515（4a878a2d）均 completed SUCCESS。发版链已闭合。
 - 目标：P1-3 收尾第七件——同轨重叠自动换轨的第三步：PUSH-83 把
   “按落点找空轨、没有则建新轨”做成了 `place_clip` 命令，本轮把
   它接到前端手势上：把片段拖到某轨某时间点就发 `place_clip`；
