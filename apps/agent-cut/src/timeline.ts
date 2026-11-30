@@ -2,7 +2,7 @@
 // { "agent-cut-project": 1, title, aspect, fps,
 //   tracks[{id, kind, name, visible, muted}],
 //   clips[{src, duration, track, caption}],
-//   transitions[{type, duration}], bgm{src, volume} | null,
+//   transitions[{index, type, duration}], bgm{src, volume} | null,
 //   subtitles[{start, end, text}] }
 //
 // 多轨道（P1-3）：时间线有一组轨道（video / audio / title），
@@ -10,6 +10,12 @@
 // （"v1"，名 "V1"），片段没有 track 时默认落主轨；总时长只计主轨
 // （第一条 video 轨，否则第一条轨道），叠加轨不拉长总时长；转场
 // 只能连同一轨道上相邻的两个片段，跨轨转场校验拒绝。
+//
+// 转场（PUSH-96：稀疏结构）：每条转场带 `index`——左片段的全局
+// 序号，连接片段 `index` 与 `index + 1`；数组位置不再有含义，
+// 同轨相邻片段对无论在全局顺序的什么位置都能拥有转场。旧文件
+// （稠密数组，条目无 `index`）加载时按数组位置补 `index`，语义
+// 不变；保存时一律写出 `index`。
 //
 // 格式版本：顶层 `"agent-cut-project"` 是项目文件格式版本，当前为 1。
 // 旧文件缺失该字段时按版本 1 加载；版本号不是 1 时加载直接报错拒绝
@@ -132,10 +138,10 @@ export function simulatePlaceClip(
   // 先移除转场；转场只看同轨邻片）。
   const joinedPrev =
     index > 0 &&
-    index - 1 < t.transitions.length &&
+    transitionAt(t, index - 1) !== undefined &&
     (t.clips[index - 1].track ?? DEFAULT_TRACK_ID) === curTrack;
   const joinedNext =
-    index < t.transitions.length &&
+    transitionAt(t, index) !== undefined &&
     index + 1 < t.clips.length &&
     (t.clips[index + 1].track ?? DEFAULT_TRACK_ID) === curTrack;
   if (joinedPrev || joinedNext) {
@@ -207,8 +213,17 @@ export interface Clip {
 }
 
 export interface Transition {
+  /** 左片段的全局序号：连接片段 `index` 与 `index + 1`
+   *  （PUSH-96：稀疏结构，数组位置不再有含义）。 */
+  index: number;
   type: string;
   duration: number;
+}
+
+/** 按边界找转场：连接片段 `index` 与 `index + 1` 的那条，
+ *  没有时返回 undefined（PUSH-96：数组位置不再是边界）。 */
+export function transitionAt(t: Timeline, index: number): Transition | undefined {
+  return t.transitions.find((tr) => tr.index === index);
 }
 
 /** 转场类型（与后端 Rust `TransitionKind` 同步）：
@@ -395,12 +410,13 @@ export function trackWindows(t: Timeline, trackId: string): ClipWindow[] {
     const endMs = startMs + secsToMs(Number(c.duration) || 0);
     out.push({ index: i, startMs, endMs });
     // 游标推到本片段结束处，减去连向同轨下一片段的转场重叠
-    // （全局相邻的片段对才有，最多 1 秒）。
+    // （全局相邻的片段对才有，最多 1 秒；按边界查转场）。
     let overlapMs = 0;
     if (idx + 1 < onTrack.length) {
       const next = onTrack[idx + 1];
-      if (next.i === i + 1 && i < t.transitions.length) {
-        overlapMs = Math.min(secsToMs(Number(t.transitions[i].duration) || 0), 1000);
+      if (next.i === i + 1) {
+        const tr = transitionAt(t, i);
+        if (tr) overlapMs = Math.min(secsToMs(Number(tr.duration) || 0), 1000);
       }
     }
     cursorMs = endMs - overlapMs;
@@ -561,23 +577,35 @@ export function validateLocally(t: Timeline): ValidationResult {
       errors.push(`片段 ${i + 1} 的轨道 "${trackId}" 不存在`);
     }
   });
-  t.transitions.forEach((tr, i) => {
+  // 转场（PUSH-96：稀疏结构，每条按 `index` 边界校验；重复边界、
+  // 越界、跨轨都拒绝，时长须短于它连接的两个片段）。
+  const seenBoundaries = new Set<number>();
+  t.transitions.forEach((tr) => {
+    const n = tr.index + 1;
     if (!isValidTransitionType(tr.type)) {
       errors.push(
-        `转场 ${i + 1} 的类型 "${tr.type}" 不支持（可选：cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve）`,
+        `转场 ${n} 的类型 "${tr.type}" 不支持（可选：cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve）`,
       );
     }
+    if (seenBoundaries.has(tr.index)) {
+      errors.push(`转场 ${n} 的边界重复（已有另一条转场连接片段 ${n} 与 ${n + 1}）`);
+    }
+    seenBoundaries.add(tr.index);
+    if (!Number.isInteger(tr.index) || tr.index < 0 || tr.index + 1 >= t.clips.length) {
+      errors.push(`转场 ${n} 越界：没有片段 ${n + 1} 可连接`);
+      return;
+    }
     if (!Number.isFinite(tr.duration) || tr.duration <= 0) {
-      errors.push(`转场 ${i + 1} 的时长必须大于 0，当前 ${Number.isFinite(tr.duration) ? formatSecs(tr.duration) : tr.duration}`);
-    } else if (i + 1 < t.clips.length) {
-      const a = t.clips[i].track ?? DEFAULT_TRACK_ID;
-      const b = t.clips[i + 1].track ?? DEFAULT_TRACK_ID;
+      errors.push(`转场 ${n} 的时长必须大于 0，当前 ${Number.isFinite(tr.duration) ? formatSecs(tr.duration) : tr.duration}`);
+    } else {
+      const a = t.clips[tr.index].track ?? DEFAULT_TRACK_ID;
+      const b = t.clips[tr.index + 1].track ?? DEFAULT_TRACK_ID;
       if (a !== b) {
-        errors.push(`转场 ${i + 1} 连接了不同轨道的片段（${a} → ${b}），请先去掉转场再跨轨移动`);
+        errors.push(`转场 ${n} 连接了不同轨道的片段（${a} → ${b}），请先去掉转场再跨轨移动`);
       } else {
-        const limit = Math.min(t.clips[i].duration, t.clips[i + 1].duration);
+        const limit = Math.min(t.clips[tr.index].duration, t.clips[tr.index + 1].duration);
         if (tr.duration >= limit) {
-          errors.push(`转场 ${i + 1} 的时长 ${formatSecs(tr.duration)} 必须小于相邻片段时长（${formatSecs(limit)}）`);
+          errors.push(`转场 ${n} 的时长 ${formatSecs(tr.duration)} 必须小于相邻片段时长（${formatSecs(limit)}）`);
         }
       }
     }
@@ -639,13 +667,9 @@ export function validateLocally(t: Timeline): ValidationResult {
       }
       if (idx === 0) continue;
       const prev = windows[idx - 1];
-      const joins =
-        prev.index + 1 === gi && prev.index < t.transitions.length;
-      if (joins) {
-        const overlapMs = Math.min(
-          secsToMs(Number(t.transitions[prev.index].duration) || 0),
-          1000,
-        );
+      const tr = prev.index + 1 === gi ? transitionAt(t, prev.index) : undefined;
+      if (tr) {
+        const overlapMs = Math.min(secsToMs(Number(tr.duration) || 0), 1000);
         const seqPosMs = prev.endMs - overlapMs;
         if (startMs !== seqPosMs) {
           errors.push(
@@ -788,10 +812,13 @@ export function parseTimeline(raw: unknown): Timeline {
         ...(Object.keys(clipExtra).length > 0 ? { extra: clipExtra } : {}),
       };
     }),
-    transitions: transitions.map((tr) => {
+    transitions: transitions.map((tr, pos) => {
       const t = tr as Record<string, unknown>;
       const rawType = typeof t.type === "string" ? t.type : "cross-fade";
+      // 稀疏结构（PUSH-96）：`index` 缺失时按数组位置补——
+      // 旧稠密文件就这么读入，语义不变；保存时一律写出 index。
       return {
+        index: typeof t.index === "number" ? t.index : pos,
         type: normalizeTransitionType(rawType),
         duration: typeof t.duration === "number" ? t.duration : 0.5,
       };
@@ -890,9 +917,9 @@ export const SAMPLE_TIMELINE: Timeline = {
     },
   ],
   transitions: [
-    { type: "cross-fade", duration: 0.5 },
-    { type: "cross-fade", duration: 0.5 },
-    { type: "cross-fade", duration: 0.5 },
+    { index: 0, type: "cross-fade", duration: 0.5 },
+    { index: 1, type: "cross-fade", duration: 0.5 },
+    { index: 2, type: "cross-fade", duration: 0.5 },
   ],
   bgm: null,
   subtitles: [

@@ -71,7 +71,15 @@ pub struct Timeline {
     #[serde(default = "default_tracks")]
     pub tracks: Vec<Track>,
     pub clips: Vec<Clip>,
-    #[serde(default)]
+    /// Sparse transitions (PUSH-96): one entry per boundary
+    /// that has a transition, keyed by the left clip's global
+    /// index (`Transition::index` joins clips `index` and
+    /// `index + 1`). Old dense files — entries without an
+    /// `index` — load with the array position as the index
+    /// (see `deserialize_transitions`), so every file
+    /// written before PUSH-96 loads unchanged; new files
+    /// always write `index`.
+    #[serde(default, deserialize_with = "deserialize_transitions")]
     pub transitions: Vec<Transition>,
     #[serde(default)]
     pub bgm: Option<Bgm>,
@@ -266,6 +274,18 @@ pub struct Clip {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Transition {
+    /// Global index of the left clip: this transition joins
+    /// clips `index` and `index + 1` (PUSH-96: sparse — the
+    /// entry lives at its boundary, not at its array
+    /// position, so an overlay / title pair at the end of
+    /// the global order can have a transition without filler
+    /// entries for the boundaries before it). Serialized
+    /// first, as `"index"`. A lone `Transition` parsed
+    /// without `index` defaults to 0; the timeline-level
+    /// `deserialize_transitions` fills in the array
+    /// position for old dense files instead.
+    #[serde(default)]
+    pub index: usize,
     /// Transition kind, serialized as the `type` string in
     /// timeline.json. Canonical names use hyphens
     /// (`cross-fade`, `fade-black`, `fade-white`, `wipe-left`,
@@ -282,6 +302,41 @@ pub struct Transition {
     /// Clamped to 1.0 in render planning, matching the Python prototype.
     #[serde(with = "tick_seconds")]
     pub duration: Tick,
+}
+
+/// One transition entry as it appears in timeline.json:
+/// `index` is optional — old dense files omit it, and then
+/// the entry joins the clips at its array position.
+#[derive(Deserialize)]
+struct RawTransition {
+    #[serde(default)]
+    index: Option<usize>,
+    #[serde(rename = "type", default = "default_transition_kind")]
+    kind: TransitionKind,
+    #[serde(with = "tick_seconds")]
+    duration: Tick,
+}
+
+/// Timeline-level transitions deserializer (PUSH-96): each
+/// entry's `index`, when present, is its boundary; when
+/// absent (every file written before PUSH-96) the array
+/// position is the boundary, so dense files load with
+/// exactly their old meaning. New files always write
+/// `index` (see `Transition::index`).
+fn deserialize_transitions<'de, D>(deserializer: D) -> Result<Vec<Transition>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Vec::<RawTransition>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .enumerate()
+        .map(|(pos, r)| Transition {
+            index: r.index.unwrap_or(pos),
+            kind: r.kind,
+            duration: r.duration,
+        })
+        .collect())
 }
 
 fn default_transition_kind() -> TransitionKind {
@@ -381,6 +436,10 @@ pub enum TimelineError {
     TransitionWithExplicitStart(usize, usize, Tick, Tick),
     #[error("transition {0} joins clips on different tracks")]
     CrossTrackTransition(usize),
+    #[error("duplicate transition at boundary {0}")]
+    DuplicateTransition(usize),
+    #[error("transition {0} joins clip {0} with clip {1}, but the timeline has only {2} clips")]
+    TransitionOutOfRange(usize, usize, usize),
     #[error("gap color \"{0}\" must be a #RRGGBB hex color")]
     InvalidGapColor(String),
     #[error("title card color \"{0}\" must be a #RRGGBB hex color")]
@@ -464,23 +523,38 @@ impl Timeline {
                 return Err(TimelineError::UnknownClipTrack(i, c.track.clone()));
             }
         }
+        // Sparse transitions (PUSH-96): each entry is keyed
+        // by its boundary `index` — it joins clips `index`
+        // and `index + 1`, wherever they sit in the global
+        // order. Two entries on one boundary, a boundary
+        // past the last clip, and a cross-track join are all
+        // rejected; a transition shorter than both clips it
+        // joins is the only other requirement, matching the
+        // prototype rule.
         for (i, t) in self.transitions.iter().enumerate() {
+            if self.transitions[..i].iter().any(|u| u.index == t.index) {
+                return Err(TimelineError::DuplicateTransition(t.index));
+            }
+        }
+        for t in &self.transitions {
             if !t.duration.is_positive() {
-                return Err(TimelineError::BadTransition(i, t.duration));
+                return Err(TimelineError::BadTransition(t.index, t.duration));
             }
-            // A transition joins clip i and clip i+1; both must
-            // sit on the same track, otherwise the join is
-            // meaningless (an overlay clip is not sequential).
-            if i + 1 < self.clips.len() && self.clips[i].track != self.clips[i + 1].track {
-                return Err(TimelineError::CrossTrackTransition(i));
+            if t.index + 1 >= self.clips.len() {
+                return Err(TimelineError::TransitionOutOfRange(
+                    t.index,
+                    t.index + 1,
+                    self.clips.len(),
+                ));
             }
-            // A transition joins clip i and clip i+1; it must be
-            // shorter than both, matching the prototype rule.
-            if i + 1 < self.clips.len() {
-                let limit = self.clips[i].duration.min(self.clips[i + 1].duration);
-                if t.duration >= limit {
-                    return Err(TimelineError::BadTransition(i, t.duration));
-                }
+            if self.clips[t.index].track != self.clips[t.index + 1].track {
+                return Err(TimelineError::CrossTrackTransition(t.index));
+            }
+            let limit = self.clips[t.index]
+                .duration
+                .min(self.clips[t.index + 1].duration);
+            if t.duration >= limit {
+                return Err(TimelineError::BadTransition(t.index, t.duration));
             }
         }
         // Explicit starts (PUSH-82, main track since PUSH-84):
@@ -508,9 +582,10 @@ impl Timeline {
                     continue;
                 }
                 let (prev_gi, _, prev_end) = windows[idx - 1];
-                let joins = prev_gi + 1 == *gi && self.transitions.get(prev_gi).is_some();
-                if joins {
-                    let d = self.transitions[prev_gi].duration.min(Tick::SECOND);
+                let joined = prev_gi + 1 == *gi;
+                let trans = joined.then(|| self.transition_at(prev_gi)).flatten();
+                if let Some(t) = trans {
+                    let d = t.duration.min(Tick::SECOND);
                     let seq_pos = prev_end - d;
                     if *start != seq_pos {
                         return Err(TimelineError::TransitionWithExplicitStart(
@@ -549,6 +624,13 @@ impl Timeline {
             .or_else(|| self.tracks.first())
             .map(|t| t.id.as_str())
             .unwrap_or(DEFAULT_TRACK_ID)
+    }
+
+    /// The transition joining clips `index` and `index + 1`,
+    /// if one exists (PUSH-96: sparse lookup by boundary —
+    /// the array position means nothing anymore).
+    pub fn transition_at(&self, index: usize) -> Option<&Transition> {
+        self.transitions.iter().find(|t| t.index == index)
     }
 
     /// `(index, clip)` pairs sitting on the given track, in
@@ -594,7 +676,7 @@ impl Timeline {
             if idx + 1 < track_clips.len() {
                 let (next_gi, _) = track_clips[idx + 1];
                 if next_gi == *gi + 1 {
-                    if let Some(t) = self.transitions.get(*gi) {
+                    if let Some(t) = self.transition_at(*gi) {
                         overlap = t.duration.min(Tick::SECOND);
                     }
                 }
@@ -1019,6 +1101,7 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
+                index: 0,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1090,7 +1173,7 @@ mod tests {
         ] {
             let json = format!(
                 r#"{{"title": "x", "aspect": "9:16", "fps": 30,
-                    "clips": [{{"src": "a.webp", "duration": 3}}],
+                    "clips": [{{"src": "a.webp", "duration": 3}}, {{"src": "b.webp", "duration": 3}}],
                     "transitions": [{{"type": "{name}", "duration": 0.5}}]}}"#
             );
             let t = Timeline::from_json(&json).unwrap();
@@ -1109,7 +1192,7 @@ mod tests {
         // use the single word "fade"; it means cross-fade.
         let json = r#"{
             "title": "x", "aspect": "9:16", "fps": 30,
-            "clips": [{"src": "a.webp", "duration": 3}],
+            "clips": [{"src": "a.webp", "duration": 3}, {"src": "b.webp", "duration": 3}],
             "transitions": [{"type": "fade", "duration": 0.5}]
         }"#;
         let t = Timeline::from_json(json).unwrap();
@@ -1124,7 +1207,7 @@ mod tests {
     fn missing_transition_type_defaults_to_cross_fade() {
         let json = r#"{
             "title": "x", "aspect": "9:16", "fps": 30,
-            "clips": [{"src": "a.webp", "duration": 3}],
+            "clips": [{"src": "a.webp", "duration": 3}, {"src": "b.webp", "duration": 3}],
             "transitions": [{"duration": 0.5}]
         }"#;
         let t = Timeline::from_json(json).unwrap();
@@ -1289,6 +1372,7 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
+                index: 0,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1677,5 +1761,139 @@ mod tests {
         t.clips[1].start = Some(Tick::from_seconds(100.0));
         t.validate().unwrap();
         assert_eq!(t.total_duration(), Tick::from_seconds(3.0));
+    }
+
+    // -- Sparse transitions (PUSH-96) -------------------------------
+
+    #[test]
+    fn sparse_transition_at_end_of_global_order() {
+        // The case the dense array could not express: clips
+        // [main 3 s, main 3 s, overlay 2 s, overlay 2 s]
+        // with the transition on the overlay pair at boundary
+        // 2 — the last boundary in global order, with no
+        // filler entries for boundaries 0 and 1.
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "tracks": [
+                {"id": "v1", "kind": "video"},
+                {"id": "v2", "kind": "video"}
+            ],
+            "clips": [
+                {"src": "a.webp", "duration": 3, "track": "v1"},
+                {"src": "b.webp", "duration": 3, "track": "v1"},
+                {"src": "c.webp", "duration": 2, "track": "v2"},
+                {"src": "d.webp", "duration": 2, "track": "v2"}
+            ],
+            "transitions": [{"index": 2, "type": "cross-fade", "duration": 0.5}]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.transitions.len(), 1);
+        assert_eq!(t.transitions[0].index, 2);
+        assert!(t.transition_at(0).is_none());
+        assert!(t.transition_at(1).is_none());
+        assert_eq!(
+            t.transition_at(2).map(|tr| tr.duration),
+            Some(Tick::from_seconds(0.5))
+        );
+        // The overlay pair overlaps by the transition: the
+        // second overlay clip starts at 2 - 0.5 = 1.5.
+        assert_eq!(
+            t.track_windows("v2"),
+            vec![
+                (2, Tick::ZERO, Tick::from_seconds(2.0)),
+                (3, Tick::from_seconds(1.5), Tick::from_seconds(3.5)),
+            ]
+        );
+        // Total is the main track only: 3 + 3, no main
+        // transition to deduct.
+        assert_eq!(t.total_duration(), Tick::from_seconds(6.0));
+        // Saving writes the sparse entry back with its index.
+        let out = serde_json::to_string(&t).unwrap();
+        assert!(out.contains("\"index\":2"), "sparse index written: {out}");
+        let back = Timeline::from_json(&out).unwrap();
+        assert_eq!(back.transitions[0].index, 2);
+        assert_eq!(back.track_windows("v2")[1].1, Tick::from_seconds(1.5));
+    }
+
+    #[test]
+    fn dense_transitions_file_loads_with_position_as_index() {
+        // An old file: the transition entry carries no
+        // `index`, so the array position is the boundary —
+        // exactly the old dense meaning.
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [
+                {"src": "a.webp", "duration": 3},
+                {"src": "b.webp", "duration": 3},
+                {"src": "c.webp", "duration": 3}
+            ],
+            "transitions": [
+                {"type": "fade", "duration": 0.5},
+                {"type": "wipe-left", "duration": 0.5}
+            ]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.transitions.len(), 2);
+        assert_eq!(t.transitions[0].index, 0);
+        assert_eq!(t.transitions[0].kind, TransitionKind::CrossFade);
+        assert_eq!(t.transitions[1].index, 1);
+        assert_eq!(t.transitions[1].kind, TransitionKind::WipeLeft);
+        assert_eq!(t.total_duration(), Tick::from_seconds(8.0));
+        // Saving migrates the file to the sparse form: both
+        // entries gain an explicit index.
+        let out = serde_json::to_string(&t).unwrap();
+        assert!(out.contains("\"index\":0"), "migrated: {out}");
+        assert!(out.contains("\"index\":1"), "migrated: {out}");
+        let back = Timeline::from_json(&out).unwrap();
+        assert_eq!(back.transitions[0].index, 0);
+        assert_eq!(back.transitions[1].index, 1);
+    }
+
+    #[test]
+    fn sparse_transition_validation_rejects_bad_boundaries() {
+        // Duplicate boundary: two entries on boundary 0.
+        let dup = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [{"src": "a.webp", "duration": 3}, {"src": "b.webp", "duration": 3}],
+            "transitions": [
+                {"index": 0, "type": "cross-fade", "duration": 0.5},
+                {"index": 0, "type": "fade-black", "duration": 0.5}
+            ]
+        }"#;
+        assert!(matches!(
+            Timeline::from_json(dup),
+            Err(TimelineError::DuplicateTransition(0))
+        ));
+        // Out of range: boundary 2 on a 2-clip timeline has
+        // no clip after it.
+        let oob = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [{"src": "a.webp", "duration": 3}, {"src": "b.webp", "duration": 3}],
+            "transitions": [{"index": 2, "type": "cross-fade", "duration": 0.5}]
+        }"#;
+        assert!(matches!(
+            Timeline::from_json(oob),
+            Err(TimelineError::TransitionOutOfRange(2, 3, 2))
+        ));
+        // Cross-track at a sparse boundary: boundary 1 joins
+        // the main clip 1 with the overlay clip 2.
+        let cross = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "tracks": [
+                {"id": "v1", "kind": "video"},
+                {"id": "v2", "kind": "video"}
+            ],
+            "clips": [
+                {"src": "a.webp", "duration": 3, "track": "v1"},
+                {"src": "b.webp", "duration": 3, "track": "v1"},
+                {"src": "c.webp", "duration": 2, "track": "v2"},
+                {"src": "d.webp", "duration": 2, "track": "v2"}
+            ],
+            "transitions": [{"index": 1, "type": "cross-fade", "duration": 0.5}]
+        }"#;
+        assert!(matches!(
+            Timeline::from_json(cross),
+            Err(TimelineError::CrossTrackTransition(1))
+        ));
     }
 }

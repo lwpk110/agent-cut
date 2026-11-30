@@ -165,6 +165,7 @@ import {
   totalDuration,
   trackLabel,
   trackWindows,
+  transitionAt,
   validateLocally,
 } from "./timeline";
 import type {
@@ -754,7 +755,7 @@ function renderExtraSummary(): void {
   if (!timeline) return;
   el("extra-summary").textContent =
     timeline.transitions.length > 0
-      ? `转场：${timeline.transitions.map((t, i) => `${i + 1}. ${t.type} ${formatSecsShort(t.duration)}`).join("； ")}`
+      ? `转场：${timeline.transitions.map((t) => `${t.index + 1}. ${t.type} ${formatSecsShort(t.duration)}`).join("； ")}`
       : "无转场";
 }
 
@@ -780,11 +781,14 @@ function renderTransitions(): void {
         !isValidTransitionType(t.type) && t.type
           ? `<option value="${esc(t.type)}" selected>未知类型：${esc(t.type)}</option>`
           : "";
+      // 行号 i 只是 DOM 行的序号（data-transition-* 传它）；显示的
+      // “转场 N（片段 a → b）”按稀疏边界 t.index 算，后端命令也
+      // 按 t.index 发（PUSH-96）。
       return `<div class="sub-row">
-        <span>转场 ${i + 1}（片段 ${i + 1} → ${i + 2}）</span>
-        <select data-transition-type="${i}" aria-label="转场 ${i + 1} 类型">${unknown}${options}</select>
+        <span>转场 ${t.index + 1}（片段 ${t.index + 1} → ${t.index + 2}）</span>
+        <select data-transition-type="${i}" aria-label="转场 ${t.index + 1} 类型">${unknown}${options}</select>
         <input type="number" min="0.1" step="0.001" value="${formatSecsNum(t.duration)}"
-          data-transition="${i}" aria-label="转场 ${i + 1} 时长（秒）" /> 秒
+          data-transition="${i}" aria-label="转场 ${t.index + 1} 时长（秒）" /> 秒
       </div>`;
     })
     .join("");
@@ -1039,11 +1043,13 @@ function diffTimelineCommands(before: Timeline, after: Timeline): unknown[] | nu
   });
   before.transitions.forEach((tr, i) => {
     const next = after.transitions[i];
+    // 发给后端的 index 是稀疏边界 tr.index，不是数组位置
+    // （PUSH-96；行内输入一次只改一个字段，数组顺序不变）。
     if (tr.duration !== next.duration) {
-      commands.push({ op: "set_transition_duration", index: i, duration: next.duration });
+      commands.push({ op: "set_transition_duration", index: tr.index, duration: next.duration });
     }
     if (tr.type !== next.type) {
-      commands.push({ op: "set_transition_type", index: i, type: next.type });
+      commands.push({ op: "set_transition_type", index: tr.index, type: next.type });
     }
   });
   before.subtitles.forEach((sub, i) => {
@@ -1326,13 +1332,16 @@ function renderTrack(): void {
             `</div>`,
         );
         if (win) prevEndMs = Math.max(prevEndMs, win.endMs);
-        // 转场只画在同一轨道上全局相邻的两个片段之间。
+        // 转场只画在同一轨道上全局相邻的两个片段之间
+        // （按边界查转场，PUSH-96）。
         const next = lane.indices[j + 1];
-        if (next === i + 1 && i < t.transitions.length) {
-          const tr = t.transitions[i];
-          parts.push(
-            `<div class="transition-mark" title="转场 ${esc(tr.type)}">${esc(tr.type)}<br>${formatSecsShort(tr.duration)}</div>`,
-          );
+        if (next === i + 1) {
+          const tr = transitionAt(t, i);
+          if (tr) {
+            parts.push(
+              `<div class="transition-mark" title="转场 ${esc(tr.type)}">${esc(tr.type)}<br>${formatSecsShort(tr.duration)}</div>`,
+            );
+          }
         }
       });
       const empty =
@@ -1384,7 +1393,7 @@ async function moveClipToTrack(index: number, trackId: string): Promise<void> {
     if (n < 0 || n >= t.clips.length) return false;
     const trIdx = Math.min(index, n);
     return (
-      trIdx < t.transitions.length &&
+      transitionAt(t, trIdx) !== undefined &&
       (t.clips[n].track ?? DEFAULT_TRACK_ID) !== trackId
     );
   });
@@ -2344,16 +2353,19 @@ async function nudgeClipDuration(index: number, delta: number): Promise<void> {
 /** 转场类型选择：下拉框改类型是离散操作，发 set_transition_type
  *  命令（可撤销）；只改类型不改时长，总时长不变，刷新轨道标记、
  *  摘要并触发重校验。本次改动由本函数自己负责撤销：先把行内输入
- *  的待提交快照清掉，避免 document 的 change 监听又按差量发一遍。 */
+ *  的待提交快照清掉，避免 document 的 change 监听又按差量发一遍。
+ *  `index` 是转场行的数组位置（data-transition-type 传它），发给
+ *  后端的 index 是该条的稀疏边界 `tr.index`（PUSH-96）。 */
 async function setTransitionType(index: number, type: string): Promise<void> {
   if (!timeline) return;
-  if (!Number.isInteger(index) || !timeline.transitions[index]) return;
+  const tr = timeline.transitions[index];
+  if (!Number.isInteger(index) || !tr) return;
   if (!isValidTransitionType(type)) return;
-  if (timeline.transitions[index].type === type) return;
+  if (tr.type === type) return;
   pendingEditSnapshot = null;
   const outcome = await applyTimelineCommand({
     op: "set_transition_type",
-    index,
+    index: tr.index,
     type,
   });
   if (outcome.status === "applied" || outcome.status === "stale") return;
@@ -2363,7 +2375,7 @@ async function setTransitionType(index: number, type: string): Promise<void> {
     return;
   }
   pushUndo();
-  timeline.transitions[index].type = type;
+  tr.type = type;
   renderTrack();
   renderExtraSummary();
   scheduleValidation();

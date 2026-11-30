@@ -58,6 +58,10 @@
 // 42. 字幕底框透明度：subtitle_bg_opacity 解析保留、序列化写回、
 //     缺失时不写键；validateLocally 接受 0–100 整数、拒绝 101 /
 //     负数 / 小数 / 非数字。
+// 43. 稀疏转场（PUSH-96）：叠加轨转场在全局顺序末尾仍生效——
+//     片段 [主轨、主轨、叠加、叠加]、转场 index 2；旧稠密文件
+//     （无 index）按数组位置读入、保存时写出 index；重复边界、
+//     越界、跨轨边界都拒绝。
 
 import assert from "node:assert/strict";
 import {
@@ -92,7 +96,12 @@ const base = {
   title: "test",
   aspect: "9:16",
   fps: 30,
-  clips: [{ src: "a.webp", duration: 3 }],
+  // 两个片段才能让那条转场合法：PUSH-96 起转场越界（没有后一片
+  // 可连接）校验拒绝，单片段时间线不能带转场。
+  clips: [
+    { src: "a.webp", duration: 3 },
+    { src: "b.webp", duration: 3 },
+  ],
   transitions: [{ type: "fade", duration: 0.5 }],
   bgm: null,
   subtitles: [{ start: 0, end: 3, text: "雪夜青溪" }],
@@ -169,7 +178,10 @@ check("含未知字段的文件往返后校验仍通过、已知字段不变", (
     ...structuredClone(base),
     "agent-cut-project": 1,
     "future-flag": true,
-    clips: [{ src: "a.webp", duration: 3, effect: "glow" }],
+    clips: [
+      { src: "a.webp", duration: 3, effect: "glow" },
+      { src: "b.webp", duration: 3 },
+    ],
   };
   const t = parseTimeline(raw);
   const t2 = parseTimeline(JSON.parse(serializeTimeline(t)));
@@ -799,4 +811,90 @@ check("字幕底框透明度：解析保留、序列化写回、缺失不写键�
   assert.equal(validateLocally(tampered).ok, false);
 });
 
-console.log(`\n${passed}/42 timeline-format assertions passed`);
+check("稀疏转场：叠加轨转场在全局顺序末尾仍生效，旧稠密文件按位置读入", () => {
+  // 片段 [主轨、主轨、叠加、叠加]，转场只在边界 2（叠加对），
+  // 前面两个边界没有任何条目——稠密数组写不出这种文件。
+  const sparse = parseTimeline({
+    title: "sparse",
+    aspect: "9:16",
+    fps: 30,
+    tracks: [
+      { id: "v1", kind: "video", name: "V1" },
+      { id: "v2", kind: "video", name: "V2" },
+    ],
+    clips: [
+      { src: "a.webp", duration: 3, track: "v1" },
+      { src: "b.webp", duration: 3, track: "v1" },
+      { src: "c.webp", duration: 2, track: "v2" },
+      { src: "d.webp", duration: 2, track: "v2" },
+    ],
+    transitions: [{ index: 2, type: "cross-fade", duration: 0.5 }],
+    bgm: null,
+    subtitles: [],
+  });
+  assert.equal(validateLocally(sparse).ok, true);
+  assert.equal(sparse.transitions[0].index, 2);
+  // 叠加轨窗口：第二片被转场重叠提前到 1.5 开始。
+  const wins = trackWindows(sparse, "v2");
+  assert.deepEqual(
+    wins.map((w) => [w.index, w.startMs, w.endMs]),
+    [
+      [2, 0, 2000],
+      [3, 1500, 3500],
+    ],
+  );
+  // 总时长只计主轨：3 + 3 = 6。
+  assert.equal(totalDuration(sparse), 6);
+  // 保存时写出 index，往返后仍在边界 2。
+  const out = JSON.parse(serializeTimeline(sparse));
+  assert.equal(out.transitions[0].index, 2);
+  assert.equal(parseTimeline(out).transitions[0].index, 2);
+  // 旧稠密文件（无 index）按数组位置读入、保存时写出 index。
+  const dense = parseTimeline({
+    title: "dense",
+    aspect: "9:16",
+    fps: 30,
+    clips: [
+      { src: "a.webp", duration: 3 },
+      { src: "b.webp", duration: 3 },
+      { src: "c.webp", duration: 3 },
+    ],
+    transitions: [
+      { type: "fade", duration: 0.5 },
+      { type: "wipe-left", duration: 0.5 },
+    ],
+    bgm: null,
+    subtitles: [],
+  });
+  assert.equal(dense.transitions[0].index, 0);
+  assert.equal(dense.transitions[0].type, "cross-fade");
+  assert.equal(dense.transitions[1].index, 1);
+  assert.equal(validateLocally(dense).ok, true);
+  const denseOut = JSON.parse(serializeTimeline(dense));
+  assert.equal(denseOut.transitions[0].index, 0);
+  assert.equal(denseOut.transitions[1].index, 1);
+  // 非法边界都拒绝：重复边界、越界、跨轨边界。
+  const dup = parseTimeline({
+    ...structuredClone(sparse),
+    transitions: [
+      { index: 2, type: "cross-fade", duration: 0.5 },
+      { index: 2, type: "fade-black", duration: 0.5 },
+    ],
+  });
+  assert.equal(validateLocally(dup).ok, false);
+  assert.match(validateLocally(dup).errors.join(" "), /边界重复/);
+  const oob = parseTimeline({
+    ...structuredClone(sparse),
+    transitions: [{ index: 3, type: "cross-fade", duration: 0.5 }],
+  });
+  assert.equal(validateLocally(oob).ok, false);
+  assert.match(validateLocally(oob).errors.join(" "), /越界/);
+  const cross = parseTimeline({
+    ...structuredClone(sparse),
+    transitions: [{ index: 1, type: "cross-fade", duration: 0.5 }],
+  });
+  assert.equal(validateLocally(cross).ok, false);
+  assert.match(validateLocally(cross).errors.join(" "), /不同轨道/);
+});
+
+console.log(`\n${passed}/43 timeline-format assertions passed`);

@@ -118,7 +118,7 @@ pub(crate) fn title_windows(timeline: &Timeline) -> Vec<(usize, Tick, Tick)> {
             let start = clip.start.unwrap_or(track_time);
             // A transition joins this clip to the next one on
             // the same track when the pair is globally
-            // adjacent (dense `transitions` array, same rule
+            // adjacent (sparse `transitions` lookup, same rule
             // as the overlay chains). `validate` guarantees
             // the transition is shorter than both clips, so
             // the overlap can never push the next start
@@ -127,7 +127,7 @@ pub(crate) fn title_windows(timeline: &Timeline) -> Vec<(usize, Tick, Tick)> {
             if idx + 1 < track_clips.len() {
                 let (next_gi, _) = track_clips[idx + 1];
                 if next_gi == *gi + 1 {
-                    if let Some(t) = timeline.transitions.get(*gi) {
+                    if let Some(t) = timeline.transition_at(*gi) {
                         overlap = t.duration.min(Tick::SECOND);
                     }
                 }
@@ -352,14 +352,16 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
         // globally adjacent main-track clips; a gap segment
         // can never be transition-joined.
         let joined = match (prev_gi, next_gi) {
-            (Some(p), Some(q)) => *q == *p + 1 && timeline.transitions.get(*p).is_some(),
+            (Some(p), Some(q)) => *q == *p + 1 && timeline.transition_at(*p).is_some(),
             _ => false,
         };
         if joined {
             // A transition joins these two clips: xfade, with
             // the duration clamped to 1 s like the prototype.
             let p = prev_gi.unwrap();
-            let t = &timeline.transitions[p];
+            let t = timeline
+                .transition_at(p)
+                .expect("joined pair has a transition");
             let d = t.duration.min(Tick::SECOND);
             let kind = t.kind.xfade_name();
             let nxt = format!("x{p}");
@@ -431,11 +433,15 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
             while i + 1 < track_clips.len() {
                 let (prev_gi, _) = track_clips[i];
                 let (next_gi, next) = track_clips[i + 1];
-                let joined = next_gi == prev_gi + 1 && timeline.transitions.get(prev_gi).is_some();
+                let joined = next_gi == prev_gi + 1 && timeline.transition_at(prev_gi).is_some();
                 if !joined {
                     break;
                 }
-                let d = timeline.transitions[prev_gi].duration.min(Tick::SECOND);
+                let d = timeline
+                    .transition_at(prev_gi)
+                    .expect("joined pair has a transition")
+                    .duration
+                    .min(Tick::SECOND);
                 chain.push(track_clips[i + 1]);
                 chain_span += next.duration - d;
                 i += 1;
@@ -480,7 +486,9 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
             for win in chain.windows(2) {
                 let (prev_gi, _) = win[0];
                 let (next_gi, next) = win[1];
-                let t = &timeline.transitions[prev_gi];
+                let t = timeline
+                    .transition_at(prev_gi)
+                    .expect("joined pair has a transition");
                 let d = t.duration.min(Tick::SECOND);
                 let kind = t.kind.xfade_name();
                 let nxt = format!("ox{prev_gi}");
@@ -552,7 +560,7 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
                 && prev_clip.track == next_clip.track
                 && !prev_clip.src.trim().is_empty()
                 && !next_clip.src.trim().is_empty()
-                && timeline.transitions.get(prev_gi).is_some();
+                && timeline.transition_at(prev_gi).is_some();
             if !joined {
                 break;
             }
@@ -635,7 +643,9 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
         for win in chain.windows(2) {
             let (prev_gi, _, _) = win[0];
             let (next_gi, _, _) = win[1];
-            let t = &timeline.transitions[prev_gi];
+            let t = timeline
+                .transition_at(prev_gi)
+                .expect("joined pair has a transition");
             let d = t.duration.min(Tick::SECOND);
             let kind = t.kind.xfade_name();
             let nxt = format!("tx{prev_gi}");
@@ -713,11 +723,15 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
             while i + 1 < track_clips.len() {
                 let (prev_gi, _) = track_clips[i];
                 let (next_gi, next) = track_clips[i + 1];
-                let joined = next_gi == prev_gi + 1 && timeline.transitions.get(prev_gi).is_some();
+                let joined = next_gi == prev_gi + 1 && timeline.transition_at(prev_gi).is_some();
                 if !joined {
                     break;
                 }
-                let d = timeline.transitions[prev_gi].duration.min(Tick::SECOND);
+                let d = timeline
+                    .transition_at(prev_gi)
+                    .expect("joined pair has a transition")
+                    .duration
+                    .min(Tick::SECOND);
                 chain.push(track_clips[i + 1]);
                 chain_span += next.duration - d;
                 i += 1;
@@ -761,7 +775,9 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
             for win in chain.windows(2) {
                 let (prev_gi, _) = win[0];
                 let (next_gi, _) = win[1];
-                let t = &timeline.transitions[prev_gi];
+                let t = timeline
+                    .transition_at(prev_gi)
+                    .expect("joined pair has a transition");
                 let d = t.duration.min(Tick::SECOND);
                 let nxt = format!("ax{prev_gi}");
                 filters.push(format!(
@@ -1013,6 +1029,7 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
+                index: 0,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1138,6 +1155,7 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
+                index: 0,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1487,14 +1505,13 @@ mod tests {
 
     fn overlay_transition_sample() -> Timeline {
         // The overlay clips come first in global order, so
-        // transitions[0] joins them (both on v2) and the
-        // main clip has no transition: total is the main
-        // track only, 6 s. A transitions entry can only sit
-        // at an index whose two clips share a track, so an
-        // overlay transition is expressible exactly when the
-        // overlay clips precede the track boundary in clip
-        // order — that is a property of the dense transitions
-        // array, not of the planner.
+        // the transition at boundary 0 joins them (both on
+        // v2) and the main clip has no transition: total is
+        // the main track only, 6 s. (PUSH-96: transitions
+        // are sparse now, so an overlay pair at the end of
+        // the global order can carry a transition too — see
+        // `sparse_overlay_transition_at_end_of_global_order`
+        // below; this sample keeps the old layout.)
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
@@ -1541,6 +1558,7 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
+                index: 0,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1576,6 +1594,97 @@ mod tests {
         assert!(joined.contains("-map [ol0]"), "map: {joined}");
         assert!(!joined.contains("concat="), "no hard cut: {joined}");
         assert!(joined.contains("fade=t=out:st=5.500"), "fade-out: {joined}");
+    }
+
+    #[test]
+    fn sparse_overlay_transition_at_end_of_global_order() {
+        // PUSH-96: the overlay pair sits at the END of the
+        // global order — [main 3 s, main 3 s, overlay 2 s,
+        // overlay 2 s] — and its transition lives at boundary
+        // 2, with no entries for boundaries 0 and 1. The
+        // dense array could not express this at all. The
+        // planner still xfade-joins the overlay chain: one
+        // xfade (offset 2 - 0.5 = 1.5), one overlay filter
+        // with a single 0..3.5 enable window; the main track
+        // hard-cuts (concat) between its two clips, and the
+        // total stays the main track's 6 s.
+        let t = Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
+            title_card_color: None,
+            subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
+            title: "test".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![
+                Track::main(),
+                Track {
+                    id: "v2".into(),
+                    kind: TrackKind::Video,
+                    name: "画中画".into(),
+                    visible: true,
+                    muted: false,
+                },
+            ],
+            clips: vec![
+                Clip {
+                    src: "a.webp".into(),
+                    duration: Tick::from_seconds(3.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    start: None,
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "b.webp".into(),
+                    duration: Tick::from_seconds(3.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    start: None,
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "pip.webp".into(),
+                    duration: Tick::from_seconds(2.0),
+                    track: "v2".into(),
+                    start: None,
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "pip2.webp".into(),
+                    duration: Tick::from_seconds(2.0),
+                    track: "v2".into(),
+                    start: None,
+                    caption: None,
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![Transition {
+                index: 2,
+                kind: TransitionKind::CrossFade,
+                duration: Tick::from_seconds(0.5),
+            }],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        };
+        assert_eq!(t.total_duration(), Tick::from_seconds(6.0));
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert_eq!(joined.matches("xfade=").count(), 1, "{joined}");
+        assert!(
+            joined.contains("xfade=transition=fade:duration=0.5:offset=1.500"),
+            "overlay xfade: {joined}"
+        );
+        assert_eq!(joined.matches("overlay=").count(), 1, "{joined}");
+        assert!(
+            joined.contains("overlay=x='W-w-20':y='H-h-20':enable='between(t,0.000,3.500)'"),
+            "single enable window: {joined}"
+        );
+        assert!(joined.contains("-map [ol2]"), "map: {joined}");
+        assert!(joined.contains("concat="), "main track hard cut: {joined}");
     }
 
     #[test]
@@ -1809,6 +1918,7 @@ mod tests {
             },
         ];
         t.transitions = vec![Transition {
+            index: 0,
             kind: TransitionKind::CrossFade,
             duration: Tick::from_seconds(0.5),
         }];
@@ -2259,6 +2369,7 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
+                index: 0,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -2364,6 +2475,7 @@ mod tests {
             },
         );
         t.transitions.push(Transition {
+            index: 1,
             kind: TransitionKind::CrossFade,
             duration: Tick::from_seconds(0.5),
         });

@@ -131,7 +131,11 @@ pub enum Command {
         #[serde(with = "tick_seconds")]
         duration: Tick,
     },
-    /// Set one transition's duration.
+    /// Set one transition's duration. `index` is the
+    /// boundary: the transition joining clips `index` and
+    /// `index + 1` (PUSH-96: sparse — there is no transition
+    /// at a boundary without an entry, and setting one is
+    /// rejected, not created).
     SetTransitionDuration {
         index: usize,
         #[serde(with = "tick_seconds")]
@@ -140,6 +144,8 @@ pub enum Command {
     /// Set one transition's kind (`cross-fade`, `fade-black`,
     /// `fade-white`, `wipe-left`, `wipe-right`, `dissolve`;
     /// the legacy `fade` still parses as cross-fade).
+    /// `index` is the boundary, same as
+    /// [`Command::SetTransitionDuration`].
     SetTransitionType {
         index: usize,
         #[serde(rename = "type")]
@@ -419,9 +425,9 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             // the caller removes the transition first (same
             // convention as `MoveClipToTrack`).
             let joined_prev = *index > 0
-                && timeline.transitions.get(index - 1).is_some()
+                && timeline.transition_at(index - 1).is_some()
                 && timeline.clips[index - 1].track == clip.track;
-            let joined_next = timeline.transitions.get(*index).is_some()
+            let joined_next = timeline.transition_at(*index).is_some()
                 && *index + 1 < timeline.clips.len()
                 && timeline.clips[index + 1].track == clip.track;
             if joined_prev || joined_next {
@@ -585,23 +591,21 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             Ok(format!("全部片段时长设为 {duration}"))
         }
         Command::SetTransitionDuration { index, duration } => {
-            if *index >= timeline.transitions.len() {
+            let Some(entry) = timeline.transitions.iter_mut().find(|t| t.index == *index) else {
                 return Err(reject(format!(
-                    "set_transition_duration: index {index} 超出转场数 {}",
-                    timeline.transitions.len()
+                    "set_transition_duration: 边界 {index} 处没有转场"
                 )));
-            }
-            timeline.transitions[*index].duration = *duration;
+            };
+            entry.duration = *duration;
             Ok(format!("第 {} 个转场时长设为 {duration}", index + 1))
         }
         Command::SetTransitionType { index, kind } => {
-            if *index >= timeline.transitions.len() {
+            let Some(entry) = timeline.transitions.iter_mut().find(|t| t.index == *index) else {
                 return Err(reject(format!(
-                    "set_transition_type: index {index} 超出转场数 {}",
-                    timeline.transitions.len()
+                    "set_transition_type: 边界 {index} 处没有转场"
                 )));
-            }
-            timeline.transitions[*index].kind = *kind;
+            };
+            entry.kind = *kind;
             Ok(format!("第 {} 个转场类型设为 {:?}", index + 1, kind))
         }
         Command::AddSubtitle { start, end, text } => {
@@ -960,6 +964,7 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
+                index: 0,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],

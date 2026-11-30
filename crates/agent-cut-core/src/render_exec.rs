@@ -356,6 +356,7 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
+                index: 0,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1262,6 +1263,7 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
+                index: 0,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1511,6 +1513,7 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
+                index: 0,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1581,6 +1584,7 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
+                index: 0,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.2),
             }],

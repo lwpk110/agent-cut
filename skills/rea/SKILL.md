@@ -15,7 +15,7 @@
 
 1. 拿自己草稿：用户在剪映里导出或提供自己的草稿文件，放在工作目录下，原文件不动。
 2. 解析 JSON：草稿文件本质是结构化数据，先确认顶层字段、版本、时间单位（秒 / 毫秒 / 帧），再逐层读片段、转场、字幕、音频轨道。
-3. 字段映射到 timeline：把草稿的片段、时长、顺序、转场类型、字幕起止、音乐音量，一一对应到 `title / aspect / fps / clips{src,duration,caption} / transitions{type,duration} / bgm{src,volume} / subtitles{start,end,text}`。映射不上的字段记下来，不要猜一个值填进去。
+3. 字段映射到 timeline：把草稿的片段、时长、顺序、转场类型、字幕起止、音乐音量，一一对应到 `title / aspect / fps / clips{src,duration,caption} / transitions{index,type,duration} / bgm{src,volume} / subtitles{start,end,text}`（转场 `index` 是左片段全局序号，PUSH-96 起稀疏结构）。映射不上的字段记下来，不要猜一个值填进去。
 4. 改完导回验证：用映射结果生成一个 timeline.json，渲染一个小样，对照原草稿逐项核对。不一致就改映射表，不改原草稿。
 5. 写文档：把字段名、含义、单位、取值范围、边界情况写进 `skills/rea/references/draft-format.md`，附一个最小可复现的例子。
 

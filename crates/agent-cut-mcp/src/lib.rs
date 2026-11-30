@@ -63,7 +63,7 @@ pub fn list_tools() -> Vec<Tool> {
                 json!({
                     "timeline_json": {
                         "type": "string",
-                        "description": "时间线 JSON。字段：title、aspect（\"9:16\" 或 \"16:9\"）、fps、clips[{src, duration, caption?}]、transitions[{type, duration}]（type 可选 cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；旧文件里的 fade 等同 cross-fade）、bgm?、subtitles[{start, end, text}]。"
+                        "description": "时间线 JSON。字段：title、aspect（\"9:16\" 或 \"16:9\"）、fps、clips[{src, duration, caption?}]、transitions[{index, type, duration}]（index 是左片段全局序号，连接片段 index 与 index+1；旧文件缺 index 时按数组位置读；type 可选 cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；旧文件里的 fade 等同 cross-fade）、bgm?、subtitles[{start, end, text}]。"
                     }
                 }),
                 &["timeline_json"],
@@ -402,9 +402,10 @@ pub fn timeline_summary(timeline: &agent_cut_core::timeline::Timeline) -> Value 
     }
     // Fallback for a clip on an unknown track: sequential
     // position over `clips` order, same overlap rule as
-    // `track_windows` (transition i overlaps clip i and clip
-    // i+1, clamped to 1.0 s). Only reachable on an unvalidated
-    // timeline; validated timelines cover every clip above.
+    // `track_windows` (a transition at boundary i overlaps
+    // clip i and clip i+1, clamped to 1.0 s). Only reachable
+    // on an unvalidated timeline; validated timelines cover
+    // every clip above.
     let mut cursor = Tick::ZERO;
     let clips: Vec<Value> = timeline
         .clips
@@ -417,8 +418,7 @@ pub fn timeline_summary(timeline: &agent_cut_core::timeline::Timeline) -> Value 
                     let s = cursor;
                     let e = s + clip.duration;
                     let overlap = timeline
-                        .transitions
-                        .get(i)
+                        .transition_at(i)
                         .map(|tr| tr.duration.min(Tick::SECOND))
                         .unwrap_or(Tick::ZERO);
                     cursor = e - overlap;
@@ -439,10 +439,9 @@ pub fn timeline_summary(timeline: &agent_cut_core::timeline::Timeline) -> Value 
     let transitions: Vec<Value> = timeline
         .transitions
         .iter()
-        .enumerate()
-        .map(|(i, tr)| {
+        .map(|tr| {
             json!({
-                "index": i,
+                "index": tr.index,
                 "type": tr.kind,
                 "duration": tr.duration.to_seconds(),
             })
@@ -1213,6 +1212,7 @@ mod tests {
         assert_eq!(out["clips"][0]["src"], json!("a.webp"));
         assert_eq!(out["clips"][0]["caption"], json!("甲"));
         assert_eq!(out["transition_count"], json!(1));
+        assert_eq!(out["transitions"][0]["index"], json!(0));
         assert_eq!(out["transitions"][0]["type"], json!("wipe-left"));
         assert_eq!(out["subtitle_count"], json!(1));
         assert_eq!(out["bgm"]["src"], json!("music.mp3"));
@@ -1276,5 +1276,42 @@ mod tests {
                "transitions": [], "subtitles": []}"#
         )
         .is_err());
+    }
+
+    #[test]
+    fn timeline_summary_reports_sparse_transition_index() {
+        // PUSH-96: a sparse transition at the end of the
+        // global order — clips [main 3 s, main 3 s, overlay
+        // 2 s, overlay 2 s], transition at boundary 2 — must
+        // show its real boundary index in the summary, and
+        // the overlay pair's real windows (second starts at
+        // 2 - 0.5 = 1.5).
+        let json = r#"{
+            "agent-cut-project": 1,
+            "title": "sparse",
+            "aspect": "9:16",
+            "fps": 30,
+            "tracks": [
+                {"id": "v1", "kind": "video"},
+                {"id": "v2", "kind": "video"}
+            ],
+            "clips": [
+                {"src": "a.webp", "duration": 3, "track": "v1"},
+                {"src": "b.webp", "duration": 3, "track": "v1"},
+                {"src": "c.webp", "duration": 2, "track": "v2"},
+                {"src": "d.webp", "duration": 2, "track": "v2"}
+            ],
+            "transitions": [{"index": 2, "type": "cross-fade", "duration": 0.5}],
+            "subtitles": []
+        }"#;
+        let out = timeline_read_json(json).unwrap();
+        assert_eq!(out["transition_count"], json!(1));
+        assert_eq!(out["transitions"][0]["index"], json!(2));
+        assert_eq!(out["transitions"][0]["type"], json!("cross-fade"));
+        assert!((out["total_duration_secs"].as_f64().unwrap() - 6.0).abs() < 1e-9);
+        assert_eq!(out["clips"][2]["start"], json!(0.0));
+        assert_eq!(out["clips"][2]["end"], json!(2.0));
+        assert_eq!(out["clips"][3]["start"], json!(1.5));
+        assert_eq!(out["clips"][3]["end"], json!(3.5));
     }
 }
