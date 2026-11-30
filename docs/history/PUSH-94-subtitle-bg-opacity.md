@@ -2,10 +2,11 @@
 
 - 时间：2026-12-01 04:26 轮
 - 提交：9d1f204b（功能提交，API 核查已在远程 HEAD）
-- 发版：v0.1.0-dev 重打到待填（tag 已验证）；Release run
-  待填 completed SUCCESS（核查时间待填，5 jobs 全过，含
-  Android APK；发版 15 个产物，含 arm64-debug APK +
-  latest.json，Pre-release）；CI run 待填。发版链已闭合。
+- 发版：v0.1.0-dev 重打到 050059e3（tag 已验证）；Release run
+  46511087605 completed SUCCESS（2026-12-01 05:10 CST 核查，5 jobs
+  全过，含 Android APK；发版 15 个产物，含 arm64-debug APK +
+  latest.json，Pre-release）；CI run 46510808401（9d1f204b）、
+  46511022090（050059e3）均 completed SUCCESS。发版链已闭合。
 - 目标：P1-3 收尾第十五件——补上 PUSH-93 遗留的
   “字幕底框透明度（`BackColour` alpha 字节）”。
   时间线新增 `subtitle_bg_opacity` 字段（0–100 的不透明度
