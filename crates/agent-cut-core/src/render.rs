@@ -21,11 +21,15 @@ use crate::timeline::{Clip, Timeline, TimelineError, TrackKind};
 /// `tracks[]` order (later tracks above earlier ones) as
 /// picture-in-picture: half the frame width, bottom-right with
 /// a 20 px margin, shown only during the clip's span on its own
-/// track (clips on one track play in order from t=0). An
-/// overlay clip running past the total length is trimmed to
-/// it, one starting at or after it is skipped, and a hidden
-/// overlay track is skipped entirely. Subtitles are burned
-/// onto the composited picture; bgm is mixed under it.
+/// track (clips on one track play in order from t=0). Two clips
+/// on the same overlay track joined by a transition are
+/// xfade-joined first (P1-3 wrap-up): the overlap shortens the
+/// track exactly like the main track, and the joined stream is
+/// overlaid once with a single enable window. An overlay clip
+/// running past the total length is trimmed to it, one starting
+/// at or after it is skipped, and a hidden overlay track is
+/// skipped entirely. Subtitles are burned onto the composited
+/// picture; bgm is mixed under it.
 ///
 /// Not rendered yet: clips on audio tracks (mixing is a later
 /// step) and on title tracks (title cards are a later step).
@@ -162,36 +166,109 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
     // Overlay video tracks, in tracks[] order: each clip is a
     // picture-in-picture (half the frame width, bottom-right
     // with a 20 px margin) shown only during its span on its
-    // own track. The overlay chain keeps alpha (yuva420p) so a
-    // transparent PNG overlays instead of covering.
+    // own track. Clips on one track that a transition joins
+    // are xfade-joined first (same rules as the main track:
+    // duration clamped to 1 s, the overlap shortens the
+    // track), then the joined stream is overlaid once with a
+    // single enable window. The overlay chain keeps alpha
+    // (yuva420p) so a transparent PNG overlays instead of
+    // covering.
     let pip_w = w / 2;
     for track in &timeline.tracks {
         if track.kind != TrackKind::Video || track.id == main_id || !track.visible {
             continue;
         }
+        let track_clips = timeline.clips_on_track(&track.id);
         let mut track_time = Tick::ZERO;
-        for (gi, clip) in timeline.clips_on_track(&track.id) {
+        let mut i = 0usize;
+        while i < track_clips.len() {
+            // Grow a chain of consecutive clips joined by a
+            // transition (globally adjacent, like the main
+            // track). A chain of one is the old single-clip
+            // path; a longer chain is xfade-joined and its
+            // span is the durations minus the overlaps.
+            let mut chain: Vec<(usize, &Clip)> = vec![track_clips[i]];
+            let mut chain_span = track_clips[i].1.duration;
+            while i + 1 < track_clips.len() {
+                let (prev_gi, _) = track_clips[i];
+                let (next_gi, next) = track_clips[i + 1];
+                let joined = next_gi == prev_gi + 1 && timeline.transitions.get(prev_gi).is_some();
+                if !joined {
+                    break;
+                }
+                let d = timeline.transitions[prev_gi].duration.min(Tick::SECOND);
+                chain.push(track_clips[i + 1]);
+                chain_span += next.duration - d;
+                i += 1;
+            }
             let start = track_time;
-            track_time += clip.duration;
+            track_time += chain_span;
+            i += 1;
             if start >= total {
                 continue;
             }
-            let end = (start + clip.duration).min(total);
+            let end = (start + chain_span).min(total);
             let shown = end - start;
-            let inp = input_index[gi].expect("overlay clip is a video input");
+            // Scale every clip in the chain to PiP size. A
+            // lone clip is trimmed to what is shown (the old
+            // behaviour); chained clips are trimmed to their
+            // own duration and the joined stream is cut to
+            // `shown` below, so a chain running past the
+            // total length does not dangle.
+            for &(gi, clip) in &chain {
+                let inp = input_index[gi].expect("overlay clip is a video input");
+                let dur = if chain.len() == 1 {
+                    shown
+                } else {
+                    clip.duration
+                };
+                filters.push(format!(
+                    "[{inp}:v]scale={pip_w}:-2,setsar=1,fps={fps},format=yuva420p,trim=0:{dur},setpts=PTS-STARTPTS[ov{gi}]",
+                    inp = inp,
+                    pip_w = pip_w,
+                    fps = fps,
+                    dur = dur.to_seconds(),
+                    gi = gi,
+                ));
+            }
+            // xfade-join the chain, exactly like the main
+            // track.
+            let mut cur = format!("ov{}", chain[0].0);
+            let mut offset = chain[0].1.duration;
+            for win in chain.windows(2) {
+                let (prev_gi, _) = win[0];
+                let (next_gi, next) = win[1];
+                let t = &timeline.transitions[prev_gi];
+                let d = t.duration.min(Tick::SECOND);
+                let kind = t.kind.xfade_name();
+                let nxt = format!("ox{prev_gi}");
+                filters.push(format!(
+                    "[{cur}][ov{next_gi}]xfade=transition={kind}:duration={d}:offset={off:.3}[{nxt}]",
+                    cur = cur,
+                    next_gi = next_gi,
+                    kind = kind,
+                    d = d.to_seconds(),
+                    off = (offset - d).to_seconds(),
+                    nxt = nxt,
+                ));
+                cur = nxt;
+                offset += next.duration - d;
+            }
+            if chain.len() > 1 {
+                let trimmed = format!("ot{}", chain[0].0);
+                filters.push(format!(
+                    "[{cur}]trim=0:{shown},setpts=PTS-STARTPTS[{trimmed}]",
+                    cur = cur,
+                    shown = shown.to_seconds(),
+                    trimmed = trimmed,
+                ));
+                cur = trimmed;
+            }
+            let nxt = format!("ol{}", chain[0].0);
             filters.push(format!(
-                "[{inp}:v]scale={pip_w}:-2,setsar=1,fps={fps},format=yuva420p,trim=0:{dur},setpts=PTS-STARTPTS[ov{gi}]",
-                inp = inp,
-                pip_w = pip_w,
-                fps = fps,
-                dur = shown.to_seconds(),
-                gi = gi,
-            ));
-            let nxt = format!("ol{gi}");
-            filters.push(format!(
-                "[{last_v}][ov{gi}]overlay=x='W-w-20':y='H-h-20':enable='between(t,{s:.3},{e:.3})'[{nxt}]",
+                "[{last_v}][{cur}]overlay=x='W-w-20':y='H-h-20':enable='between(t,{s:.3},{e:.3})'[{nxt}]",
                 last_v = last_v,
-                gi = gi,
+                cur = cur,
                 s = start.to_seconds(),
                 e = end.to_seconds(),
                 nxt = nxt,
@@ -611,5 +688,138 @@ mod tests {
             plan_ffmpeg(&t, "out.mp4"),
             Err(TimelineError::EmptyClips)
         ));
+    }
+
+    fn overlay_transition_sample() -> Timeline {
+        // The overlay clips come first in global order, so
+        // transitions[0] joins them (both on v2) and the
+        // main clip has no transition: total is the main
+        // track only, 6 s. A transitions entry can only sit
+        // at an index whose two clips share a track, so an
+        // overlay transition is expressible exactly when the
+        // overlay clips precede the track boundary in clip
+        // order — that is a property of the dense transitions
+        // array, not of the planner.
+        Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            title: "test".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![
+                Track::main(),
+                Track {
+                    id: "v2".into(),
+                    kind: TrackKind::Video,
+                    name: "画中画".into(),
+                    visible: true,
+                    muted: false,
+                },
+            ],
+            clips: vec![
+                Clip {
+                    src: "pip.webp".into(),
+                    duration: Tick::from_seconds(2.0),
+                    track: "v2".into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "pip2.webp".into(),
+                    duration: Tick::from_seconds(2.0),
+                    track: "v2".into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "a.webp".into(),
+                    duration: Tick::from_seconds(6.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![Transition {
+                kind: TransitionKind::CrossFade,
+                duration: Tick::from_seconds(0.5),
+            }],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn overlay_transition_xfades_within_track() {
+        // Two 2 s overlay clips joined by a 0.5 s cross-fade:
+        // one xfade (offset 2 - 0.5 = 1.5), one overlay filter
+        // with a single 0..3.5 enable window, both clips
+        // scaled to PiP size. The main track has a single
+        // clip, so the only xfade in the plan is the overlay
+        // one; total stays the main track's 6 s.
+        let t = overlay_transition_sample();
+        assert_eq!(t.total_duration(), Tick::from_seconds(6.0));
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert_eq!(joined.matches("xfade=").count(), 1, "{joined}");
+        assert!(
+            joined.contains("xfade=transition=fade:duration=0.5:offset=1.500"),
+            "overlay xfade: {joined}"
+        );
+        assert_eq!(joined.matches("overlay=").count(), 1, "{joined}");
+        assert!(
+            joined.contains("overlay=x='W-w-20':y='H-h-20':enable='between(t,0.000,3.500)'"),
+            "single enable window: {joined}"
+        );
+        assert_eq!(joined.matches("scale=540:-2").count(), 2, "{joined}");
+        assert!(joined.contains("-map [ol0]"), "map: {joined}");
+        assert!(!joined.contains("concat="), "no hard cut: {joined}");
+        assert!(joined.contains("fade=t=out:st=5.500"), "fade-out: {joined}");
+    }
+
+    #[test]
+    fn overlay_chain_shortens_later_clips_on_same_track() {
+        // A third overlay clip (1 s, no transition) follows
+        // the xfade-joined pair: it starts at 2 + 2 - 0.5 =
+        // 3.5, not at 4.0 — the transition overlap shortens
+        // the track, exactly like the main track.
+        let mut t = overlay_transition_sample();
+        t.clips.insert(
+            2,
+            Clip {
+                src: "pip3.webp".into(),
+                duration: Tick::from_seconds(1.0),
+                track: "v2".into(),
+                caption: None,
+                extra: Default::default(),
+            },
+        );
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert_eq!(joined.matches("overlay=").count(), 2, "{joined}");
+        assert!(
+            joined.contains("enable='between(t,0.000,3.500)'"),
+            "chain window: {joined}"
+        );
+        assert!(
+            joined.contains("enable='between(t,3.500,4.500)'"),
+            "later clip starts after overlap: {joined}"
+        );
+    }
+
+    #[test]
+    fn overlay_chain_past_total_is_trimmed() {
+        // Main track is 2 s; the overlay chain spans 3.5 s.
+        // The joined stream is trimmed to the shown 0..2 s
+        // and the enable window ends at the total.
+        let mut t = overlay_transition_sample();
+        t.clips[2].duration = Tick::from_seconds(2.0);
+        assert_eq!(t.total_duration(), Tick::from_seconds(2.0));
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(joined.contains("[ox0]trim=0:2"), "trimmed chain: {joined}");
+        assert!(
+            joined.contains("enable='between(t,0.000,2.000)'"),
+            "window clamped: {joined}"
+        );
     }
 }

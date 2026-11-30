@@ -665,6 +665,78 @@ mod tests {
     }
 
     #[test]
+    fn renders_overlay_transition_xfade() {
+        // Real end-to-end proof that an overlay-track
+        // transition renders: main track red 2 s, overlay
+        // track blue 1 s + green 1 s joined by a 0.5 s
+        // cross-fade (2 + 2 - 0.5 = 1.5 s of PiP inside the
+        // 2 s main span). Skipped where ffmpeg is unavailable.
+        if !tool_available("ffmpeg") || !tool_available("ffprobe") {
+            return;
+        }
+        let dir = test_dir("overlay-transition-render");
+        let red = make_color_png(&dir, "red.png", "red");
+        let blue = make_color_png(&dir, "blue.png", "blue");
+        let green = make_color_png(&dir, "green.png", "green");
+        let timeline = Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            title: "overlay-transition".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![
+                Track::main(),
+                Track {
+                    id: "v2".into(),
+                    kind: TrackKind::Video,
+                    name: "画中画".into(),
+                    visible: true,
+                    muted: false,
+                },
+            ],
+            clips: vec![
+                Clip {
+                    src: blue.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(1.0),
+                    track: "v2".into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: green.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(1.0),
+                    track: "v2".into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: red.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(2.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![Transition {
+                kind: TransitionKind::CrossFade,
+                duration: Tick::from_seconds(0.5),
+            }],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        };
+        let out = dir.join("overlay-xfade.mp4");
+        let result = render(&timeline, &out, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        assert_eq!(result.ffmpeg_exit_code, Some(0));
+        assert_eq!(result.width, Some(1080));
+        assert_eq!(result.height, Some(1920));
+        let duration = result.duration_secs.expect("duration");
+        assert!((duration - 2.0).abs() < 0.15, "duration {duration}");
+        assert!(out.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn renders_main_clips_without_transition_via_concat() {
         // Three 0.5 s main clips, one 0.2 s transition between
         // the first two only: the third clip joins by concat,
