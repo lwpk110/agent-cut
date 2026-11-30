@@ -77,7 +77,8 @@
 
 1. `fps != 0`；`tracks` 非空；轨道 id 非空且唯一；`gap_color`
    有值时必须是 `#RRGGBB`（PUSH-90）；`title_card_color` 有值时
-   也必须是 `#RRGGBB`（PUSH-92）。
+   也必须是 `#RRGGBB`（PUSH-92）；`subtitle_bg_color` 有值时
+   也必须是 `#RRGGBB`（PUSH-93）。
 2. `clips` 非空；每片 `src` 非空（标题轨纯文字卡除外）、
    `duration > 0`、`track` 存在。
 3. 转场：`duration > 0`；连接的两个片段必须在同一轨道；
@@ -145,7 +146,13 @@
   转场重叠；超出总时长截断、起点在总时长之后跳过、静音轨整轨跳过
   （PUSH-79）。0 个音频源 → `-an`，1 个直接 `-map`，≥ 2 个 amix；
   BGM 链加 48kHz 立体声归一化。
-- 字幕：ASS 烧录；字幕起止越界由校验拒绝，不钳制。
+- 字幕：ASS 烧录；字幕起止越界由校验拒绝，不钳制。设了
+  `subtitle_bg_color`（`#RRGGBB`，PUSH-93）时字幕文字带一张同色
+  不透明底框（ASS `Default` 样式 `BackColour` = 该颜色转
+  `&H00BBGGRR`、`BorderStyle=4` 逐行底框、`Outline=0`、
+  `Shadow=0`；`Title` 样式不动）；缺省无底框，字幕直接烧在画面
+  上。用 `BorderStyle=4` 而不用 `3`：本机 libass 0.17.1 对 `3`
+  完全不画底框（2026-12-01 实测），`4` 正常。
 
 ## 兼容承诺
 

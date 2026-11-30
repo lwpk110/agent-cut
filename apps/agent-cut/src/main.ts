@@ -1,6 +1,6 @@
 // agent-cut 时间轴前端（深色编辑器布局）。
 //
-// 做二十六件事：
+// 做二十七件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
@@ -128,6 +128,11 @@
 //     （#RRGGBB，统一小写），纯文字标题才有底色卡；点「清除底色」
 //     清掉字段、纯文字标题回到无卡片；保存时 serializeTimeline 把
 //     它写回 title_card_color 字段。
+// 27. 字幕底色（前端）：时间线信息区有第三组颜色选择器 + hex 文本
+//     框 +「清除底色」按钮，改后即时写 timeline.subtitleBgColor
+//     （#RRGGBB，统一小写），字幕文字才有不透明底框；点「清除底色」
+//     清掉字段、字幕回到无底框；保存时 serializeTimeline 把它写回
+//     subtitle_bg_color 字段。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -563,6 +568,14 @@ function renderShell(): void {
                 </div>
               </div>
               <div>
+                <label for="subtitle-bg-color-input">字幕底色</label>
+                <div class="row">
+                  <input id="subtitle-bg-color-input" type="color" value="#000000" aria-label="字幕底色" />
+                  <input id="subtitle-bg-color-hex-input" type="text" value="#000000" maxlength="7" spellcheck="false" aria-label="字幕底色 hex 值" />
+                  <button id="subtitle-bg-color-clear-btn" type="button" class="mini">清除底色</button>
+                </div>
+              </div>
+              <div>
                 <label>总时长（片段之和 − 转场重叠）</label>
                 <div class="total"><span id="total-duration">—</span></div>
               </div>
@@ -705,6 +718,11 @@ function renderMeta(): void {
   const titleCardHex = el<HTMLInputElement>("title-card-color-hex-input");
   titleCardHex.value = timeline.titleCardColor ?? "#000000";
   titleCardHex.classList.remove("invalid");
+  el<HTMLInputElement>("subtitle-bg-color-input").value =
+    timeline.subtitleBgColor ?? "#000000";
+  const subtitleBgHex = el<HTMLInputElement>("subtitle-bg-color-hex-input");
+  subtitleBgHex.value = timeline.subtitleBgColor ?? "#000000";
+  subtitleBgHex.classList.remove("invalid");
   el("meta-summary").textContent =
     `${timeline.clips.length} 个片段 · ${timeline.tracks.length} 条轨道 · ${timeline.transitions.length} 个转场 · ` +
     `${timeline.subtitles.length} 条字幕 · ` +
@@ -3022,6 +3040,61 @@ function wireEvents(): void {
     timeline.titleCardColor = undefined;
     el<HTMLInputElement>("title-card-color-input").value = "#000000";
     const hex = el<HTMLInputElement>("title-card-color-hex-input");
+    hex.value = "#000000";
+    hex.classList.remove("invalid");
+    scheduleValidation();
+  });
+
+  // 字幕底色（PUSH-93，与标题卡底色同机制）：颜色选择器恒产合法
+  // #RRGGBB，改后即时写 timeline.subtitleBgColor 并重校验；hex 文本框
+  // 与选择器双向同步，非法值不写入、只标红，失焦 / 回车时恢复为当
+  // 前值；「清除底色」清掉字段（字幕回到无底框）。
+  el<HTMLInputElement>("subtitle-bg-color-input").addEventListener("input", (e) => {
+    if (!timeline) return;
+    timeline.subtitleBgColor = (e.target as HTMLInputElement).value;
+    const hex = el<HTMLInputElement>("subtitle-bg-color-hex-input");
+    hex.value = timeline.subtitleBgColor;
+    hex.classList.remove("invalid");
+    scheduleValidation();
+  });
+
+  const subtitleBgHexInput = el<HTMLInputElement>("subtitle-bg-color-hex-input");
+  subtitleBgHexInput.addEventListener("input", () => {
+    if (!timeline) return;
+    const v = subtitleBgHexInput.value.trim();
+    if (v === "") {
+      subtitleBgHexInput.classList.remove("invalid");
+      return;
+    }
+    if (isValidHexColor(v)) {
+      timeline.subtitleBgColor = v.toLowerCase();
+      el<HTMLInputElement>("subtitle-bg-color-input").value = timeline.subtitleBgColor;
+      subtitleBgHexInput.classList.remove("invalid");
+      scheduleValidation();
+    } else {
+      subtitleBgHexInput.classList.add("invalid");
+    }
+  });
+  subtitleBgHexInput.addEventListener("change", () => {
+    if (!timeline) return;
+    const v = subtitleBgHexInput.value.trim();
+    if (isValidHexColor(v)) {
+      timeline.subtitleBgColor = v.toLowerCase();
+      subtitleBgHexInput.value = timeline.subtitleBgColor;
+      el<HTMLInputElement>("subtitle-bg-color-input").value = timeline.subtitleBgColor;
+      subtitleBgHexInput.classList.remove("invalid");
+      scheduleValidation();
+    } else {
+      subtitleBgHexInput.value = timeline.subtitleBgColor ?? "#000000";
+      subtitleBgHexInput.classList.remove("invalid");
+    }
+  });
+
+  el("subtitle-bg-color-clear-btn").addEventListener("click", () => {
+    if (!timeline) return;
+    timeline.subtitleBgColor = undefined;
+    el<HTMLInputElement>("subtitle-bg-color-input").value = "#000000";
+    const hex = el<HTMLInputElement>("subtitle-bg-color-hex-input");
     hex.value = "#000000";
     hex.classList.remove("invalid");
     scheduleValidation();

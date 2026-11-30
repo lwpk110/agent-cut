@@ -268,6 +268,12 @@ export interface Timeline {
    *  标题一张同色全幅底色卡。与后端 Timeline.title_card_color
    *  同名字段 `title_card_color` 对应。 */
   titleCardColor?: string;
+  /** 字幕轨底色（PUSH-93）：`#RRGGBB`，缺省（旧文件）为字幕
+   *  无底框——字幕直接烧在画面上；设了才给字幕文字加一张同色
+   *  不透明底框（ASS `Default` 样式 `BorderStyle=4`）。与后端
+   *  Timeline.subtitle_bg_color 同名字段 `subtitle_bg_color`
+   *  对应。 */
+  subtitleBgColor?: string;
   /** 未知顶层字段，解析时收进、序列化时原样写回。 */
   extra?: Record<string, unknown>;
 }
@@ -589,6 +595,15 @@ export function validateLocally(t: Timeline): ValidationResult {
   ) {
     errors.push(`标题卡底色 "${t.titleCardColor}" 必须是 #RRGGBB 格式（如 #1a1a2e）`);
   }
+  // 字幕底色（PUSH-93，后端 validate 同规则）：有值时须是
+  // `#RRGGBB`，否则 ASS 底框颜色非法；缺省为无底框。
+  if (
+    t.subtitleBgColor !== undefined &&
+    t.subtitleBgColor !== null &&
+    !isValidHexColor(t.subtitleBgColor)
+  ) {
+    errors.push(`字幕底色 "${t.subtitleBgColor}" 必须是 #RRGGBB 格式（如 #1a1a2e）`);
+  }
   // 显式开始时间（PUSH-82，后端 validate 同规则；PUSH-84 起
   // 主轨也可自由落点，空隙渲染为空白段）：同轨不能重叠；
   // 转场连入的片段开始时间必须等于顺序位置（上一片段结束
@@ -772,6 +787,8 @@ export function parseTimeline(raw: unknown): Timeline {
     gapColor: typeof obj.gap_color === "string" ? obj.gap_color : undefined,
     titleCardColor:
       typeof obj.title_card_color === "string" ? obj.title_card_color : undefined,
+    subtitleBgColor:
+      typeof obj.subtitle_bg_color === "string" ? obj.subtitle_bg_color : undefined,
     ...(Object.keys(extra).length > 0 ? { extra } : {}),
   };
 }
@@ -802,6 +819,9 @@ export function serializeTimeline(t: Timeline): string {
       : {}),
     ...(t.titleCardColor !== undefined && t.titleCardColor !== null
       ? { title_card_color: t.titleCardColor }
+      : {}),
+    ...(t.subtitleBgColor !== undefined && t.subtitleBgColor !== null
+      ? { subtitle_bg_color: t.subtitleBgColor }
       : {}),
     ...(t.extra ?? {}),
   };

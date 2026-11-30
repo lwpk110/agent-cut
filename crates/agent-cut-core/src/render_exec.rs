@@ -331,6 +331,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -562,6 +563,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "minimal".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -630,6 +632,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "two-track".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -695,6 +698,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "explicit-start".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -760,6 +764,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "main-gap".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -839,6 +844,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: Some("#ff0000".into()),
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "main-gap-color".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -905,12 +911,32 @@ mod tests {
     /// prints no stats lines in ffmpeg 8, so the values are
     /// read as frame tags through ffprobe instead.)
     fn frame_yuv_averages(path: &Path, frame: u32) -> (f64, f64, f64) {
-        let out = Command::new("ffprobe")
-            .args(["-v", "error", "-f", "lavfi", "-i"])
-            .arg(format!(
+        frame_yuv_averages_filtered(path, frame, None)
+    }
+
+    /// Same as [`frame_yuv_averages`], but with an extra lavfi
+    /// filter (e.g. a `crop=…`) inserted before the frame
+    /// selection, so a region of the frame can be measured
+    /// (PUSH-93: the subtitle box only covers a strip at the
+    /// bottom of the frame).
+    fn frame_yuv_averages_filtered(
+        path: &Path,
+        frame: u32,
+        extra_filter: Option<&str>,
+    ) -> (f64, f64, f64) {
+        let chain = match extra_filter {
+            Some(f) => format!(
+                "movie={},{f},select=eq(n\\,{frame}),signalstats",
+                path.to_string_lossy()
+            ),
+            None => format!(
                 "movie={},select=eq(n\\,{frame}),signalstats",
                 path.to_string_lossy()
-            ))
+            ),
+        };
+        let out = Command::new("ffprobe")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg(chain)
             .args([
                 "-show_entries",
                 "frame_tags=lavfi.signalstats.YAVG,lavfi.signalstats.UAVG,lavfi.signalstats.VAVG",
@@ -958,6 +984,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: Some("#ff0000".into()),
+            subtitle_bg_color: None,
             title: "title-card-color".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1022,6 +1049,83 @@ mod tests {
     }
 
     #[test]
+    fn renders_subtitle_with_bg_color() {
+        // PUSH-93: a 2 s blue picture with one subtitle
+        // (0..2 s, 12 chars) and subtitle_bg_color "#ff0000"
+        // burns a red box behind the subtitle text: the
+        // strip around the subtitle line of the mid frame
+        // (t=1 s, past the 0.5 s fade-in) averages red, not
+        // blue. The same timeline without the color keeps
+        // the strip blue (white glyphs alone barely move the
+        // averages). The box sits at the bottom (MarginV
+        // 140): measured y 1716..1778 for this text and
+        // font, so the strip is cropped to y 1700..1820.
+        // Skipped where ffmpeg is unavailable.
+        if !tool_available("ffmpeg") || !tool_available("ffprobe") {
+            return;
+        }
+        let dir = test_dir("subtitle-bg-color-render");
+        let blue = make_color_png(&dir, "blue.png", "blue");
+        let base = Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
+            title_card_color: None,
+            subtitle_bg_color: Some("#ff0000".into()),
+            title: "subtitle-bg-color".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![Track::main()],
+            clips: vec![Clip {
+                src: blue.to_string_lossy().into_owned(),
+                duration: Tick::from_seconds(2.0),
+                track: DEFAULT_TRACK_ID.into(),
+                start: None,
+                caption: None,
+                extra: Default::default(),
+            }],
+            transitions: vec![],
+            bgm: None,
+            subtitles: vec![Subtitle {
+                start: Tick::ZERO,
+                end: Tick::from_seconds(2.0),
+                text: "青溪县城雪夜长街望不尽".into(),
+            }],
+            extra: Default::default(),
+        };
+        let out = dir.join("subtitle-bg-color.mp4");
+        let result = render(&base, &out, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        assert_eq!(result.ffmpeg_exit_code, Some(0));
+        let duration = result.duration_secs.expect("duration");
+        assert!((duration - 2.0).abs() < 0.15, "duration {duration}");
+        assert!(out.exists());
+        // Bottom strip y 1700..1820, around the subtitle
+        // box (measured y 1716..1778): the strip averages
+        // red (V ~136, U ~206) instead of blue (V ~111,
+        // U ~235). Thresholds sit between the two measured
+        // values with room on both sides.
+        let strip = Some("crop=iw:120:0:ih-220");
+        let (y, u, v) = frame_yuv_averages_filtered(&out, 30, strip);
+        assert!(
+            v > 125.0 && u < 220.0,
+            "subtitle box strip should be red (YUV {y:.0} {u:.0} {v:.0})"
+        );
+        // Control: no color, the same strip is the blue
+        // picture (V ~111, U ~235).
+        let mut plain = base.clone();
+        plain.subtitle_bg_color = None;
+        let out_plain = dir.join("subtitle-bg-plain.mp4");
+        let result = render(&plain, &out_plain, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        let (y, u, v) = frame_yuv_averages_filtered(&out_plain, 30, strip);
+        assert!(
+            v < 118.0 && u > 228.0,
+            "plain strip should be blue (YUV {y:.0} {u:.0} {v:.0})"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn renders_overlay_transition_xfade() {
         // Real end-to-end proof that an overlay-track
         // transition renders: main track red 2 s, overlay
@@ -1039,6 +1143,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "overlay-transition".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1136,6 +1241,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "audio-track".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1204,6 +1310,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "title-track".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1282,6 +1389,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "title-transition".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1359,6 +1467,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "concat".into(),
             aspect: Aspect::Portrait,
             fps: 30,

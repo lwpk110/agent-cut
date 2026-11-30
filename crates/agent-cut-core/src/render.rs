@@ -1,5 +1,5 @@
 use crate::tick::Tick;
-use crate::timeline::{Clip, Timeline, TimelineError, TrackKind};
+use crate::timeline::{is_valid_hex_color, Clip, Timeline, TimelineError, TrackKind};
 
 /// Pure ffmpeg command-line planner.
 ///
@@ -35,7 +35,10 @@ use crate::timeline::{Clip, Timeline, TimelineError, TrackKind};
 /// running past the total length is trimmed to it, one starting
 /// at or after it is skipped, and a hidden overlay track is
 /// skipped entirely. Subtitles are burned onto the composited
-/// picture; audio tracks are mixed under it (P1-3
+/// picture — with `subtitle_bg_color` set (PUSH-93), the ASS
+/// `Default` style draws an opaque box behind the subtitle
+/// text (`BorderStyle=4`, `BackColour` = the color); without
+/// it the style is the old box-less one. Audio tracks are mixed under it (P1-3
 /// wrap-up): clips on one audio track play in order from
 /// t=0 of that track, clips a transition joins are
 /// acrossfade-joined first (same rules as the video xfade —
@@ -845,10 +848,28 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
 /// (`Title`, 96pt, middle-centre), one dialogue per caption
 /// window (see [`title_windows`]), so a caption is burned on
 /// top of its card — or straight onto the picture when the
-/// title has no card.
+/// title has no card. With `subtitle_bg_color` set (PUSH-93),
+/// the `Default` style draws an opaque box behind the
+/// subtitle text (`BorderStyle=4`, `BackColour` = the color
+/// converted to `&H00BBGGRR`, `Outline=0`, `Shadow=0`); the
+/// `Title` style never gets a box. `BorderStyle=4` (per-line
+/// box) is used instead of `3` because this machine's libass
+/// 0.17.1 draws no box at all for `3` (verified 2026-12-01).
 pub fn build_ass(timeline: &Timeline) -> String {
     let (w, h) = timeline.aspect.size();
     let total = timeline.total_duration();
+    // Subtitle background (PUSH-93): without a color the
+    // style line is exactly the old one; with one, the box
+    // form. An invalid color can only arrive from an
+    // unvalidated timeline, so it falls back to no box.
+    let default_style = match &timeline.subtitle_bg_color {
+        Some(hex) if is_valid_hex_color(hex) => format!(
+            "Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&H80000000,{},0,0,0,0,100,100,0,0,4,0,0,2,80,80,140,1",
+            ass_bgr_color(hex)
+        ),
+        _ => "Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&H80000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,80,80,140,1"
+            .to_string(),
+    };
     let mut lines: Vec<String> = vec![
         "[Script Info]".to_string(),
         "ScriptType: v4.00+".to_string(),
@@ -857,7 +878,7 @@ pub fn build_ass(timeline: &Timeline) -> String {
         String::new(),
         "[V4+ Styles]".to_string(),
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding".to_string(),
-        "Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&H80000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,80,80,140,1".to_string(),
+        default_style,
         "Style: Title,Noto Sans CJK SC,96,&H00FFFFFF,&H000000FF,&H80000000,&H80000000,1,0,0,0,100,100,0,0,1,2,0,5,80,80,0,1".to_string(),
         String::new(),
         "[Events]".to_string(),
@@ -896,6 +917,24 @@ pub fn build_ass(timeline: &Timeline) -> String {
     lines.join("\n")
 }
 
+/// Convert a validated `#RRGGBB` hex color to an ASS
+/// `&HAABBGGRR` color (opaque, alpha `00`): `#ff0000` (red)
+/// becomes `&H000000FF`, `#1a2b3c` becomes `&H003C2B1A`.
+/// Anything unvalidated falls back to the transparent black
+/// the old style used, so a bad value can never corrupt the
+/// ASS file.
+fn ass_bgr_color(hex: &str) -> String {
+    if !is_valid_hex_color(hex) {
+        return "&H80000000".to_string();
+    }
+    format!(
+        "&H00{}{}{}",
+        hex[5..7].to_ascii_uppercase(),
+        hex[3..5].to_ascii_uppercase(),
+        hex[1..3].to_ascii_uppercase()
+    )
+}
+
 fn fmt_ass_time(t: Tick) -> String {
     // Exact integer math: one centisecond is 100_000 ticks, so
     // the ASS timestamp can never carry float noise.
@@ -920,6 +959,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1026,6 +1066,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1193,6 +1234,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1425,6 +1467,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1557,6 +1600,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1795,6 +1839,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1985,6 +2030,46 @@ mod tests {
     }
 
     #[test]
+    fn subtitle_bg_color_boxes_subtitle_text() {
+        // PUSH-93: with subtitle_bg_color set, the ASS
+        // Default style draws an opaque box behind the
+        // subtitle text (BorderStyle=4, BackColour = the
+        // color as &H00BBGGRR, Outline=0, Shadow=0); the
+        // Title style is untouched, and without the color the
+        // Default line is exactly the old one.
+        let mut t = sample();
+        t.subtitle_bg_color = Some("#ff0000".into());
+        let ass = build_ass(&t);
+        assert!(
+            ass.contains("Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&H80000000,&H000000FF,0,0,0,0,100,100,0,0,4,0,0,2,80,80,140,1"),
+            "boxed Default style: {ass}"
+        );
+        assert!(
+            ass.contains("Style: Title,Noto Sans CJK SC,96,&H00FFFFFF,&H000000FF,&H80000000,&H80000000,1,0,0,0,100,100,0,0,1,2,0,5,80,80,0,1"),
+            "Title style untouched: {ass}"
+        );
+        assert!(
+            ass.contains("Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,雪夜青溪"),
+            "subtitle dialogue kept: {ass}"
+        );
+        // A non-red color converts #RRGGBB -> &H00BBGGRR.
+        t.subtitle_bg_color = Some("#1a2b3c".into());
+        let ass = build_ass(&t);
+        assert!(
+            ass.contains("&H003C2B1A,0,0,0,0,100,100,0,0,4,0,0,2,80,80,140,1"),
+            "BGR conversion: {ass}"
+        );
+        t.subtitle_bg_color = None;
+        let ass = build_ass(&t);
+        assert!(
+            ass.contains("Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&H80000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,80,80,140,1"),
+            "no color, old style line: {ass}"
+        );
+        assert_eq!(ass_bgr_color("#ff0000"), "&H000000FF");
+        assert_eq!(ass_bgr_color("red"), "&H80000000");
+    }
+
+    #[test]
     fn hidden_title_track_is_skipped() {
         // A hidden title track contributes no card, no input
         // and no caption — as if it had no clips at all.
@@ -2040,6 +2125,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,

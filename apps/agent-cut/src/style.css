@@ -230,7 +230,8 @@ input[type="text"], input[type="number"], select {
 }
 input[type="file"] { font-size: 13px; max-width: 100%; color: var(--muted); }
 #gap-color-hex-input,
-#title-card-color-hex-input { width: 88px; font-family: ui-monospace, monospace; }
+#title-card-color-hex-input,
+#subtitle-bg-color-hex-input { width: 88px; font-family: ui-monospace, monospace; }
 input.invalid { border-color: var(--bad); }
 
 .meta-grid {

@@ -53,6 +53,8 @@
 //     不写键；validateLocally 接受 #RRGGBB、拒绝非 hex。
 // 40. hex 颜色通用校验：isValidHexColor 只接受 #RRGGBB
 //     （与 isValidGapColor 同规则，PUSH-92 起共用）。
+// 41. 字幕底色：subtitle_bg_color 解析保留、序列化写回、缺失时
+//     不写键；validateLocally 接受 #RRGGBB、拒绝非 hex。
 
 import assert from "node:assert/strict";
 import {
@@ -745,4 +747,23 @@ check("hex 颜色通用校验：只接受 #RRGGBB", () => {
   assert.equal(isValidHexColor(""), false);
 });
 
-console.log(`\n${passed}/40 timeline-format assertions passed`);
+check("字幕底色：解析保留、序列化写回、缺失不写键、校验 hex", () => {
+  const t = parseTimeline({ ...base, subtitle_bg_color: "#1a2b3c" });
+  assert.equal(t.subtitleBgColor, "#1a2b3c");
+  assert.equal(validateLocally(t).ok, true);
+  const out = JSON.parse(serializeTimeline(t));
+  assert.equal(out.subtitle_bg_color, "#1a2b3c");
+  // 往返后仍在。
+  assert.equal(parseTimeline(out).subtitleBgColor, "#1a2b3c");
+  // 缺失时不写 subtitle_bg_color 键（旧文件行为不变）。
+  const plain = parseTimeline({ ...base });
+  assert.equal(plain.subtitleBgColor, undefined);
+  assert.equal("subtitle_bg_color" in JSON.parse(serializeTimeline(plain)), false);
+  // 非 hex 拒绝，错误里点名该值。
+  const bad = parseTimeline({ ...base, subtitle_bg_color: "red" });
+  const r = validateLocally(bad);
+  assert.equal(r.ok, false);
+  assert.match(r.errors.join(" "), /red/);
+});
+
+console.log(`\n${passed}/41 timeline-format assertions passed`);

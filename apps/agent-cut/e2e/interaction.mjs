@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 二十六件事：
+// 二十七件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -109,6 +109,11 @@
 //     #ff8800 后选择器同步、校验通过；输非法值文本框标红、选择器不
 //     变；失焦后恢复为当前值；点「清除底色」后两框都回到 #000000
 //     （放在底色 hex 输入测试之后、新增轨道测试之前）。
+// 27. 字幕底色：与标题卡底色同交互——颜色选择器改成 #1a2b3c 后校验
+//     仍通过；文本框输合法 #ff8800 后选择器同步、校验通过；输非法
+//     值文本框标红、选择器不变；失焦后恢复为当前值；点「清除底色」
+//     后两框都回到 #000000（放在标题卡底色测试之后、新增轨道测试
+//     之前）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -1632,6 +1637,82 @@ async function main() {
         titleHexAfterClear === "#000000" &&
         titlePickerAfterClear === "#000000",
       `选色后 ${titleCardAfterSet}；合法 hex 后选择器 ${titlePickerAfterHex}；非法标红 ${titleHexInvalid}、选择器仍 ${titlePickerAfterBadHex}；失焦恢复 ${titleHexAfterRevert}；清除后 hex ${titleHexAfterClear}、选择器 ${titlePickerAfterClear}`,
+    );
+
+    // 27. 字幕底色（PUSH-93，与标题卡底色同交互）：颜色选择器改成
+    //     #1a2b3c 后校验仍通过；hex 文本框输合法 #ff8800 后选择器同
+    //     步、校验通过；输非法值文本框标红、选择器不变；失焦
+    //     （change）后恢复为当前值；点「清除底色」后两框都回到
+    //     #000000。
+    await page.$eval("#subtitle-bg-color-input", (e) => {
+      const input = e;
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(input, "#1a2b3c");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#validate-result")?.textContent?.includes("校验通过"),
+      { timeout: 5000 },
+    );
+    const subtitleBgAfterSet = await page.$eval("#subtitle-bg-color-input", (e) => e.value);
+    const validationAfterSubtitleBgSet = await page.$eval("#validate-result", (e) => e.textContent);
+    const setSubtitleBgHex = async (v) => {
+      await page.$eval(
+        "#subtitle-bg-color-hex-input",
+        (e, val) => {
+          const input = e;
+          const setter = Object.getOwnPropertyDescriptor(
+            window.HTMLInputElement.prototype,
+            "value",
+          )?.set;
+          setter?.call(input, val);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        },
+        v,
+      );
+    };
+    await setSubtitleBgHex("#ff8800");
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#validate-result")?.textContent?.includes("校验通过"),
+      { timeout: 5000 },
+    );
+    const subtitleBgPickerAfterHex = await page.$eval("#subtitle-bg-color-input", (e) => e.value);
+    const validationAfterSubtitleBgHex = await page.$eval("#validate-result", (e) => e.textContent);
+    await setSubtitleBgHex("red");
+    await sleep(600);
+    const subtitleBgHexInvalid = await page.$eval("#subtitle-bg-color-hex-input", (e) =>
+      e.classList.contains("invalid"),
+    );
+    const subtitleBgPickerAfterBadHex = await page.$eval("#subtitle-bg-color-input", (e) => e.value);
+    await page.$eval("#subtitle-bg-color-hex-input", (e) => {
+      e.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const subtitleBgHexAfterRevert = await page.$eval("#subtitle-bg-color-hex-input", (e) => e.value);
+    const subtitleBgHexInvalidAfterRevert = await page.$eval("#subtitle-bg-color-hex-input", (e) =>
+      e.classList.contains("invalid"),
+    );
+    await page.click("#subtitle-bg-color-clear-btn");
+    await sleep(600);
+    const subtitleBgHexAfterClear = await page.$eval("#subtitle-bg-color-hex-input", (e) => e.value);
+    const subtitleBgPickerAfterClear = await page.$eval("#subtitle-bg-color-input", (e) => e.value);
+    record(
+      "字幕底色：选色 #1a2b3c 校验通过、输 #ff8800 同步选择器、非法标红且不写入、失焦恢复、清除底色同步",
+      subtitleBgAfterSet === "#1a2b3c" &&
+        validationAfterSubtitleBgSet.includes("校验通过") &&
+        subtitleBgPickerAfterHex === "#ff8800" &&
+        validationAfterSubtitleBgHex.includes("校验通过") &&
+        subtitleBgHexInvalid === true &&
+        subtitleBgPickerAfterBadHex === "#ff8800" &&
+        subtitleBgHexAfterRevert === "#ff8800" &&
+        subtitleBgHexInvalidAfterRevert === false &&
+        subtitleBgHexAfterClear === "#000000" &&
+        subtitleBgPickerAfterClear === "#000000",
+      `选色后 ${subtitleBgAfterSet}；合法 hex 后选择器 ${subtitleBgPickerAfterHex}；非法标红 ${subtitleBgHexInvalid}、选择器仍 ${subtitleBgPickerAfterBadHex}；失焦恢复 ${subtitleBgHexAfterRevert}；清除后 hex ${subtitleBgHexAfterClear}、选择器 ${subtitleBgPickerAfterClear}`,
     );
 
     // 20. 新增轨道入口：点「＋ 新增轨道」多一行空视频轨 v3，

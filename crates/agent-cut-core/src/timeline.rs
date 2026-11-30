@@ -92,6 +92,24 @@ pub struct Timeline {
     /// behind its caption, rendered like a gap segment.
     #[serde(default)]
     pub title_card_color: Option<String>,
+    /// Subtitle-track background color (PUSH-93): a
+    /// `#RRGGBB` hex color, e.g. `"#1a1a2e"`. `None` — the
+    /// default, and what every old file has — burns
+    /// subtitles with no background box, exactly as before
+    /// (ASS `Default` style, `BorderStyle=1`, semi-transparent
+    /// `BackColour`). When set, the `Default` style gets an
+    /// opaque box behind the subtitle text (`BorderStyle=4`,
+    /// `BackColour` = the color, `Outline=0`, `Shadow=0`),
+    /// same `#RRGGBB` mechanism as `gap_color` /
+    /// `title_card_color`. `BorderStyle=4` (per-line box) is
+    /// used instead of `3`: this machine's libass 0.17.1
+    /// draws no box at all for `3` (verified 2026-12-01
+    /// across color slots, outline values and the SRT +
+    /// `force_style` route), while `4` renders the box.
+    /// The `Title` style is untouched: title-track captions
+    /// keep their own look.
+    #[serde(default)]
+    pub subtitle_bg_color: Option<String>,
     /// Unknown top-level fields, kept verbatim and written back on save.
     #[serde(flatten, default)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -355,6 +373,8 @@ pub enum TimelineError {
     InvalidGapColor(String),
     #[error("title card color \"{0}\" must be a #RRGGBB hex color")]
     InvalidTitleCardColor(String),
+    #[error("subtitle background color \"{0}\" must be a #RRGGBB hex color")]
+    InvalidSubtitleBgColor(String),
     #[error("unsupported agent-cut project version {0} (this build supports version 1)")]
     UnsupportedProjectVersion(u32),
     #[error("failed to parse timeline JSON: {0}")]
@@ -386,6 +406,11 @@ impl Timeline {
         if let Some(color) = &self.title_card_color {
             if !is_valid_hex_color(color) {
                 return Err(TimelineError::InvalidTitleCardColor(color.clone()));
+            }
+        }
+        if let Some(color) = &self.subtitle_bg_color {
+            if !is_valid_hex_color(color) {
+                return Err(TimelineError::InvalidSubtitleBgColor(color.clone()));
             }
         }
         for (i, t) in self.tracks.iter().enumerate() {
@@ -727,6 +752,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -948,6 +974,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1152,6 +1179,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1197,6 +1225,7 @@ mod tests {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
             title_card_color: None,
+            subtitle_bg_color: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1419,6 +1448,50 @@ mod tests {
         assert!(matches!(
             Timeline::from_json(&bad),
             Err(TimelineError::InvalidTitleCardColor(_))
+        ));
+    }
+
+    #[test]
+    fn subtitle_bg_color_hex_is_validated() {
+        // PUSH-93: same `#RRGGBB` rule as the other colors
+        // (shared `is_valid_hex_color`); `None` (old files)
+        // burns subtitles with no background box.
+        let mut t = two_track_timeline();
+        assert!(t.validate().is_ok());
+        for good in ["#000000", "#ffffff", "#1A2b3C", "#ff0000"] {
+            t.subtitle_bg_color = Some(good.into());
+            t.validate().unwrap();
+        }
+        for bad in [
+            "red", "#fff", "#12345", "#1234567", "#gggggg", " #123456", "#12345g", "",
+        ] {
+            t.subtitle_bg_color = Some(bad.into());
+            assert!(
+                matches!(t.validate(), Err(TimelineError::InvalidSubtitleBgColor(_))),
+                "{bad} should be rejected"
+            );
+        }
+        t.subtitle_bg_color = None;
+        t.validate().unwrap();
+    }
+
+    #[test]
+    fn subtitle_bg_color_round_trips_through_json() {
+        // PUSH-93: the field survives a save/load cycle, and
+        // a file without it still loads as `None` (no box).
+        let mut t = two_track_timeline();
+        t.subtitle_bg_color = Some("#1a1a2e".into());
+        let text = serde_json::to_string(&t).unwrap();
+        assert!(text.contains("\"subtitle_bg_color\":\"#1a1a2e\""));
+        let back = Timeline::from_json(&text).unwrap();
+        assert_eq!(back.subtitle_bg_color.as_deref(), Some("#1a1a2e"));
+        let legacy = text.replace(",\"subtitle_bg_color\":\"#1a1a2e\"", "");
+        let old = Timeline::from_json(&legacy).unwrap();
+        assert_eq!(old.subtitle_bg_color, None);
+        let bad = legacy.replace("\"title\"", "\"subtitle_bg_color\":\"red\",\"title\"");
+        assert!(matches!(
+            Timeline::from_json(&bad),
+            Err(TimelineError::InvalidSubtitleBgColor(_))
         ));
     }
 
