@@ -110,6 +110,18 @@ pub struct Timeline {
     /// keep their own look.
     #[serde(default)]
     pub subtitle_bg_color: Option<String>,
+    /// Subtitle-box opacity (PUSH-94): 0–100 percent, the
+    /// opacity of the `subtitle_bg_color` box (`100` =
+    /// fully opaque, `0` = fully transparent, invisible).
+    /// `None` — the default, and what every old file has —
+    /// is fully opaque, exactly the PUSH-93 behavior. Only
+    /// used when `subtitle_bg_color` is set; without a
+    /// color the field is stored and validated but has no
+    /// visual effect. Rendered into the ASS `Default`
+    /// style `BackColour` alpha byte (`&HAABBGGRR`, AA =
+    /// 00 opaque, FF fully transparent).
+    #[serde(default)]
+    pub subtitle_bg_opacity: Option<u8>,
     /// Unknown top-level fields, kept verbatim and written back on save.
     #[serde(flatten, default)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -375,6 +387,8 @@ pub enum TimelineError {
     InvalidTitleCardColor(String),
     #[error("subtitle background color \"{0}\" must be a #RRGGBB hex color")]
     InvalidSubtitleBgColor(String),
+    #[error("subtitle background opacity {0} must be between 0 and 100")]
+    InvalidSubtitleBgOpacity(u8),
     #[error("unsupported agent-cut project version {0} (this build supports version 1)")]
     UnsupportedProjectVersion(u32),
     #[error("failed to parse timeline JSON: {0}")]
@@ -411,6 +425,11 @@ impl Timeline {
         if let Some(color) = &self.subtitle_bg_color {
             if !is_valid_hex_color(color) {
                 return Err(TimelineError::InvalidSubtitleBgColor(color.clone()));
+            }
+        }
+        if let Some(opacity) = self.subtitle_bg_opacity {
+            if opacity > 100 {
+                return Err(TimelineError::InvalidSubtitleBgOpacity(opacity));
             }
         }
         for (i, t) in self.tracks.iter().enumerate() {
@@ -753,6 +772,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -975,6 +995,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1180,6 +1201,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1226,6 +1248,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1492,6 +1515,54 @@ mod tests {
         assert!(matches!(
             Timeline::from_json(&bad),
             Err(TimelineError::InvalidSubtitleBgColor(_))
+        ));
+    }
+
+    #[test]
+    fn subtitle_bg_opacity_is_validated() {
+        // PUSH-94: 0–100 inclusive passes (`None` = fully
+        // opaque, the PUSH-93 behavior); 101 and above are
+        // rejected. The opacity is stored and validated
+        // even without a color — it just has no visual
+        // effect until a color is set.
+        let mut t = two_track_timeline();
+        assert!(t.validate().is_ok());
+        for good in [0u8, 1, 50, 99, 100] {
+            t.subtitle_bg_opacity = Some(good);
+            t.validate().unwrap();
+        }
+        for bad in [101u8, 200, 255] {
+            t.subtitle_bg_opacity = Some(bad);
+            assert!(
+                matches!(
+                    t.validate(),
+                    Err(TimelineError::InvalidSubtitleBgOpacity(_))
+                ),
+                "{bad} should be rejected"
+            );
+        }
+        t.subtitle_bg_opacity = None;
+        t.validate().unwrap();
+    }
+
+    #[test]
+    fn subtitle_bg_opacity_round_trips_through_json() {
+        // PUSH-94: the field survives a save/load cycle,
+        // and a file without it still loads as `None`
+        // (fully opaque box when a color is set).
+        let mut t = two_track_timeline();
+        t.subtitle_bg_opacity = Some(50);
+        let text = serde_json::to_string(&t).unwrap();
+        assert!(text.contains("\"subtitle_bg_opacity\":50"));
+        let back = Timeline::from_json(&text).unwrap();
+        assert_eq!(back.subtitle_bg_opacity, Some(50));
+        let legacy = text.replace(",\"subtitle_bg_opacity\":50", "");
+        let old = Timeline::from_json(&legacy).unwrap();
+        assert_eq!(old.subtitle_bg_opacity, None);
+        let bad = legacy.replace("\"title\"", "\"subtitle_bg_opacity\":101,\"title\"");
+        assert!(matches!(
+            Timeline::from_json(&bad),
+            Err(TimelineError::InvalidSubtitleBgOpacity(_))
         ));
     }
 

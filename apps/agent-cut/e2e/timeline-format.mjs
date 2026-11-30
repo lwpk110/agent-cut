@@ -55,6 +55,9 @@
 //     （与 isValidGapColor 同规则，PUSH-92 起共用）。
 // 41. 字幕底色：subtitle_bg_color 解析保留、序列化写回、缺失时
 //     不写键；validateLocally 接受 #RRGGBB、拒绝非 hex。
+// 42. 字幕底框透明度：subtitle_bg_opacity 解析保留、序列化写回、
+//     缺失时不写键；validateLocally 接受 0–100 整数、拒绝 101 /
+//     负数 / 小数 / 非数字。
 
 import assert from "node:assert/strict";
 import {
@@ -766,4 +769,34 @@ check("字幕底色：解析保留、序列化写回、缺失不写键、校验 
   assert.match(r.errors.join(" "), /red/);
 });
 
-console.log(`\n${passed}/41 timeline-format assertions passed`);
+check("字幕底框透明度：解析保留、序列化写回、缺失不写键、校验 0–100", () => {
+  const t = parseTimeline({ ...base, subtitle_bg_opacity: 50 });
+  assert.equal(t.subtitleBgOpacity, 50);
+  assert.equal(validateLocally(t).ok, true);
+  const out = JSON.parse(serializeTimeline(t));
+  assert.equal(out.subtitle_bg_opacity, 50);
+  // 往返后仍在。
+  assert.equal(parseTimeline(out).subtitleBgOpacity, 50);
+  // 边界 0 / 100 通过。
+  assert.equal(validateLocally(parseTimeline({ ...base, subtitle_bg_opacity: 0 })).ok, true);
+  assert.equal(validateLocally(parseTimeline({ ...base, subtitle_bg_opacity: 100 })).ok, true);
+  // 缺失时不写 subtitle_bg_opacity 键（旧文件行为不变）。
+  const plain = parseTimeline({ ...base });
+  assert.equal(plain.subtitleBgOpacity, undefined);
+  assert.equal("subtitle_bg_opacity" in JSON.parse(serializeTimeline(plain)), false);
+  // 101 / 负数 / 小数拒绝，错误里点名该值。
+  for (const badValue of [101, -1, 12.5]) {
+    const bad = parseTimeline({ ...base, subtitle_bg_opacity: badValue });
+    const r = validateLocally(bad);
+    assert.equal(r.ok, false, `${badValue} should be rejected`);
+    assert.match(r.errors.join(" "), /不透明度/);
+  }
+  // 非数字进不了时间线（parse 直接丢弃）；validateLocally
+  // 本身也拒绝非数字（万一对象被别处改坏）。
+  assert.equal(parseTimeline({ ...base, subtitle_bg_opacity: "50" }).subtitleBgOpacity, undefined);
+  const tampered = parseTimeline({ ...base, subtitle_bg_opacity: 50 });
+  tampered.subtitleBgOpacity = "50";
+  assert.equal(validateLocally(tampered).ok, false);
+});
+
+console.log(`\n${passed}/42 timeline-format assertions passed`);

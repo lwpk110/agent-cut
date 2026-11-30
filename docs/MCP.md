@@ -68,6 +68,7 @@ stdio 集成测试（`src/lib.rs` 末尾 + `src/server.rs`）覆盖握手、
 | `set_gap_color` | `color` | 改空白段底色（`#RRGGBB`，`null` 恢复黑色）；非法颜色拒绝。 |
 | `set_title_card_color` | `color` | 改标题卡底色（`#RRGGBB`，`null` 清除、纯文字标题回到无卡片）；非法颜色拒绝。 |
 | `set_subtitle_bg_color` | `color` | 改字幕底色（`#RRGGBB`，`null` 清除、字幕回到无底框）；非法颜色拒绝。 |
+| `set_subtitle_bg_opacity` | `opacity` | 改字幕底框不透明度（0–100 的整数，100 = 完全不透明、0 = 完全透明；`null` 清除、回到完全不透明）；只在设了字幕底色时有视觉效果；超范围拒绝。 |
 | `set_bgm` | `src`, `volume?` | 设 BGM。 |
 | `set_bgm_volume` | `volume` | 只改 BGM 音量。 |
 | `clear_bgm` | — | 清 BGM。 |

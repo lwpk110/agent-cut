@@ -232,6 +232,8 @@ input[type="file"] { font-size: 13px; max-width: 100%; color: var(--muted); }
 #gap-color-hex-input,
 #title-card-color-hex-input,
 #subtitle-bg-color-hex-input { width: 88px; font-family: ui-monospace, monospace; }
+#subtitle-bg-opacity-input { width: 140px; }
+#subtitle-bg-opacity-value { min-width: 40px; font-variant-numeric: tabular-nums; }
 input.invalid { border-color: var(--bad); }
 
 .meta-grid {

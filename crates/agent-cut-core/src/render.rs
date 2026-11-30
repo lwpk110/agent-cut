@@ -36,8 +36,9 @@ use crate::timeline::{is_valid_hex_color, Clip, Timeline, TimelineError, TrackKi
 /// at or after it is skipped, and a hidden overlay track is
 /// skipped entirely. Subtitles are burned onto the composited
 /// picture — with `subtitle_bg_color` set (PUSH-93), the ASS
-/// `Default` style draws an opaque box behind the subtitle
-/// text (`BorderStyle=4`, `BackColour` = the color); without
+/// `Default` style draws a box behind the subtitle text
+/// (`BorderStyle=4`, `BackColour` = the color, opaque unless
+/// `subtitle_bg_opacity` says otherwise, PUSH-94); without
 /// it the style is the old box-less one. Audio tracks are mixed under it (P1-3
 /// wrap-up): clips on one audio track play in order from
 /// t=0 of that track, clips a transition joins are
@@ -855,17 +856,24 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
 /// `Title` style never gets a box. `BorderStyle=4` (per-line
 /// box) is used instead of `3` because this machine's libass
 /// 0.17.1 draws no box at all for `3` (verified 2026-12-01).
+/// With `subtitle_bg_opacity` set as well (PUSH-94), the
+/// box alpha byte follows the opacity: 100 is opaque (`00`,
+/// the PUSH-93 output), 50 is half (`80`), 0 is invisible
+/// (`FF`). Without a color the opacity has no visual effect
+/// and the style line is exactly the old one.
 pub fn build_ass(timeline: &Timeline) -> String {
     let (w, h) = timeline.aspect.size();
     let total = timeline.total_duration();
-    // Subtitle background (PUSH-93): without a color the
-    // style line is exactly the old one; with one, the box
-    // form. An invalid color can only arrive from an
-    // unvalidated timeline, so it falls back to no box.
+    // Subtitle background (PUSH-93, opacity PUSH-94):
+    // without a color the style line is exactly the old
+    // one; with one, the box form, its BackColour alpha
+    // byte from `subtitle_bg_opacity` (`None` = opaque).
+    // An invalid color can only arrive from an unvalidated
+    // timeline, so it falls back to no box.
     let default_style = match &timeline.subtitle_bg_color {
         Some(hex) if is_valid_hex_color(hex) => format!(
             "Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&H80000000,{},0,0,0,0,100,100,0,0,4,0,0,2,80,80,140,1",
-            ass_bgr_color(hex)
+            ass_bgr_color_alpha(hex, timeline.subtitle_bg_opacity)
         ),
         _ => "Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&H80000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,80,80,140,1"
             .to_string(),
@@ -918,21 +926,42 @@ pub fn build_ass(timeline: &Timeline) -> String {
 }
 
 /// Convert a validated `#RRGGBB` hex color to an ASS
-/// `&HAABBGGRR` color (opaque, alpha `00`): `#ff0000` (red)
-/// becomes `&H000000FF`, `#1a2b3c` becomes `&H003C2B1A`.
-/// Anything unvalidated falls back to the transparent black
-/// the old style used, so a bad value can never corrupt the
-/// ASS file.
-fn ass_bgr_color(hex: &str) -> String {
+/// `&HAABBGGRR` color, with an explicit box opacity
+/// (PUSH-94): `None` is fully opaque (alpha `00`),
+/// `#ff0000` (red) becomes `&H000000FF`, `#1a2b3c`
+/// becomes `&H003C2B1A`. `Some(100)` is fully opaque,
+/// `Some(0)` is fully transparent (alpha `FF`, the box is
+/// invisible), `Some(50)` lands halfway (alpha `80`). An
+/// out-of-range opacity (only reachable from an unvalidated
+/// timeline) falls back to opaque, the PUSH-93 behavior; a
+/// bad hex still falls back to `&H80000000`, so a bad value
+/// can never corrupt the ASS file.
+fn ass_bgr_color_alpha(hex: &str, opacity: Option<u8>) -> String {
     if !is_valid_hex_color(hex) {
         return "&H80000000".to_string();
     }
     format!(
-        "&H00{}{}{}",
+        "&H{}{}{}{}",
+        ass_alpha_byte(opacity),
         hex[5..7].to_ascii_uppercase(),
         hex[3..5].to_ascii_uppercase(),
         hex[1..3].to_ascii_uppercase()
     )
+}
+
+/// The ASS alpha byte for a box opacity (PUSH-94):
+/// `None` (or an out-of-range value) is fully opaque
+/// (`00`); `Some(100)` → `00`, `Some(50)` → `80`,
+/// `Some(0)` → `FF`. ASS alpha is inverted: 00 opaque, FF
+/// transparent. The byte is `round((100 - opacity) * 255 /
+/// 100)` in integer math with half-up rounding, so 50 maps
+/// to 128 (`80`), never to 127.
+fn ass_alpha_byte(opacity: Option<u8>) -> String {
+    let alpha = match opacity {
+        Some(v) if v <= 100 => ((100u32 - v as u32) * 255 + 50) / 100,
+        _ => 0,
+    };
+    format!("{alpha:02X}")
 }
 
 fn fmt_ass_time(t: Tick) -> String {
@@ -960,6 +989,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1067,6 +1097,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1235,6 +1266,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1468,6 +1500,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1601,6 +1634,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1840,6 +1874,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -2065,8 +2100,65 @@ mod tests {
             ass.contains("Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&H80000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,80,80,140,1"),
             "no color, old style line: {ass}"
         );
-        assert_eq!(ass_bgr_color("#ff0000"), "&H000000FF");
-        assert_eq!(ass_bgr_color("red"), "&H80000000");
+        assert_eq!(ass_bgr_color_alpha("#ff0000", None), "&H000000FF");
+        assert_eq!(ass_bgr_color_alpha("red", None), "&H80000000");
+    }
+
+    #[test]
+    fn subtitle_bg_opacity_tints_box_alpha() {
+        // PUSH-94: the opacity goes into the BackColour
+        // alpha byte (`&HAABBGGRR`): 100 = opaque `00` (the
+        // PUSH-93 output), 50 = half `80`, 0 = invisible
+        // `FF`. The alpha only applies when a color is set;
+        // without a color the style line is the old one
+        // whatever the opacity says.
+        let mut t = sample();
+        t.subtitle_bg_color = Some("#ff0000".into());
+        t.subtitle_bg_opacity = Some(100);
+        let ass = build_ass(&t);
+        assert!(
+            ass.contains("Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&H80000000,&H000000FF,0,0,0,0,100,100,0,0,4,0,0,2,80,80,140,1"),
+            "100% opaque: {ass}"
+        );
+        t.subtitle_bg_opacity = Some(50);
+        let ass = build_ass(&t);
+        assert!(
+            ass.contains("&H800000FF,0,0,0,0,100,100,0,0,4,0,0,2,80,80,140,1"),
+            "50% alpha 80: {ass}"
+        );
+        t.subtitle_bg_opacity = Some(0);
+        let ass = build_ass(&t);
+        assert!(
+            ass.contains("&HFF0000FF,0,0,0,0,100,100,0,0,4,0,0,2,80,80,140,1"),
+            "0% alpha FF: {ass}"
+        );
+        // A second color converts the same way: #1a2b3c
+        // at 50% is &H803C2B1A.
+        t.subtitle_bg_color = Some("#1a2b3c".into());
+        t.subtitle_bg_opacity = Some(50);
+        let ass = build_ass(&t);
+        assert!(
+            ass.contains("&H803C2B1A,0,0,0,0,100,100,0,0,4,0,0,2,80,80,140,1"),
+            "BGR + alpha: {ass}"
+        );
+        // No color: opacity is stored but the style line
+        // stays the old one.
+        t.subtitle_bg_color = None;
+        let ass = build_ass(&t);
+        assert!(
+            ass.contains("Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&H80000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,80,80,140,1"),
+            "no color, old style line: {ass}"
+        );
+        // The alpha byte itself: fixed rounding (50 -> 80,
+        // never 7F); out-of-range falls back to opaque.
+        assert_eq!(ass_alpha_byte(None), "00");
+        assert_eq!(ass_alpha_byte(Some(100)), "00");
+        assert_eq!(ass_alpha_byte(Some(50)), "80");
+        assert_eq!(ass_alpha_byte(Some(0)), "FF");
+        assert_eq!(ass_alpha_byte(Some(99)), "03");
+        assert_eq!(ass_alpha_byte(Some(101)), "00");
+        assert_eq!(ass_bgr_color_alpha("#ff0000", Some(50)), "&H800000FF");
+        assert_eq!(ass_bgr_color_alpha("red", Some(50)), "&H80000000");
     }
 
     #[test]
@@ -2126,6 +2218,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,

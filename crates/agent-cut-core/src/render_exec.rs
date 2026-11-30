@@ -332,6 +332,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -564,6 +565,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "minimal".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -633,6 +635,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "two-track".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -699,6 +702,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "explicit-start".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -765,6 +769,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "main-gap".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -845,6 +850,7 @@ mod tests {
             gap_color: Some("#ff0000".into()),
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "main-gap-color".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -985,6 +991,7 @@ mod tests {
             gap_color: None,
             title_card_color: Some("#ff0000".into()),
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "title-card-color".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1071,6 +1078,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: Some("#ff0000".into()),
+            subtitle_bg_opacity: None,
             title: "subtitle-bg-color".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1126,6 +1134,75 @@ mod tests {
     }
 
     #[test]
+    fn renders_subtitle_with_bg_opacity() {
+        // PUSH-94: same 2 s blue picture + subtitle as the
+        // PUSH-93 box test, with subtitle_bg_color
+        // "#ff0000". At opacity 0 the box is fully
+        // transparent (`BackColour` alpha FF): the strip
+        // stays blue, judged exactly like no color. At
+        // opacity 100 the strip is red, judged exactly like
+        // the PUSH-93 box. Thresholds are the PUSH-93 ones
+        // (red V > 125 / U < 220; blue V < 118 / U > 228).
+        // Measured 2026-12-01: 0% strip YUV 50.4 / 234.4 /
+        // 110.9 (blue, same as no color), 100% strip 58.1 /
+        // 205.6 / 135.8 (red, same as the PUSH-93 box).
+        // Skipped where ffmpeg is unavailable.
+        if !tool_available("ffmpeg") || !tool_available("ffprobe") {
+            return;
+        }
+        let dir = test_dir("subtitle-bg-opacity-render");
+        let blue = make_color_png(&dir, "blue.png", "blue");
+        let base = Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
+            title_card_color: None,
+            subtitle_bg_color: Some("#ff0000".into()),
+            subtitle_bg_opacity: Some(0),
+            title: "subtitle-bg-opacity".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![Track::main()],
+            clips: vec![Clip {
+                src: blue.to_string_lossy().into_owned(),
+                duration: Tick::from_seconds(2.0),
+                track: DEFAULT_TRACK_ID.into(),
+                start: None,
+                caption: None,
+                extra: Default::default(),
+            }],
+            transitions: vec![],
+            bgm: None,
+            subtitles: vec![Subtitle {
+                start: Tick::ZERO,
+                end: Tick::from_seconds(2.0),
+                text: "青溪县城雪夜长街望不尽".into(),
+            }],
+            extra: Default::default(),
+        };
+        let strip = Some("crop=iw:120:0:ih-220");
+        let out = dir.join("subtitle-bg-opacity-0.mp4");
+        let result = render(&base, &out, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        let (y, u, v) = frame_yuv_averages_filtered(&out, 30, strip);
+        assert!(
+            v < 118.0 && u > 228.0,
+            "0% opacity box should be invisible, strip blue (YUV {y:.0} {u:.0} {v:.0})"
+        );
+        // Opaque box: same layout, red strip.
+        let mut opaque = base.clone();
+        opaque.subtitle_bg_opacity = Some(100);
+        let out_opaque = dir.join("subtitle-bg-opacity-100.mp4");
+        let result = render(&opaque, &out_opaque, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        let (y, u, v) = frame_yuv_averages_filtered(&out_opaque, 30, strip);
+        assert!(
+            v > 125.0 && u < 220.0,
+            "100% opacity box should be red (YUV {y:.0} {u:.0} {v:.0})"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn renders_overlay_transition_xfade() {
         // Real end-to-end proof that an overlay-track
         // transition renders: main track red 2 s, overlay
@@ -1144,6 +1221,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "overlay-transition".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1242,6 +1320,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "audio-track".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1311,6 +1390,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "title-track".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1390,6 +1470,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "title-transition".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1468,6 +1549,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "concat".into(),
             aspect: Aspect::Portrait,
             fps: 30,

@@ -197,6 +197,16 @@ pub enum Command {
         #[serde(default)]
         color: Option<String>,
     },
+    /// Set the subtitle-box opacity (PUSH-94): 0–100
+    /// percent, `100` = fully opaque, `0` = fully
+    /// transparent (the box is invisible); `null` clears
+    /// it back to fully opaque. Only visible when a
+    /// subtitle background color is set; an out-of-range
+    /// value is rejected.
+    SetSubtitleBgOpacity {
+        #[serde(default)]
+        opacity: Option<u8>,
+    },
     /// Set the background music volume (0..=1); fails when
     /// there is no BGM.
     SetBgmVolume { volume: f64 },
@@ -280,6 +290,7 @@ impl Command {
             Command::SetGapColor { .. } => "set_gap_color",
             Command::SetTitleCardColor { .. } => "set_title_card_color",
             Command::SetSubtitleBgColor { .. } => "set_subtitle_bg_color",
+            Command::SetSubtitleBgOpacity { .. } => "set_subtitle_bg_opacity",
             Command::SetBgmVolume { .. } => "set_bgm_volume",
             Command::ScaleClips { .. } => "scale_clips",
             Command::ShiftSubtitles { .. } => "shift_subtitles",
@@ -702,6 +713,20 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
                 None => "字幕底色已清除".to_string(),
             })
         }
+        Command::SetSubtitleBgOpacity { opacity } => {
+            if let Some(v) = opacity {
+                if *v > 100 {
+                    return Err(reject(format!(
+                        "set_subtitle_bg_opacity: 不透明度必须在 0 到 100 之间，得到 {v}"
+                    )));
+                }
+            }
+            timeline.subtitle_bg_opacity = *opacity;
+            Ok(match opacity {
+                Some(v) => format!("字幕底框不透明度设为 {v}%"),
+                None => "字幕底框不透明度已清除（完全不透明）".to_string(),
+            })
+        }
         Command::SetBgmVolume { volume } => {
             if !volume.is_finite() || !(0.0..=1.0).contains(volume) {
                 return Err(reject(format!(
@@ -911,6 +936,7 @@ mod tests {
             gap_color: None,
             title_card_color: None,
             subtitle_bg_color: None,
+            subtitle_bg_opacity: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -2033,6 +2059,21 @@ mod tests {
         ));
         let cmd = Command::from_json(r#"{"op": "set_subtitle_bg_color", "color": null}"#).unwrap();
         assert!(matches!(cmd, Command::SetSubtitleBgColor { color: None }));
+        let cmd =
+            Command::from_json(r#"{"op": "set_subtitle_bg_opacity", "opacity": 50}"#).unwrap();
+        assert!(matches!(
+            cmd,
+            Command::SetSubtitleBgOpacity {
+                opacity: Some(50),
+                ..
+            }
+        ));
+        let cmd =
+            Command::from_json(r#"{"op": "set_subtitle_bg_opacity", "opacity": null}"#).unwrap();
+        assert!(matches!(
+            cmd,
+            Command::SetSubtitleBgOpacity { opacity: None }
+        ));
         let cmd = Command::from_json(r#"{"op": "set_bgm_volume", "volume": 0.5}"#).unwrap();
         assert!(matches!(cmd, Command::SetBgmVolume { .. }));
     }
@@ -2152,6 +2193,28 @@ mod tests {
         let c = apply(&mut t, Command::SetSubtitleBgColor { color: None }).unwrap();
         assert!(c.is_some());
         assert_eq!(t.subtitle_bg_color, None);
+    }
+
+    #[test]
+    fn set_subtitle_bg_opacity_applies_and_clears() {
+        // PUSH-94: set an opacity, clear it with null, and
+        // reject an out-of-range value — the timeline is
+        // untouched on rejection, and setting the same value
+        // twice is a no-op (no commit). Same shape as
+        // set_subtitle_bg_color.
+        let mut t = base_timeline();
+        assert_eq!(t.subtitle_bg_opacity, None);
+        let c = apply(&mut t, Command::SetSubtitleBgOpacity { opacity: Some(50) }).unwrap();
+        assert!(c.is_some());
+        assert_eq!(t.subtitle_bg_opacity, Some(50));
+        let c = apply(&mut t, Command::SetSubtitleBgOpacity { opacity: Some(50) }).unwrap();
+        assert!(c.is_none(), "same opacity is a no-op");
+        let before = serde_json::to_string(&t).unwrap();
+        assert!(apply(&mut t, Command::SetSubtitleBgOpacity { opacity: Some(101) },).is_err());
+        assert_eq!(serde_json::to_string(&t).unwrap(), before);
+        let c = apply(&mut t, Command::SetSubtitleBgOpacity { opacity: None }).unwrap();
+        assert!(c.is_some());
+        assert_eq!(t.subtitle_bg_opacity, None);
     }
 
     #[test]

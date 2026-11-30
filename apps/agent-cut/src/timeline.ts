@@ -274,6 +274,13 @@ export interface Timeline {
    *  Timeline.subtitle_bg_color 同名字段 `subtitle_bg_color`
    *  对应。 */
   subtitleBgColor?: string;
+  /** 字幕底框不透明度（PUSH-94）：0–100 的整数百分比，
+   *  100 = 完全不透明、0 = 完全透明（底框不可见）；缺省
+   *  （旧文件）为完全不透明，与 PUSH-93 行为一致。只在设了
+   *  `subtitleBgColor` 时有视觉效果；未设底色时值照存、校验
+   *  照常，渲染不用。与后端 Timeline.subtitle_bg_opacity
+   *  同名字段 `subtitle_bg_opacity` 对应。 */
+  subtitleBgOpacity?: number;
   /** 未知顶层字段，解析时收进、序列化时原样写回。 */
   extra?: Record<string, unknown>;
 }
@@ -604,6 +611,18 @@ export function validateLocally(t: Timeline): ValidationResult {
   ) {
     errors.push(`字幕底色 "${t.subtitleBgColor}" 必须是 #RRGGBB 格式（如 #1a1a2e）`);
   }
+  // 字幕底框不透明度（PUSH-94，后端 validate 同规则）：有值
+  // 时须是 0–100 的整数；缺省为完全不透明（与 PUSH-93 行为
+  // 一致）。未设底色时值照存、只校验，渲染不用。
+  if (
+    t.subtitleBgOpacity !== undefined &&
+    t.subtitleBgOpacity !== null &&
+    (!Number.isInteger(t.subtitleBgOpacity) ||
+      t.subtitleBgOpacity < 0 ||
+      t.subtitleBgOpacity > 100)
+  ) {
+    errors.push(`字幕底框不透明度 "${t.subtitleBgOpacity}" 必须是 0 到 100 的整数`);
+  }
   // 显式开始时间（PUSH-82，后端 validate 同规则；PUSH-84 起
   // 主轨也可自由落点，空隙渲染为空白段）：同轨不能重叠；
   // 转场连入的片段开始时间必须等于顺序位置（上一片段结束
@@ -735,6 +754,8 @@ export function parseTimeline(raw: unknown): Timeline {
     "subtitles",
     "gap_color",
     "title_card_color",
+    "subtitle_bg_color",
+    "subtitle_bg_opacity",
   ]);
   const extra: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
@@ -789,6 +810,8 @@ export function parseTimeline(raw: unknown): Timeline {
       typeof obj.title_card_color === "string" ? obj.title_card_color : undefined,
     subtitleBgColor:
       typeof obj.subtitle_bg_color === "string" ? obj.subtitle_bg_color : undefined,
+    subtitleBgOpacity:
+      typeof obj.subtitle_bg_opacity === "number" ? obj.subtitle_bg_opacity : undefined,
     ...(Object.keys(extra).length > 0 ? { extra } : {}),
   };
 }
@@ -822,6 +845,9 @@ export function serializeTimeline(t: Timeline): string {
       : {}),
     ...(t.subtitleBgColor !== undefined && t.subtitleBgColor !== null
       ? { subtitle_bg_color: t.subtitleBgColor }
+      : {}),
+    ...(t.subtitleBgOpacity !== undefined && t.subtitleBgOpacity !== null
+      ? { subtitle_bg_opacity: t.subtitleBgOpacity }
       : {}),
     ...(t.extra ?? {}),
   };

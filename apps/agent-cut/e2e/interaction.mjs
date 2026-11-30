@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 二十七件事：
+// 二十八件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -114,6 +114,10 @@
 //     值文本框标红、选择器不变；失焦后恢复为当前值；点「清除底色」
 //     后两框都回到 #000000（放在标题卡底色测试之后、新增轨道测试
 //     之前）。
+// 28. 字幕底框透明度：滑杆拖到 50 后百分比显示 50%、校验通过；
+//     拖到 0 后显示 0%、校验通过；点「清除底色」后滑杆值保留
+//     （仍为 0%）；最后滑杆拖回 100（放在字幕底色测试之后、新增
+//     轨道测试之前）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -1713,6 +1717,61 @@ async function main() {
         subtitleBgHexAfterClear === "#000000" &&
         subtitleBgPickerAfterClear === "#000000",
       `选色后 ${subtitleBgAfterSet}；合法 hex 后选择器 ${subtitleBgPickerAfterHex}；非法标红 ${subtitleBgHexInvalid}、选择器仍 ${subtitleBgPickerAfterBadHex}；失焦恢复 ${subtitleBgHexAfterRevert}；清除后 hex ${subtitleBgHexAfterClear}、选择器 ${subtitleBgPickerAfterClear}`,
+    );
+
+    // 28. 字幕底框透明度（PUSH-94）：滑杆拖到 50 后百分比显示
+    //     50%、校验通过；拖到 0 后显示 0%、校验通过；点「清除底
+    //     色」后滑杆值保留（仍为 0%）；最后拖回 100。
+    const setSubtitleBgOpacity = async (v) => {
+      await page.$eval(
+        "#subtitle-bg-opacity-input",
+        (e, val) => {
+          const input = e;
+          const setter = Object.getOwnPropertyDescriptor(
+            window.HTMLInputElement.prototype,
+            "value",
+          )?.set;
+          setter?.call(input, String(val));
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        },
+        v,
+      );
+    };
+    const opacityValue = () =>
+      page.$eval("#subtitle-bg-opacity-value", (e) => e.textContent);
+    await setSubtitleBgOpacity(50);
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#validate-result")?.textContent?.includes("校验通过"),
+      { timeout: 5000 },
+    );
+    const opacityAfter50 = await opacityValue();
+    const validationAfterOpacity50 = await page.$eval("#validate-result", (e) => e.textContent);
+    await setSubtitleBgOpacity(0);
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#validate-result")?.textContent?.includes("校验通过"),
+      { timeout: 5000 },
+    );
+    const opacityAfter0 = await opacityValue();
+    const validationAfterOpacity0 = await page.$eval("#validate-result", (e) => e.textContent);
+    await page.click("#subtitle-bg-color-clear-btn");
+    await sleep(600);
+    const opacityAfterClear = await page.$eval("#subtitle-bg-opacity-input", (e) => e.value);
+    const opacityTextAfterClear = await opacityValue();
+    await setSubtitleBgOpacity(100);
+    await sleep(600);
+    const opacityAfter100 = await opacityValue();
+    record(
+      "字幕底框透明度：滑杆 50 显示 50% 且校验通过、滑杆 0 显示 0% 且校验通过、清除底色后滑杆值保留、拖回 100",
+      opacityAfter50 === "50%" &&
+        validationAfterOpacity50.includes("校验通过") &&
+        opacityAfter0 === "0%" &&
+        validationAfterOpacity0.includes("校验通过") &&
+        opacityAfterClear === "0" &&
+        opacityTextAfterClear === "0%" &&
+        opacityAfter100 === "100%",
+      `滑杆 50 后 ${opacityAfter50}；滑杆 0 后 ${opacityAfter0}；清除底色后滑杆 ${opacityAfterClear}（${opacityTextAfterClear}）；拖回 100 后 ${opacityAfter100}`,
     );
 
     // 20. 新增轨道入口：点「＋ 新增轨道」多一行空视频轨 v3，

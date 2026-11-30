@@ -1,6 +1,6 @@
 // agent-cut 时间轴前端（深色编辑器布局）。
 //
-// 做二十七件事：
+// 做二十八件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
@@ -133,6 +133,12 @@
 //     （#RRGGBB，统一小写），字幕文字才有不透明底框；点「清除底色」
 //     清掉字段、字幕回到无底框；保存时 serializeTimeline 把它写回
 //     subtitle_bg_color 字段。
+// 28. 字幕底框透明度（前端）：「字幕底色」行下有一条 0–100 滑杆 +
+//     百分比数字，拖动即时写 timeline.subtitleBgOpacity（100 =
+//     完全不透明、0 = 完全透明、底框不可见），未设底色时滑杆仍可
+//     调（值存着、渲染不用，不做禁用态）；点「清除底色」只清颜色、
+//     滑杆值保留；保存时 serializeTimeline 把它写回
+//     subtitle_bg_opacity 字段。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -574,6 +580,11 @@ function renderShell(): void {
                   <input id="subtitle-bg-color-hex-input" type="text" value="#000000" maxlength="7" spellcheck="false" aria-label="字幕底色 hex 值" />
                   <button id="subtitle-bg-color-clear-btn" type="button" class="mini">清除底色</button>
                 </div>
+                <div class="row">
+                  <label for="subtitle-bg-opacity-input">底框不透明度</label>
+                  <input id="subtitle-bg-opacity-input" type="range" min="0" max="100" step="1" value="100" aria-label="字幕底框不透明度（百分比）" />
+                  <span id="subtitle-bg-opacity-value">100%</span>
+                </div>
               </div>
               <div>
                 <label>总时长（片段之和 − 转场重叠）</label>
@@ -723,6 +734,11 @@ function renderMeta(): void {
   const subtitleBgHex = el<HTMLInputElement>("subtitle-bg-color-hex-input");
   subtitleBgHex.value = timeline.subtitleBgColor ?? "#000000";
   subtitleBgHex.classList.remove("invalid");
+  // 字幕底框不透明度（PUSH-94）：缺省 100（完全不透明），
+  // 与 PUSH-93 行为一致；未设底色时滑杆仍显示该值。
+  const subtitleBgOpacity = timeline.subtitleBgOpacity ?? 100;
+  el<HTMLInputElement>("subtitle-bg-opacity-input").value = String(subtitleBgOpacity);
+  el("subtitle-bg-opacity-value").textContent = `${subtitleBgOpacity}%`;
   el("meta-summary").textContent =
     `${timeline.clips.length} 个片段 · ${timeline.tracks.length} 条轨道 · ${timeline.transitions.length} 个转场 · ` +
     `${timeline.subtitles.length} 条字幕 · ` +
@@ -3097,6 +3113,18 @@ function wireEvents(): void {
     const hex = el<HTMLInputElement>("subtitle-bg-color-hex-input");
     hex.value = "#000000";
     hex.classList.remove("invalid");
+    scheduleValidation();
+  });
+
+  // 字幕底框不透明度（PUSH-94）：滑杆 0–100，拖动即时写
+  // timeline.subtitleBgOpacity 并同步百分比数字、重校验；
+  // 未设底色时仍可调（值存着、渲染不用），不做禁用态。
+  el<HTMLInputElement>("subtitle-bg-opacity-input").addEventListener("input", (e) => {
+    if (!timeline) return;
+    const v = Number((e.target as HTMLInputElement).value);
+    if (!Number.isFinite(v)) return;
+    timeline.subtitleBgOpacity = Math.round(v);
+    el("subtitle-bg-opacity-value").textContent = `${timeline.subtitleBgOpacity}%`;
     scheduleValidation();
   });
 
