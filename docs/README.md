@@ -30,7 +30,7 @@
 - [CLI-ANYTHING-RESEARCH.md](research/CLI-ANYTHING-RESEARCH.md) — CLI-Anything（HKUDS，Apache-2.0）研究结论：Agent 原生契约 H=(S,C,I,R,V,D)、harness 设计、Shotcut 实例。
 - [CLI-ANYTHING-PLAN.md](research/CLI-ANYTHING-PLAN.md) — Agent 原生 CLI 任务清单 C0–C9：把 Concat 计划 P1-6 的一行升级成完整规格。
 
-## docs/history/ — 功能清单（PUSH-01 至 PUSH-86）
+## docs/history/ — 功能清单（PUSH-01 至 PUSH-87）
 
 每个功能一个提交、一份清单，记录改了什么、怎么验证的。按编号查：
 
@@ -49,6 +49,7 @@
 - PUSH-73 至 PUSH-77 — 多轨道时间线：core 模型、跨轨移动命令、前端按轨渲染与轨道区 UI、多轨道渲染分层、新增轨道入口。
 - PUSH-78 至 PUSH-81 — 多轨道渲染收尾：叠加轨内转场 xfade、音频轨混音、标题轨标题卡、标题轨内转场 xfade。
 - PUSH-82 至 PUSH-86 — 自由落点与自动换轨：片段显式 `start`、主轨空隙渲染、前端落点拖拽、`place_clip` 自动换轨命令、主轨落点。
+- PUSH-87 至 PUSH-88 — 文档收尾：时间线模型与 MCP 参考（TIMELINE.md、MCP.md）、STATUS.md 分节与 ARCHITECTURE.md 刷新。
 
 ## 应用与测试
 
