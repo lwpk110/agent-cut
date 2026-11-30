@@ -99,7 +99,10 @@ pub(crate) fn title_windows(timeline: &Timeline) -> Vec<(usize, Tick, Tick)> {
         let track_clips = timeline.clips_on_track(&track.id);
         let mut track_time = Tick::ZERO;
         for (idx, (gi, clip)) in track_clips.iter().enumerate() {
-            let start = track_time;
+            // An explicit start places the card at that time;
+            // otherwise it follows the previous card on the
+            // track (same rule as `Timeline::track_windows`).
+            let start = clip.start.unwrap_or(track_time);
             // A transition joins this clip to the next one on
             // the same track when the pair is globally
             // adjacent (dense `transitions` array, same rule
@@ -116,7 +119,7 @@ pub(crate) fn title_windows(timeline: &Timeline) -> Vec<(usize, Tick, Tick)> {
                     }
                 }
             }
-            track_time += clip.duration - overlap;
+            track_time = start + clip.duration - overlap;
             if start >= total {
                 continue;
             }
@@ -363,8 +366,11 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
                 chain_span += next.duration - d;
                 i += 1;
             }
-            let start = track_time;
-            track_time += chain_span;
+            // An explicit start places the chain at that time;
+            // otherwise it follows the previous chain on the
+            // track (same rule as `Timeline::track_windows`).
+            let start = chain[0].1.start.unwrap_or(track_time);
+            track_time = start + chain_span;
             i += 1;
             if start >= total {
                 continue;
@@ -572,7 +578,9 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
     }
 
     // Audio tracks, in tracks[] order: clips on one track
-    // play in order from t=0 of that track. Clips a
+    // play in order from t=0 of that track, unless a clip
+    // carries an explicit `start` — then it plays at that
+    // time, and the following clips follow it. Clips a
     // transition joins are acrossfade-joined first (same
     // rules as the video xfade: duration clamped to 1 s,
     // the overlap shortens the track), then the joined
@@ -609,8 +617,11 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
                 chain_span += next.duration - d;
                 i += 1;
             }
-            let start = track_time;
-            track_time += chain_span;
+            // An explicit start places the chain at that time;
+            // otherwise it follows the previous chain on the
+            // track (same rule as `Timeline::track_windows`).
+            let start = chain[0].1.start.unwrap_or(track_time);
+            track_time = start + chain_span;
             i += 1;
             if start >= total {
                 continue;
@@ -815,6 +826,7 @@ mod tests {
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: Some("青溪雪夜".into()),
                     extra: Default::default(),
                 },
@@ -822,6 +834,7 @@ mod tests {
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -926,6 +939,7 @@ mod tests {
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -933,6 +947,7 @@ mod tests {
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -940,6 +955,7 @@ mod tests {
                     src: "pip.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "v2".into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -989,6 +1005,7 @@ mod tests {
             src: "pip2.webp".into(),
             duration: Tick::from_seconds(2.0),
             track: "v2".into(),
+            start: None,
             caption: None,
             extra: Default::default(),
         });
@@ -997,6 +1014,35 @@ mod tests {
         let joined = cmd.join(" ");
         assert!(joined.contains("enable='between(t,0.000,1.000)'"));
         assert!(joined.contains("enable='between(t,1.000,3.000)'"));
+        assert_eq!(joined.matches("overlay=").count(), 2);
+    }
+
+    #[test]
+    fn overlay_clip_with_explicit_start_plays_at_that_time() {
+        // The v2 clip starts at 1 s (after a gap), not at 0:
+        // its PiP window is 1..3, and a following sequential
+        // clip follows it at 3.
+        let mut t = two_track_sample();
+        t.clips[2].start = Some(Tick::from_seconds(1.0));
+        t.clips[2].duration = Tick::from_seconds(2.0);
+        t.clips.push(Clip {
+            src: "pip2.webp".into(),
+            duration: Tick::from_seconds(1.0),
+            track: "v2".into(),
+            start: None,
+            caption: None,
+            extra: Default::default(),
+        });
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(
+            joined.contains("enable='between(t,1.000,3.000)'"),
+            "placed window: {joined}"
+        );
+        assert!(
+            joined.contains("enable='between(t,3.000,4.000)'"),
+            "follower window: {joined}"
+        );
         assert_eq!(joined.matches("overlay=").count(), 2);
     }
 
@@ -1021,6 +1067,7 @@ mod tests {
             src: "c.webp".into(),
             duration: Tick::from_seconds(3.0),
             track: DEFAULT_TRACK_ID.into(),
+            start: None,
             caption: None,
             extra: Default::default(),
         });
@@ -1058,6 +1105,7 @@ mod tests {
             src: "pip.webp".into(),
             duration: Tick::from_seconds(5.0),
             track: "v2".into(),
+            start: None,
             caption: None,
             extra: Default::default(),
         });
@@ -1065,6 +1113,7 @@ mod tests {
             src: "pip2.webp".into(),
             duration: Tick::from_seconds(1.0),
             track: "v2".into(),
+            start: None,
             caption: None,
             extra: Default::default(),
         });
@@ -1096,6 +1145,7 @@ mod tests {
             src: "top.webp".into(),
             duration: Tick::from_seconds(1.0),
             track: "v3".into(),
+            start: None,
             caption: None,
             extra: Default::default(),
         });
@@ -1152,6 +1202,7 @@ mod tests {
                     src: "pip.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "v2".into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -1159,6 +1210,7 @@ mod tests {
                     src: "pip2.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "v2".into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -1166,6 +1218,7 @@ mod tests {
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(6.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -1221,6 +1274,7 @@ mod tests {
                 src: "pip3.webp".into(),
                 duration: Tick::from_seconds(1.0),
                 track: "v2".into(),
+                start: None,
                 caption: None,
                 extra: Default::default(),
             },
@@ -1278,6 +1332,7 @@ mod tests {
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -1285,6 +1340,7 @@ mod tests {
                     src: "tone.wav".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "a1".into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -1352,6 +1408,7 @@ mod tests {
             src: "tone2.wav".into(),
             duration: Tick::from_seconds(1.0),
             track: "a1".into(),
+            start: None,
             caption: None,
             extra: Default::default(),
         });
@@ -1361,6 +1418,36 @@ mod tests {
         assert!(
             joined.contains("adelay=1000|1000"),
             "second at 1 s: {joined}"
+        );
+        assert!(joined.contains("amix=inputs=2"), "two chains mix: {joined}");
+    }
+
+    #[test]
+    fn audio_clip_with_explicit_start_is_delayed_to_it() {
+        // The audio clip starts at 1 s: adelay 1000, and a
+        // following sequential clip follows it at 2 s.
+        let mut t = audio_sample();
+        t.bgm = None;
+        t.clips[0].duration = Tick::from_seconds(5.0);
+        t.clips[1].duration = Tick::from_seconds(1.0);
+        t.clips[1].start = Some(Tick::from_seconds(1.0));
+        t.clips.push(Clip {
+            src: "tone2.wav".into(),
+            duration: Tick::from_seconds(1.0),
+            track: "a1".into(),
+            start: None,
+            caption: None,
+            extra: Default::default(),
+        });
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(
+            joined.contains("adelay=1000|1000"),
+            "placed delay: {joined}"
+        );
+        assert!(
+            joined.contains("adelay=2000|2000"),
+            "follower delay: {joined}"
         );
         assert!(joined.contains("amix=inputs=2"), "two chains mix: {joined}");
     }
@@ -1379,6 +1466,7 @@ mod tests {
                 src: "tone.wav".into(),
                 duration: Tick::from_seconds(1.0),
                 track: "a1".into(),
+                start: None,
                 caption: None,
                 extra: Default::default(),
             },
@@ -1386,6 +1474,7 @@ mod tests {
                 src: "tone2.wav".into(),
                 duration: Tick::from_seconds(1.0),
                 track: "a1".into(),
+                start: None,
                 caption: None,
                 extra: Default::default(),
             },
@@ -1393,6 +1482,7 @@ mod tests {
                 src: "a.webp".into(),
                 duration: Tick::from_seconds(2.0),
                 track: DEFAULT_TRACK_ID.into(),
+                start: None,
                 caption: None,
                 extra: Default::default(),
             },
@@ -1430,6 +1520,7 @@ mod tests {
             src: "tone2.wav".into(),
             duration: Tick::from_seconds(1.0),
             track: "a1".into(),
+            start: None,
             caption: None,
             extra: Default::default(),
         });
@@ -1477,6 +1568,7 @@ mod tests {
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -1484,6 +1576,7 @@ mod tests {
                     src: "".into(),
                     duration: Tick::from_seconds(1.0),
                     track: "t1".into(),
+                    start: None,
                     caption: Some("第一章".into()),
                     extra: Default::default(),
                 },
@@ -1491,6 +1584,7 @@ mod tests {
                     src: "card.webp".into(),
                     duration: Tick::from_seconds(1.0),
                     track: "t1".into(),
+                    start: None,
                     caption: Some("第二章".into()),
                     extra: Default::default(),
                 },
@@ -1530,6 +1624,33 @@ mod tests {
         assert!(
             ass.contains("Dialogue: 0,0:00:01.00,0:00:02.00,Title,,0,0,0,,第二章"),
             "second caption: {ass}"
+        );
+    }
+
+    #[test]
+    fn title_windows_honor_explicit_start() {
+        // The card sits at 5 s on its track, not at 0: its
+        // window is 5..6, while the text-only title before it
+        // still occupies 0..1 (captions follow the same
+        // windows, so the two can never disagree).
+        let mut t = title_sample();
+        // Main track is 2 s; stretch it so the card at 5 s is
+        // still inside the total.
+        t.clips[0].duration = Tick::from_seconds(6.0);
+        t.clips[2].start = Some(Tick::from_seconds(5.0));
+        assert_eq!(
+            title_windows(&t),
+            vec![
+                (1, Tick::ZERO, Tick::from_seconds(1.0)),
+                (2, Tick::from_seconds(5.0), Tick::from_seconds(6.0)),
+            ]
+        );
+        // And the plan shows the card only at 5..6.
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(
+            joined.contains("enable='between(t,5.000,6.000)'"),
+            "card window: {joined}"
         );
     }
 
@@ -1654,6 +1775,7 @@ mod tests {
                     src: "card1.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "t1".into(),
+                    start: None,
                     caption: Some("第一章".into()),
                     extra: Default::default(),
                 },
@@ -1661,6 +1783,7 @@ mod tests {
                     src: "card2.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "t1".into(),
+                    start: None,
                     caption: Some("第二章".into()),
                     extra: Default::default(),
                 },
@@ -1668,6 +1791,7 @@ mod tests {
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(6.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -1739,6 +1863,7 @@ mod tests {
                 src: "card3.webp".into(),
                 duration: Tick::from_seconds(1.0),
                 track: "t1".into(),
+                start: None,
                 caption: None,
                 extra: Default::default(),
             },
@@ -1771,6 +1896,7 @@ mod tests {
                 src: "".into(),
                 duration: Tick::from_seconds(2.0),
                 track: "t1".into(),
+                start: None,
                 caption: Some("插曲".into()),
                 extra: Default::default(),
             },

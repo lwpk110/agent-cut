@@ -338,6 +338,7 @@ mod tests {
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: Some("青溪雪夜".into()),
                     extra: Default::default(),
                 },
@@ -345,6 +346,7 @@ mod tests {
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -564,6 +566,7 @@ mod tests {
                 src: src.to_string_lossy().into_owned(),
                 duration: Tick::from_seconds(0.5),
                 track: DEFAULT_TRACK_ID.into(),
+                start: None,
                 caption: None,
                 extra: Default::default(),
             }],
@@ -639,6 +642,7 @@ mod tests {
                     src: red.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -646,6 +650,7 @@ mod tests {
                     src: blue.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(1.0),
                     track: "v2".into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -656,6 +661,69 @@ mod tests {
             extra: Default::default(),
         };
         let out = dir.join("two.mp4");
+        let result = render(&timeline, &out, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        assert_eq!(result.ffmpeg_exit_code, Some(0));
+        assert_eq!(result.width, Some(1080));
+        assert_eq!(result.height, Some(1920));
+        let duration = result.duration_secs.expect("duration");
+        assert!((duration - 2.0).abs() < 0.15, "duration {duration}");
+        assert!(out.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renders_overlay_clip_at_explicit_start() {
+        // Real end-to-end proof that an explicit start reaches
+        // ffmpeg: main track red 2 s, overlay track blue 1 s
+        // placed at 1 s. The output length is still the main
+        // track's 2 s; the overlay filter must not fail the
+        // render. Skipped where ffmpeg is unavailable.
+        if !tool_available("ffmpeg") || !tool_available("ffprobe") {
+            return;
+        }
+        let dir = test_dir("explicit-start-render");
+        let red = make_color_png(&dir, "red.png", "red");
+        let blue = make_color_png(&dir, "blue.png", "blue");
+        let timeline = Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            title: "explicit-start".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![
+                Track::main(),
+                Track {
+                    id: "v2".into(),
+                    kind: TrackKind::Video,
+                    name: "画中画".into(),
+                    visible: true,
+                    muted: false,
+                },
+            ],
+            clips: vec![
+                Clip {
+                    src: red.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(2.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    start: None,
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: blue.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(1.0),
+                    track: "v2".into(),
+                    start: Some(Tick::from_seconds(1.0)),
+                    caption: None,
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        };
+        let out = dir.join("placed.mp4");
         let result = render(&timeline, &out, true).unwrap();
         assert!(result.success, "render failed: {:?}", result.error);
         assert_eq!(result.ffmpeg_exit_code, Some(0));
@@ -701,6 +769,7 @@ mod tests {
                     src: blue.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(1.0),
                     track: "v2".into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -708,6 +777,7 @@ mod tests {
                     src: green.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(1.0),
                     track: "v2".into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -715,6 +785,7 @@ mod tests {
                     src: red.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -793,6 +864,7 @@ mod tests {
                     src: red.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -800,6 +872,7 @@ mod tests {
                     src: tone.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(2.0),
                     track: "a1".into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -857,6 +930,7 @@ mod tests {
                     src: red.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -864,6 +938,7 @@ mod tests {
                     src: "".into(),
                     duration: Tick::from_seconds(1.0),
                     track: "t1".into(),
+                    start: None,
                     caption: Some("第一章".into()),
                     extra: Default::default(),
                 },
@@ -871,6 +946,7 @@ mod tests {
                     src: blue.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(1.0),
                     track: "t1".into(),
+                    start: None,
                     caption: Some("第二章".into()),
                     extra: Default::default(),
                 },
@@ -930,6 +1006,7 @@ mod tests {
                     src: blue.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(1.0),
                     track: "t1".into(),
+                    start: None,
                     caption: Some("第一章".into()),
                     extra: Default::default(),
                 },
@@ -937,6 +1014,7 @@ mod tests {
                     src: green.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(1.0),
                     track: "t1".into(),
+                    start: None,
                     caption: Some("第二章".into()),
                     extra: Default::default(),
                 },
@@ -944,6 +1022,7 @@ mod tests {
                     src: red.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -993,6 +1072,7 @@ mod tests {
                     src: red.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(0.5),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -1000,6 +1080,7 @@ mod tests {
                     src: green.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(0.5),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -1007,6 +1088,7 @@ mod tests {
                     src: blue.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(0.5),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },

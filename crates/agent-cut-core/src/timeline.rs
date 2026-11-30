@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::tick::{tick_seconds, Tick};
+use crate::tick::{tick_seconds, tick_seconds_opt, Tick};
 
 /// Project file format version, written as `"agent-cut-project": 1`
 /// at the top of timeline.json. Old files without the field are
@@ -42,6 +42,21 @@ pub const DEFAULT_TRACK_ID: &str = "v1";
 /// written back on serialize, so a newer app's fields survive a
 /// save by this build (forward compatibility, Concat's Residual
 /// idea, original implementation).
+///
+/// Explicit start (PUSH-82): a clip may carry `start` (decimal
+/// seconds on the wire, absent = sequential). `None` means the
+/// clip starts where the previous clip on the same track ends
+/// (the old behaviour everywhere). `Some(t)` is free placement:
+/// the clip starts at `t` on its track, leaving a gap when `t`
+/// is later than the previous clip's end. Free placement is for
+/// overlay / audio / title tracks only — the main track stays
+/// sequential (its clips are the base picture, and a gap in it
+/// needs a blank segment render does not build yet). `validate`
+/// rejects an explicit start that overlaps the previous clip
+/// on the same track, and a transition joining into a clip with
+/// an explicit start is only valid when the start equals the
+/// sequential position, so render's xfade chains stay correct
+/// by construction. See [`Timeline::track_windows`].
 ///
 /// 字幕策略：字幕起止必须在总时长内，越界直接报错，由调用方修数据，不静默钳制。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,6 +185,19 @@ pub struct Clip {
     /// in `Timeline::tracks` (checked by `validate`).
     #[serde(default = "default_clip_track")]
     pub track: String,
+    /// Explicit start time on its track, as integer [`Tick`]s
+    /// (decimal seconds on the wire). `None` — the default, and
+    /// what old files get — means sequential: the clip starts
+    /// where the previous clip on the same track ends. `Some(t)`
+    /// is free placement at `t` (see the `Timeline` docs).
+    /// Omitted from timeline.json when `None`, so old readers
+    /// see the same bytes as before.
+    #[serde(
+        default,
+        with = "tick_seconds_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub start: Option<Tick>,
     #[serde(default)]
     pub caption: Option<String>,
     /// Unknown clip fields, kept verbatim and written back on save.
@@ -284,6 +312,16 @@ pub enum TimelineError {
     DuplicateTrackId(String),
     #[error("clip {0} names unknown track \"{1}\"")]
     UnknownClipTrack(usize, String),
+    #[error("clip {0} has negative start {1}")]
+    BadClipStart(usize, Tick),
+    #[error("clip {0} has explicit start {1} on the main track \"{2}\": the main track is sequential, place it on an overlay track")]
+    ExplicitStartOnMainTrack(usize, Tick, String),
+    #[error("clip {0} overlaps the previous clip on track \"{1}\"")]
+    ClipOverlapsOnTrack(usize, String),
+    #[error(
+        "transition {0} joins clip {1} with explicit start {2}, but its sequential position is {3}"
+    )]
+    TransitionWithExplicitStart(usize, usize, Tick, Tick),
     #[error("transition {0} joins clips on different tracks")]
     CrossTrackTransition(usize),
     #[error("unsupported agent-cut project version {0} (this build supports version 1)")]
@@ -360,6 +398,54 @@ impl Timeline {
                 }
             }
         }
+        // Explicit starts (PUSH-82): free placement is for
+        // overlay / audio / title tracks. The main track stays
+        // sequential — its clips are the base picture, and a gap
+        // in it needs a blank segment render does not build yet.
+        // On any track, a clip with an explicit start must not
+        // overlap the previous clip on that track; a transition
+        // joining into it is only valid when the start equals
+        // the sequential position, so render's xfade chains stay
+        // correct by construction. This runs after the
+        // transitions loop above, so transition durations are
+        // already known good when the sequential position is
+        // computed from them.
+        let main = self.main_track_id();
+        for track in &self.tracks {
+            let windows = self.track_windows(&track.id);
+            for (idx, (gi, start, _end)) in windows.iter().enumerate() {
+                let clip = &self.clips[*gi];
+                if clip.start.is_none() {
+                    continue;
+                }
+                if *start < Tick::ZERO {
+                    return Err(TimelineError::BadClipStart(*gi, *start));
+                }
+                if track.id == main {
+                    return Err(TimelineError::ExplicitStartOnMainTrack(
+                        *gi,
+                        *start,
+                        track.id.clone(),
+                    ));
+                }
+                if idx == 0 {
+                    continue;
+                }
+                let (prev_gi, _, prev_end) = windows[idx - 1];
+                let joins = prev_gi + 1 == *gi && self.transitions.get(prev_gi).is_some();
+                if joins {
+                    let d = self.transitions[prev_gi].duration.min(Tick::SECOND);
+                    let seq_pos = prev_end - d;
+                    if *start != seq_pos {
+                        return Err(TimelineError::TransitionWithExplicitStart(
+                            prev_gi, *gi, *start, seq_pos,
+                        ));
+                    }
+                } else if *start < prev_end {
+                    return Err(TimelineError::ClipOverlapsOnTrack(*gi, track.id.clone()));
+                }
+            }
+        }
         if let Some(bgm) = &self.bgm {
             if !(0.0..=1.0).contains(&bgm.volume) {
                 return Err(TimelineError::BadBgmVolume(bgm.volume));
@@ -397,6 +483,49 @@ impl Timeline {
             .enumerate()
             .filter(|(_, c)| c.track == track_id)
             .collect()
+    }
+
+    /// `(global index, start, end)` windows of the clips on one
+    /// track, in timeline order. A clip with an explicit `start`
+    /// plays at that time; a clip without one starts where the
+    /// previous clip on the track ends (minus the transition
+    /// overlap joining them, when the pair is globally adjacent
+    /// and a transition exists). The end is the content end
+    /// (`start + duration`); the transition overlap is NOT
+    /// subtracted here — callers that need display windows
+    /// subtract it, like `title_windows` does in `render.rs`.
+    ///
+    /// This is the single definition of "where a clip plays".
+    /// `validate` reads it to reject overlaps; render's
+    /// per-track loops follow the same rule. A window may still
+    /// overlap the previous one when the timeline is invalid
+    /// (explicit start before the previous clip's end) —
+    /// `validate` is what rejects that, this helper only
+    /// computes.
+    pub fn track_windows(&self, track_id: &str) -> Vec<(usize, Tick, Tick)> {
+        let track_clips = self.clips_on_track(track_id);
+        let mut out = Vec::with_capacity(track_clips.len());
+        let mut cursor = Tick::ZERO;
+        for (idx, (gi, clip)) in track_clips.iter().enumerate() {
+            let start = clip.start.unwrap_or(cursor);
+            let end = start + clip.duration;
+            out.push((*gi, start, end));
+            // Advance the cursor past this clip, minus the
+            // transition overlap joining it to the next clip on
+            // this track (globally adjacent pair only, same
+            // rule as render's chains).
+            let mut overlap = Tick::ZERO;
+            if idx + 1 < track_clips.len() {
+                let (next_gi, _) = track_clips[idx + 1];
+                if next_gi == *gi + 1 {
+                    if let Some(t) = self.transitions.get(*gi) {
+                        overlap = t.duration.min(Tick::SECOND);
+                    }
+                }
+            }
+            cursor = end - overlap;
+        }
+        out
     }
 
     /// Real output length, as exact integer ticks.
@@ -795,6 +924,7 @@ mod tests {
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -802,6 +932,7 @@ mod tests {
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -978,5 +1109,280 @@ mod tests {
             "clips": [{"src": "a.webp", "duration": 1e400}]
         }"#;
         assert!(Timeline::from_json(json).is_err());
+    }
+
+    // -- Explicit start (PUSH-82) -------------------------------------
+
+    fn two_track_timeline() -> Timeline {
+        // Main track 3 s; one overlay video track with a 2 s clip.
+        Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            title: "x".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![
+                Track::main(),
+                Track {
+                    id: "v2".into(),
+                    kind: TrackKind::Video,
+                    name: "画中画".into(),
+                    visible: true,
+                    muted: false,
+                },
+            ],
+            clips: vec![
+                Clip {
+                    src: "a.webp".into(),
+                    duration: Tick::from_seconds(3.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    start: None,
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "b.webp".into(),
+                    duration: Tick::from_seconds(2.0),
+                    track: "v2".into(),
+                    start: None,
+                    caption: None,
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        }
+    }
+
+    fn overlay_transition_timeline() -> Timeline {
+        // Overlay track first in global order, so transition 0
+        // joins its two clips: A 2 s, B 2 s, then the main clip.
+        Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            title: "x".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![
+                Track::main(),
+                Track {
+                    id: "v2".into(),
+                    kind: TrackKind::Video,
+                    name: "画中画".into(),
+                    visible: true,
+                    muted: false,
+                },
+            ],
+            clips: vec![
+                Clip {
+                    src: "a.webp".into(),
+                    duration: Tick::from_seconds(2.0),
+                    track: "v2".into(),
+                    start: None,
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "b.webp".into(),
+                    duration: Tick::from_seconds(2.0),
+                    track: "v2".into(),
+                    start: None,
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "c.webp".into(),
+                    duration: Tick::from_seconds(3.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    start: None,
+                    caption: None,
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![Transition {
+                kind: TransitionKind::CrossFade,
+                duration: Tick::from_seconds(0.5),
+            }],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn explicit_start_roundtrips_and_is_omitted_when_none() {
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "tracks": [
+                {"id": "v1", "kind": "video", "name": "V1"},
+                {"id": "v2", "kind": "video", "name": "画中画"}
+            ],
+            "clips": [
+                {"src": "a.webp", "duration": 3},
+                {"src": "b.webp", "duration": 2, "track": "v2", "start": 5}
+            ]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.clips[0].start, None);
+        assert_eq!(t.clips[1].start, Some(Tick::from_seconds(5.0)));
+        let out = serde_json::to_string(&t).unwrap();
+        assert!(out.contains("\"start\":5"), "start on the wire: {out}");
+        // No "start" key at all for the sequential clip.
+        assert_eq!(out.matches("\"start\"").count(), 1);
+        let t2 = Timeline::from_json(&out).unwrap();
+        assert_eq!(t2.clips[1].start, Some(Tick::from_seconds(5.0)));
+    }
+
+    #[test]
+    fn old_files_have_no_start() {
+        // The prototype timeline has no `start` anywhere: every
+        // clip loads as sequential, and saving it adds no field.
+        let json = r#"{
+            "title": "test", "aspect": "9:16", "fps": 30,
+            "clips": [
+                {"src": "a.webp", "duration": 3, "caption": "青溪雪夜"},
+                {"src": "b.webp", "duration": 3}
+            ],
+            "transitions": [{"type": "fade", "duration": 0.5}]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        assert!(t.clips.iter().all(|c| c.start.is_none()));
+        let out = serde_json::to_string(&t).unwrap();
+        assert!(!out.contains("\"start\""), "no start added: {out}");
+    }
+
+    #[test]
+    fn negative_start_is_rejected() {
+        let mut t = two_track_timeline();
+        t.clips[1].start = Some(Tick::from_seconds(-1.0));
+        assert!(matches!(
+            t.validate(),
+            Err(TimelineError::BadClipStart(1, _))
+        ));
+    }
+
+    #[test]
+    fn explicit_start_on_main_track_is_rejected() {
+        // Even a start of 0: the main track is sequential,
+        // free placement belongs on an overlay track.
+        let mut t = two_track_timeline();
+        t.clips[0].start = Some(Tick::ZERO);
+        assert!(matches!(
+            t.validate(),
+            Err(TimelineError::ExplicitStartOnMainTrack(0, _, _))
+        ));
+    }
+
+    #[test]
+    fn explicit_start_gap_and_touching_are_allowed() {
+        let mut t = two_track_timeline();
+        // Gap: second overlay clip starts at 5, first ends at 2.
+        t.clips.push(Clip {
+            src: "c.webp".into(),
+            duration: Tick::from_seconds(1.0),
+            track: "v2".into(),
+            start: Some(Tick::from_seconds(5.0)),
+            caption: None,
+            extra: Default::default(),
+        });
+        t.validate().unwrap();
+        assert_eq!(
+            t.track_windows("v2"),
+            vec![
+                (1, Tick::ZERO, Tick::from_seconds(2.0)),
+                (2, Tick::from_seconds(5.0), Tick::from_seconds(6.0)),
+            ]
+        );
+        // Touching: start exactly at the previous clip's end.
+        t.clips[2].start = Some(Tick::from_seconds(2.0));
+        t.validate().unwrap();
+        assert_eq!(
+            t.track_windows("v2")[1],
+            (2, Tick::from_seconds(2.0), Tick::from_seconds(3.0))
+        );
+    }
+
+    #[test]
+    fn explicit_start_overlap_is_rejected() {
+        let mut t = two_track_timeline();
+        // Second overlay clip starts at 1, inside the first
+        // clip's 0..2 window.
+        t.clips.push(Clip {
+            src: "c.webp".into(),
+            duration: Tick::from_seconds(1.0),
+            track: "v2".into(),
+            start: Some(Tick::from_seconds(1.0)),
+            caption: None,
+            extra: Default::default(),
+        });
+        assert!(matches!(
+            t.validate(),
+            Err(TimelineError::ClipOverlapsOnTrack(2, _))
+        ));
+    }
+
+    #[test]
+    fn transition_into_explicit_start_must_match_sequential_position() {
+        // Overlay clips A 2 s + B 2 s joined by a 0.5 s
+        // transition: B's sequential position is 2 - 0.5 = 1.5.
+        let mut t = overlay_transition_timeline();
+        t.clips[1].start = Some(Tick::from_seconds(1.5));
+        t.validate().unwrap();
+        // A gap breaks the join even without any overlap.
+        t.clips[1].start = Some(Tick::from_seconds(2.0));
+        assert!(matches!(
+            t.validate(),
+            Err(TimelineError::TransitionWithExplicitStart(0, 1, _, _))
+        ));
+        // Starting early is the same error, not an overlap.
+        t.clips[1].start = Some(Tick::from_seconds(1.0));
+        assert!(matches!(
+            t.validate(),
+            Err(TimelineError::TransitionWithExplicitStart(0, 1, _, _))
+        ));
+    }
+
+    #[test]
+    fn track_windows_mix_sequential_and_explicit() {
+        // v2: A 2 s sequential (0..2), B 1 s at 5 (5..6),
+        // C 1 s sequential (follows B: 6..7), D 1 s at 7
+        // (7..8), E 1 s sequential (follows D: 8..9).
+        let mut t = two_track_timeline();
+        for (src, dur, start) in [
+            ("c.webp", 1.0, Some(5.0)),
+            ("d.webp", 1.0, None),
+            ("e.webp", 1.0, Some(7.0)),
+            ("f.webp", 1.0, None),
+        ] {
+            t.clips.push(Clip {
+                src: src.into(),
+                duration: Tick::from_seconds(dur),
+                track: "v2".into(),
+                start: start.map(Tick::from_seconds),
+                caption: None,
+                extra: Default::default(),
+            });
+        }
+        t.validate().unwrap();
+        assert_eq!(
+            t.track_windows("v2"),
+            vec![
+                (1, Tick::ZERO, Tick::from_seconds(2.0)),
+                (2, Tick::from_seconds(5.0), Tick::from_seconds(6.0)),
+                (3, Tick::from_seconds(6.0), Tick::from_seconds(7.0)),
+                (4, Tick::from_seconds(7.0), Tick::from_seconds(8.0)),
+                (5, Tick::from_seconds(8.0), Tick::from_seconds(9.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn overlay_gap_does_not_change_total_duration() {
+        // An overlay clip parked at 100 s leaves the output
+        // length alone: total is the main track only.
+        let mut t = two_track_timeline();
+        t.clips[1].start = Some(Tick::from_seconds(100.0));
+        t.validate().unwrap();
+        assert_eq!(t.total_duration(), Tick::from_seconds(3.0));
     }
 }

@@ -65,6 +65,9 @@ pub enum Command {
     /// rejected by the final `validate` (transitions cannot
     /// cross tracks), so the caller removes the transition
     /// first. Moving onto the clip's current track is a no-op.
+    /// An explicit `start` travels with the clip and is
+    /// re-checked against the target track: if it would
+    /// overlap there, the move is rejected the same way.
     MoveClipToTrack { index: usize, track: String },
     /// Append a new empty track of `kind` (P1-3 step 5). Id
     /// is the next free `<prefix><n>` (`v`/`a`/`t` + number,
@@ -300,6 +303,8 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
                 // New clips land on the main track; move them
                 // with `MoveClipToTrack` afterwards.
                 track: timeline.main_track_id().to_string(),
+                // Sequential placement: no explicit start.
+                start: None,
                 caption: caption.clone(),
                 extra: Default::default(),
             });
@@ -382,7 +387,12 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             Ok(format!("删除轨道 {track}"))
         }
         Command::DuplicateClip { index } => {
-            let clip = clip_at(timeline, *index, "duplicate_clip")?.clone();
+            let mut clip = clip_at(timeline, *index, "duplicate_clip")?.clone();
+            // The copy lands sequentially right after the
+            // original: it must not inherit an explicit start,
+            // or it would overlap the original and `validate`
+            // would reject the whole command.
+            clip.start = None;
             timeline.clips.insert(index + 1, clip);
             Ok(format!("复制第 {} 个片段", index + 1))
         }
@@ -392,6 +402,12 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             timeline.clips[*index].duration = half;
             let mut second = timeline.clips[*index].clone();
             second.duration = half;
+            // The second half starts where the first half ends:
+            // it never inherits an explicit start, or it would
+            // overlap the first half and `validate` would
+            // reject the whole command. The first half keeps
+            // the original's start.
+            second.start = None;
             timeline.clips.insert(index + 1, second);
             Ok(format!("拆分第 {} 个片段为两段", index + 1))
         }
@@ -721,6 +737,7 @@ mod tests {
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: Some("青溪雪夜".into()),
                     extra: Default::default(),
                 },
@@ -728,6 +745,7 @@ mod tests {
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
+                    start: None,
                     caption: None,
                     extra: Default::default(),
                 },
@@ -1187,6 +1205,77 @@ mod tests {
         assert_eq!(t.clips[1].duration, Tick::from_seconds(1.5));
         assert_eq!(t.clips[1].caption.as_deref(), Some("青溪雪夜"));
         assert_eq!(t.total_duration(), Tick::from_seconds(5.5));
+    }
+
+    #[test]
+    fn duplicate_clip_clears_explicit_start() {
+        // Duplicating a clip placed at 5 s must not copy the
+        // start: the copy lands sequentially right after the
+        // original (5..7 then 7..9), or `validate` would reject
+        // the overlap.
+        let mut t = base_timeline();
+        t.tracks.push(Track {
+            id: "v2".into(),
+            kind: TrackKind::Video,
+            name: "画中画".into(),
+            visible: true,
+            muted: false,
+        });
+        t.clips.push(Clip {
+            src: "pip.webp".into(),
+            duration: Tick::from_seconds(2.0),
+            track: "v2".into(),
+            start: Some(Tick::from_seconds(5.0)),
+            caption: None,
+            extra: Default::default(),
+        });
+        apply(&mut t, Command::DuplicateClip { index: 2 }).unwrap();
+        assert_eq!(t.clips.len(), 4);
+        assert_eq!(t.clips[3].start, None);
+        assert_eq!(
+            t.track_windows("v2"),
+            vec![
+                (2, Tick::from_seconds(5.0), Tick::from_seconds(7.0)),
+                (3, Tick::from_seconds(7.0), Tick::from_seconds(9.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn split_clip_second_half_has_no_start() {
+        // Splitting a clip placed at 5 s: the first half keeps
+        // the start, the second half starts where the first
+        // ends (5..6 then 6..7), or `validate` would reject
+        // the overlap.
+        let mut t = base_timeline();
+        t.tracks.push(Track {
+            id: "v2".into(),
+            kind: TrackKind::Video,
+            name: "画中画".into(),
+            visible: true,
+            muted: false,
+        });
+        t.clips.push(Clip {
+            src: "pip.webp".into(),
+            duration: Tick::from_seconds(2.0),
+            track: "v2".into(),
+            start: Some(Tick::from_seconds(5.0)),
+            caption: None,
+            extra: Default::default(),
+        });
+        apply(&mut t, Command::SplitClip { index: 2 }).unwrap();
+        assert_eq!(t.clips.len(), 4);
+        assert_eq!(t.clips[2].duration, Tick::from_seconds(1.0));
+        assert_eq!(t.clips[2].start, Some(Tick::from_seconds(5.0)));
+        assert_eq!(t.clips[3].duration, Tick::from_seconds(1.0));
+        assert_eq!(t.clips[3].start, None);
+        assert_eq!(
+            t.track_windows("v2"),
+            vec![
+                (2, Tick::from_seconds(5.0), Tick::from_seconds(6.0)),
+                (3, Tick::from_seconds(6.0), Tick::from_seconds(7.0)),
+            ]
+        );
     }
 
     #[test]
