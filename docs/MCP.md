@@ -85,16 +85,10 @@ core 命令，再同步这里的表与工具描述。
 - `ok`、`title`、`aspect`、`fps`、`clip_count`、
   `total_duration_secs`（`total_duration()` 的秒数）、
   `transition_count`、`subtitle_count`、`bgm`（`{src, volume}` 或 null）。
-- `clips[]`：每片 `{index, src, duration, start, end, caption}`。
+- `clips[]`：每片 `{index, track, src, duration, start, end, caption}`。
+  `start` / `end` 是该片段在它所在轨道上的真实窗口（`track_windows`
+  的结果，PUSH-95）：显式 `start`、主轨空隙、叠加轨位置都如实
+  反映；单轨顺序时间线与旧算法数值相同。
 - `transitions[]`：每转场 `{index, type, duration}`。
 
 摘要故意不含字幕文本与未知字段，省 context。
-
-**已知限制：摘要里的片段起止是按 `clips` 顺序累进算的**
-（每片 start = 前一片 end − 转场重叠，重叠 clamp 到 1 秒），
-**不反映显式 `start`，也不反映片段所在的轨道。**
-多轨 / 自由落点的时间线要看精确窗口，请读 `timeline_json`
-里的 `clips[].start` / `clips[].track`，按
-[TIMELINE.md](TIMELINE.md) 的 `track_windows` 规则推导。
-摘要的这个算法是 PUSH-58 的紧凑摘要原样，自由落点（PUSH-82
-起）之后没有改过；改它属于功能改动，不在本轮文档里做。

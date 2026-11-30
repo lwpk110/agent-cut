@@ -375,33 +375,59 @@ pub fn add_media_file_json(library: &mut MediaLibrary, path: &str) -> Result<Val
 /// to decide the next edit, without the full JSON.
 ///
 /// Fields: title, aspect, fps, clip_count,
-/// total_duration_secs, clips[{index, src, duration, start,
-/// end, caption}], transition_count, transitions[{index,
-/// type, duration}], subtitle_count, bgm{src, volume} | null.
-/// Clip start/end follow the same overlap rule as
-/// `Timeline::total_duration` (transition i overlaps clip i
-/// and clip i+1, clamped to 1.0 s). Subtitle texts and unknown
-/// fields are left out on purpose: the summary stays small.
+/// total_duration_secs, clips[{index, track, src, duration,
+/// start, end, caption}], transition_count,
+/// transitions[{index, type, duration}], subtitle_count,
+/// bgm{src, volume} | null.
+/// Clip start/end are the real per-track windows from
+/// [`Timeline::track_windows`] (PUSH-95): an explicit `start`,
+/// a gap before it, and the track a clip sits on are all
+/// reflected. The old PUSH-58 rule (progressive accumulation
+/// over `clips` order) gave the same numbers for a sequential
+/// single-track timeline, but was wrong for multi-track /
+/// free-placement timelines; it now survives only as the
+/// fallback for a clip naming a track that is not in
+/// `timeline.tracks` (an invalid timeline — callers validate
+/// first, so this never fires on a summary that was returned).
+/// Subtitle texts and unknown fields are left out on purpose:
+/// the summary stays small.
 pub fn timeline_summary(timeline: &agent_cut_core::timeline::Timeline) -> Value {
     use agent_cut_core::tick::Tick;
-    let mut start = Tick::ZERO;
+    // One real window per clip, keyed by global clip index.
+    let mut windows: Vec<Option<(Tick, Tick)>> = vec![None; timeline.clips.len()];
+    for track in &timeline.tracks {
+        for (gi, start, end) in timeline.track_windows(&track.id) {
+            windows[gi] = Some((start, end));
+        }
+    }
+    // Fallback for a clip on an unknown track: sequential
+    // position over `clips` order, same overlap rule as
+    // `track_windows` (transition i overlaps clip i and clip
+    // i+1, clamped to 1.0 s). Only reachable on an unvalidated
+    // timeline; validated timelines cover every clip above.
+    let mut cursor = Tick::ZERO;
     let clips: Vec<Value> = timeline
         .clips
         .iter()
         .enumerate()
         .map(|(i, clip)| {
-            let clip_start = start;
-            let clip_end = clip_start + clip.duration;
-            // The next clip starts after this one, minus the
-            // transition overlap that joins them.
-            let overlap = timeline
-                .transitions
-                .get(i)
-                .map(|tr| tr.duration.min(Tick::SECOND))
-                .unwrap_or(Tick::ZERO);
-            start = clip_end - overlap;
+            let (clip_start, clip_end) = match windows[i] {
+                Some((s, e)) => (s, e),
+                None => {
+                    let s = cursor;
+                    let e = s + clip.duration;
+                    let overlap = timeline
+                        .transitions
+                        .get(i)
+                        .map(|tr| tr.duration.min(Tick::SECOND))
+                        .unwrap_or(Tick::ZERO);
+                    cursor = e - overlap;
+                    (s, e)
+                }
+            };
             json!({
                 "index": i,
+                "track": clip.track,
                 "src": clip.src,
                 "duration": clip.duration.to_seconds(),
                 "start": clip_start.to_seconds(),
@@ -1203,6 +1229,51 @@ mod tests {
         assert!(timeline_read_json("not json").is_err());
         assert!(timeline_read_json(
             r#"{"title": "t", "aspect": "9:16", "fps": 30, "clips": [], "transitions": [], "bgm": null, "subtitles": []}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn timeline_summary_uses_real_track_windows() {
+        // PUSH-95: explicit `start` (a gap on the main track)
+        // and an overlay-track clip must show their real
+        // windows, not the old progressive accumulation.
+        // Main track: a 0..3 s, then b placed at 5 s (2 s gap).
+        // Overlay track v2: c 1..3 s. Total = main-track end 8 s.
+        let json = r#"{
+            "agent-cut-project": 1,
+            "title": "windows",
+            "aspect": "16:9",
+            "fps": 30,
+            "tracks": [
+                {"id": "v1", "kind": "video", "name": "V1"},
+                {"id": "v2", "kind": "video", "name": "V2"}
+            ],
+            "clips": [
+                {"src": "a.webp", "duration": 3, "track": "v1"},
+                {"src": "b.webp", "duration": 3, "track": "v1", "start": 5},
+                {"src": "c.webp", "duration": 2, "track": "v2", "start": 1}
+            ],
+            "transitions": [],
+            "subtitles": []
+        }"#;
+        let out = timeline_read_json(json).unwrap();
+        assert!((out["total_duration_secs"].as_f64().unwrap() - 8.0).abs() < 1e-9);
+        assert_eq!(out["clips"][0]["track"], json!("v1"));
+        assert_eq!(out["clips"][0]["start"], json!(0.0));
+        assert_eq!(out["clips"][0]["end"], json!(3.0));
+        assert_eq!(out["clips"][1]["track"], json!("v1"));
+        assert_eq!(out["clips"][1]["start"], json!(5.0));
+        assert_eq!(out["clips"][1]["end"], json!(8.0));
+        assert_eq!(out["clips"][2]["track"], json!("v2"));
+        assert_eq!(out["clips"][2]["start"], json!(1.0));
+        assert_eq!(out["clips"][2]["end"], json!(3.0));
+        // An invalid timeline is still an error, not a partial
+        // summary (the fallback path is never reached here).
+        assert!(timeline_read_json(
+            r#"{"title": "t", "aspect": "9:16", "fps": 30,
+               "clips": [{"src": "a.webp", "duration": 3, "track": "nope"}],
+               "transitions": [], "subtitles": []}"#
         )
         .is_err());
     }
