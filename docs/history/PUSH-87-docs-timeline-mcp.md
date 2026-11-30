@@ -2,8 +2,13 @@
 
 - 时间：2026-11-30 21:26 轮
 - 提交：文档提交 2fedaee3（内容提交；另有一次重复推送 c12b60c8，
-  同内容同消息，见“已知问题”）+ 清单同步提交（待填）
-- 发版：v0.1.0-dev 重打到清单同步提交（纯文档改动，是否重打发版见“发版说明”）
+  同内容同消息，见“已知问题”）+ 清单同步提交 7a1ccf79
+- 发版：v0.1.0-dev 重打到 7a1ccf79（tag 已验证）；Release run
+  46429922325 completed SUCCESS（21:51 CST 核查，5 jobs 全过，
+  含 Android APK；发版 15 个产物，含 arm64-debug APK +
+  latest.json，Pre-release）；CI run 46429803938（7a1ccf79）与
+  46429702320（2fedaee3）、46429649061（c12b60c8）均 completed
+  SUCCESS。发版链已闭合。132 个提交（分页重数 100+32）。
 - 目标：文档收尾第一部分——补齐缺失的两份参考文档
   `docs/TIMELINE.md` 与 `docs/MCP.md`，索引与变更日志同步。
   STATUS.md 分节与 ARCHITECTURE.md 刷新仍留待下一轮。
