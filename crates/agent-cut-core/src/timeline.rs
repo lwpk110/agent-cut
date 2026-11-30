@@ -314,8 +314,6 @@ pub enum TimelineError {
     UnknownClipTrack(usize, String),
     #[error("clip {0} has negative start {1}")]
     BadClipStart(usize, Tick),
-    #[error("clip {0} has explicit start {1} on the main track \"{2}\": the main track is sequential, place it on an overlay track")]
-    ExplicitStartOnMainTrack(usize, Tick, String),
     #[error("clip {0} overlaps the previous clip on track \"{1}\"")]
     ClipOverlapsOnTrack(usize, String),
     #[error(
@@ -398,19 +396,17 @@ impl Timeline {
                 }
             }
         }
-        // Explicit starts (PUSH-82): free placement is for
-        // overlay / audio / title tracks. The main track stays
-        // sequential — its clips are the base picture, and a gap
-        // in it needs a blank segment render does not build yet.
-        // On any track, a clip with an explicit start must not
-        // overlap the previous clip on that track; a transition
-        // joining into it is only valid when the start equals
-        // the sequential position, so render's xfade chains stay
-        // correct by construction. This runs after the
-        // transitions loop above, so transition durations are
-        // already known good when the sequential position is
-        // computed from them.
-        let main = self.main_track_id();
+        // Explicit starts (PUSH-82, main track since PUSH-84):
+        // free placement is for any track now — the main track
+        // too, its gaps render as blank segments (see
+        // `render::plan_ffmpeg`). On any track, a clip with an
+        // explicit start must not overlap the previous clip on
+        // that track; a transition joining into it is only
+        // valid when the start equals the sequential position,
+        // so render's xfade chains stay correct by construction.
+        // This runs after the transitions loop above, so
+        // transition durations are already known good when the
+        // sequential position is computed from them.
         for track in &self.tracks {
             let windows = self.track_windows(&track.id);
             for (idx, (gi, start, _end)) in windows.iter().enumerate() {
@@ -420,13 +416,6 @@ impl Timeline {
                 }
                 if *start < Tick::ZERO {
                     return Err(TimelineError::BadClipStart(*gi, *start));
-                }
-                if track.id == main {
-                    return Err(TimelineError::ExplicitStartOnMainTrack(
-                        *gi,
-                        *start,
-                        track.id.clone(),
-                    ));
                 }
                 if idx == 0 {
                     continue;
@@ -530,29 +519,26 @@ impl Timeline {
 
     /// Real output length, as exact integer ticks.
     ///
-    /// xfade overlaps clips, so total = sum(main-track clips) -
-    /// sum(transitions joining two main-track clips), exactly
-    /// like the Python prototype for a single track. Clips on
+    /// The output runs to the end of the last main-track
+    /// window: `sum(main-track clips) - sum(transitions
+    /// joining two main-track clips)` when the main track is
+    /// sequential, plus any gaps a main-track clip's explicit
+    /// `start` leaves before it (PUSH-84: the main track may
+    /// hold gaps now, rendered as blank segments). Clips on
     /// overlay tracks do not stretch the output: they play
-    /// inside the main track's span.
+    /// inside the main track's span. A window end is the
+    /// content end (`start + duration`), so the last window's
+    /// end already accounts for the transition overlap
+    /// joining into it — a transition-joined clip starts at
+    /// the sequential position, which is the previous window
+    /// end minus the overlap.
     pub fn total_duration(&self) -> Tick {
         let main = self.main_track_id();
-        let sum: Tick = self
-            .clips
+        self.track_windows(main)
             .iter()
-            .filter(|c| c.track == main)
-            .map(|c| c.duration)
-            .sum();
-        let mut overlap = Tick::ZERO;
-        for (i, t) in self.transitions.iter().enumerate() {
-            if i + 1 < self.clips.len()
-                && self.clips[i].track == main
-                && self.clips[i + 1].track == main
-            {
-                overlap += t.duration.min(Tick::SECOND);
-            }
-        }
-        sum.saturating_sub(overlap).max(Tick::ZERO)
+            .map(|(_, _, end)| *end)
+            .max()
+            .unwrap_or(Tick::ZERO)
     }
 
     /// Human-readable shot list, shown to the user before rendering.
@@ -1262,14 +1248,38 @@ mod tests {
     }
 
     #[test]
-    fn explicit_start_on_main_track_is_rejected() {
-        // Even a start of 0: the main track is sequential,
-        // free placement belongs on an overlay track.
+    fn explicit_start_on_main_track_is_allowed() {
+        // PUSH-84: the main track takes explicit starts now —
+        // its gaps render as blank segments, and the total
+        // runs to the last main-track window's end.
         let mut t = two_track_timeline();
-        t.clips[0].start = Some(Tick::ZERO);
+        // Leading gap: the only main clip starts at 1 s.
+        t.clips[0].start = Some(Tick::from_seconds(1.0));
+        t.validate().unwrap();
+        assert_eq!(t.total_duration(), Tick::from_seconds(4.0));
+        // A second main clip after a gap stretches the total.
+        t.clips.push(Clip {
+            src: "c.webp".into(),
+            duration: Tick::from_seconds(2.0),
+            track: DEFAULT_TRACK_ID.into(),
+            start: Some(Tick::from_seconds(6.0)),
+            caption: None,
+            extra: Default::default(),
+        });
+        t.validate().unwrap();
+        assert_eq!(t.total_duration(), Tick::from_seconds(8.0));
+        assert_eq!(
+            t.track_windows(DEFAULT_TRACK_ID),
+            vec![
+                (0, Tick::from_seconds(1.0), Tick::from_seconds(4.0)),
+                (2, Tick::from_seconds(6.0), Tick::from_seconds(8.0)),
+            ]
+        );
+        // Overlap on the main track is still rejected.
+        t.clips[2].start = Some(Tick::from_seconds(3.0));
         assert!(matches!(
             t.validate(),
-            Err(TimelineError::ExplicitStartOnMainTrack(0, _, _))
+            Err(TimelineError::ClipOverlapsOnTrack(2, _))
         ));
     }
 

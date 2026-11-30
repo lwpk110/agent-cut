@@ -191,8 +191,8 @@ export interface Clip {
   /** 所在轨道 id（缺失时默认主轨 "v1"；须是 tracks 里已有的 id）。 */
   track: string;
   /** 显式开始时间（秒；PUSH-82）：缺失 / null = 顺序放置，从同轨
-   *  上一片段结束处起播；有值 = 自由落点在该时间。主轨不接受
-   *  显式开始时间（见 validateLocally 的四条规则）。 */
+   *  上一片段结束处起播；有值 = 自由落点在该时间。PUSH-84 起主轨
+   *  也接受显式开始时间（空隙渲染为空白段，见 validateLocally）。 */
   start?: number | null;
   caption?: string | null;
   /** 未知 clip 字段，解析时收进、序列化时原样写回。 */
@@ -324,27 +324,16 @@ export function formatSecsNum(secs: number): string {
 }
 
 /** 总时长（秒），与后端 Rust 的 total_duration() 公式一致：
- *  只计主轨片段之和，减去连接两个主轨片段的转场重叠（每个
- *  转场最多计 1000 毫秒）；叠加轨片段不拉长总时长。求和在
+ *  主轨最后一个窗口的结束（最后一个主轨片段的 start +
+ *  duration）；顺序主轨时等于片段之和减去连接两个主轨片段
+ *  的转场重叠（每个转场最多计 1000 毫秒），主轨有空隙时
+ *  空隙也计入总时长；叠加轨片段不拉长总时长。求和在
  *  整数毫秒域内做，返回值是毫秒 / 1000（0.1+0.2+0.3 这类
  *  组合不再漂成 0.6000000000000001）。 */
 export function totalDuration(t: Timeline): number {
   const main = mainTrackId(t);
-  const onMain = (c: Clip): boolean => (c.track ?? DEFAULT_TRACK_ID) === main;
-  const sumMs = t.clips
-    .filter(onMain)
-    .reduce((acc, c) => acc + secsToMs(Number(c.duration) || 0), 0);
-  let overlapMs = 0;
-  t.transitions.forEach((tr, i) => {
-    if (
-      i + 1 < t.clips.length &&
-      onMain(t.clips[i]) &&
-      onMain(t.clips[i + 1])
-    ) {
-      overlapMs += Math.min(secsToMs(Number(tr.duration) || 0), 1000);
-    }
-  });
-  return msToSecs(Math.max(0, sumMs - overlapMs));
+  const ends = trackWindows(t, main).map((w) => w.endMs);
+  return msToSecs(ends.length === 0 ? 0 : Math.max(...ends));
 }
 
 export function formatSecs(secs: number | null | undefined): string {
@@ -571,10 +560,10 @@ export function validateLocally(t: Timeline): ValidationResult {
     }
     if (!t.bgm.src || !t.bgm.src.trim()) errors.push("bgm 的 src 为空");
   }
-  // 显式开始时间（PUSH-82，后端 validate 同规则）：自由落点只给
-  // 叠加轨；主轨保持顺序排列；同轨不能重叠；转场连入的片段开始
-  // 时间必须等于顺序位置（上一片段结束 − 转场重叠）。
-  const main = mainTrackId(t);
+  // 显式开始时间（PUSH-82，后端 validate 同规则；PUSH-84 起
+  // 主轨也可自由落点，空隙渲染为空白段）：同轨不能重叠；
+  // 转场连入的片段开始时间必须等于顺序位置（上一片段结束
+  // − 转场重叠）。
   for (const tr of t.tracks) {
     const windows = trackWindows(t, tr.id);
     for (let idx = 0; idx < windows.length; idx++) {
@@ -583,12 +572,6 @@ export function validateLocally(t: Timeline): ValidationResult {
       if (clip.start === undefined || clip.start === null) continue;
       if (startMs < 0) {
         errors.push(`片段 ${gi + 1} 的开始时间不能为负（${formatSecsNum(msToSecs(startMs))}）`);
-        continue;
-      }
-      if (tr.id === main) {
-        errors.push(
-          `片段 ${gi + 1} 在主轨上有显式开始时间 ${formatSecs(msToSecs(startMs))}，主轨是顺序排列，请把片段放到叠加轨`,
-        );
         continue;
       }
       if (idx === 0) continue;

@@ -37,13 +37,15 @@
 // 26. 新增轨道建议 id 与默认名：按类型前缀取最小未用序号。
 // 27. trackWindows：顺序放置 / 显式 start / 转场重叠的窗口位置。
 // 28. start 解析保留、序列化写回、无 start 时不写 start 键。
-// 29. 校验：显式 start 为负、主轨显式 start 拒绝。
+// 29. 校验：显式 start 为负拒绝、主轨显式 start 通过（PUSH-84）、
+//     主轨重叠仍拒绝。
 // 30. 校验：同轨重叠拒绝、转场连入须等于顺序位置（等于时通过）。
 // 31. simulatePlaceClip：首选轨放得下、原位置 noop。
 // 32. simulatePlaceClip：首选轨被占 → 自动换同种空轨。
 // 33. simulatePlaceClip：没有空轨道 → 新建一轨。
 // 34. simulatePlaceClip：主轨只接受顺序位置。
 // 35. simulatePlaceClip：带转场 / 负落点 / 未知轨道拒绝。
+// 36. 总时长计主轨空隙：中间空隙拉长总时长，叠加轨仍不计。
 
 import assert from "node:assert/strict";
 import {
@@ -524,18 +526,29 @@ check("start 解析保留、序列化写回、无 start 时不写 start 键", ()
   assert.equal(validateLocally(t2).ok, true);
 });
 
-check("校验：显式 start 为负、主轨显式 start 拒绝", () => {
+check("校验：显式 start 为负拒绝、主轨显式 start 通过、主轨重叠仍拒绝", () => {
   const neg = placeFixture();
   neg.clips[2].start = -1;
   const v1 = validateLocally(neg);
   assert.equal(v1.ok, false);
   assert.match(v1.errors.join("；"), /片段 3 的开始时间不能为负/);
 
+  // PUSH-84：主轨也可自由落点——去掉转场后，a 从 1 秒起，
+  // b 顺序跟在 4 秒起，总时长 7 秒（a 1..4，b 4..7）。
   const onMain = placeFixture();
-  onMain.clips[0].start = 0;
+  onMain.transitions = [];
+  onMain.clips[0].start = 1;
+  assert.equal(validateLocally(onMain).ok, true);
+  assert.equal(totalDuration(onMain), 7);
+  assert.deepEqual(trackWindows(onMain, "v1"), [
+    { index: 0, startMs: 1000, endMs: 4000 },
+    { index: 1, startMs: 4000, endMs: 7000 },
+  ]);
+  // 主轨重叠仍拒绝：b 落到 3.5 秒，与 a（1..4）重叠。
+  onMain.clips[1].start = 3.5;
   const v2 = validateLocally(onMain);
   assert.equal(v2.ok, false);
-  assert.match(v2.errors.join("；"), /片段 1 在主轨上有显式开始时间/);
+  assert.match(v2.errors.join("；"), /片段 2 与同轨上一个片段重叠/);
 });
 
 check("校验：同轨重叠拒绝、转场连入须等于顺序位置（等于时通过）", () => {
@@ -646,4 +659,14 @@ check("simulatePlaceClip：带转场 / 负落点 / 未知轨道拒绝", () => {
   assert.match(unknown.error, /轨道 v9 不存在/);
 });
 
-console.log(`\n${passed}/35 timeline-format assertions passed`);
+check("总时长计主轨空隙：中间空隙拉长总时长，叠加轨仍不计", () => {
+  // a 0..3，b 显式落到 6 秒（空隙 3 秒），总时长 9 秒；
+  // v2 上 10 秒的叠加片段不拉长总时长。
+  const t = twoTrackTimeline();
+  t.transitions = [];
+  t.clips[1].start = 6;
+  assert.equal(validateLocally(t).ok, true);
+  assert.equal(totalDuration(t), 9);
+});
+
+console.log(`\n${passed}/36 timeline-format assertions passed`);

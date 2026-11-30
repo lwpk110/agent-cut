@@ -736,6 +736,83 @@ mod tests {
     }
 
     #[test]
+    fn renders_main_track_gap_as_black() {
+        // Real end-to-end proof that a main-track gap renders:
+        // red 2 s at 0, blue 1 s at 3 — a 1 s black nullsrc
+        // segment between them. The output is 4 s long and
+        // the middle second is black (mean luma near 0).
+        // Skipped where ffmpeg is unavailable.
+        if !tool_available("ffmpeg") || !tool_available("ffprobe") {
+            return;
+        }
+        let dir = test_dir("main-gap-render");
+        let red = make_color_png(&dir, "red.png", "red");
+        let blue = make_color_png(&dir, "blue.png", "blue");
+        let timeline = Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            title: "main-gap".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![Track::main()],
+            clips: vec![
+                Clip {
+                    src: red.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(2.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    start: None,
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: blue.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(1.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    start: Some(Tick::from_seconds(3.0)),
+                    caption: None,
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        };
+        let out = dir.join("gap.mp4");
+        let result = render(&timeline, &out, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        assert_eq!(result.ffmpeg_exit_code, Some(0));
+        assert_eq!(result.width, Some(1080));
+        assert_eq!(result.height, Some(1920));
+        let duration = result.duration_secs.expect("duration");
+        assert!((duration - 4.0).abs() < 0.15, "duration {duration}");
+        assert!(out.exists());
+        // The middle second must be black: blackdetect over
+        // the whole file should report one black run, 2..3 s.
+        let detect = Command::new("ffmpeg")
+            .args(["-y", "-i"])
+            .arg(&out)
+            .args([
+                "-vf",
+                "blackdetect=d=0.9:pic_th=0.98:pix_th=0.10",
+                "-an",
+                "-f",
+                "null",
+                "-",
+            ])
+            .output();
+        if let Ok(o) = detect {
+            let text = String::from_utf8_lossy(&o.stderr).into_owned();
+            let run = text.lines().find(|l| l.contains("black_start:"));
+            let run = run.unwrap_or("");
+            assert!(
+                run.contains("black_start:2") && run.contains("black_end:3"),
+                "gap should detect as one black run 2..3, got: {text}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn renders_overlay_transition_xfade() {
         // Real end-to-end proof that an overlay-track
         // transition renders: main track red 2 s, overlay

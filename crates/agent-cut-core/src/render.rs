@@ -16,7 +16,11 @@ use crate::timeline::{Clip, Timeline, TimelineError, TrackKind};
 /// two main-track clips with an overlay clip between them in
 /// global order can never share a transition, so the concat
 /// fallback is what keeps the second clip in the output instead
-/// of silently dropping it. The whole base is faded in/out,
+/// of silently dropping it. A main-track clip with an explicit
+/// `start` leaves a gap before it (PUSH-84): the gap renders
+/// as a black `nullsrc` segment of the same size, frame rate
+/// and pixel format, joined with concat, and the total runs
+/// to the last main-track window's end. The whole base is faded in/out,
 /// then each visible overlay video track paints on top in
 /// `tracks[]` order (later tracks above earlier ones) as
 /// picture-in-picture: half the frame width, bottom-right with
@@ -264,7 +268,15 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
     let bgm_idx = next_input;
 
     // Filtergraph: scale/crop each main-track clip to the
-    // target frame, then join them with xfade / concat.
+    // target frame, then join them with xfade / concat. The
+    // base picture is a sequence of segments: each main-track
+    // clip, plus a blank segment wherever a clip's explicit
+    // `start` leaves a gap before it (PUSH-84) — a black
+    // `nullsrc` of the same size, frame rate and pixel format,
+    // joined with concat. A transition can only join a clip
+    // at its sequential position, so a gap and an xfade never
+    // meet: a segment pair xfade-joins only when both are
+    // clips joined by a transition, everything else concats.
     let mut filters: Vec<String> = Vec::new();
     for &(gi, clip) in &main_clips {
         let inp = input_index[gi].expect("main-track clip is a video input");
@@ -278,43 +290,76 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
             gi = gi,
         ));
     }
-    let mut cur = format!("v{}", main_clips[0].0);
-    let mut offset = main_clips[0].1.duration;
-    for win in main_clips.windows(2) {
-        let (prev_gi, _) = win[0];
-        let (next_gi, next) = win[1];
-        if next_gi == prev_gi + 1 && timeline.transitions.get(prev_gi).is_some() {
+    // Segments in play order: (label, duration, global clip
+    // index — None for a blank gap segment). The cursor runs
+    // over window ends, so a transition-joined clip (which
+    // starts before the previous window ends) never opens a
+    // gap, and a sequential clip starts exactly at the cursor.
+    let mut segments: Vec<(String, Tick, Option<usize>)> = Vec::new();
+    let mut cursor = Tick::ZERO;
+    for (gi, start, end) in timeline.track_windows(main_id) {
+        if start > cursor {
+            let gap = start - cursor;
+            let label = format!("blk{gi}");
+            filters.push(format!(
+                "nullsrc=size={w}x{h}:duration={gap:.3}:rate={fps},format=yuv420p,setsar=1[{label}]",
+                w = w,
+                h = h,
+                gap = gap.to_seconds(),
+                fps = fps,
+                label = label,
+            ));
+            segments.push((label, gap, None));
+        }
+        segments.push((format!("v{gi}"), timeline.clips[gi].duration, Some(gi)));
+        cursor = end;
+    }
+    let mut cur = segments[0].0.clone();
+    let mut offset = segments[0].1;
+    for (n, win) in segments.windows(2).enumerate() {
+        let (_, _, prev_gi) = &win[0];
+        let (next_label, next_dur, next_gi) = &win[1];
+        // A transition joins two clips only when they are
+        // globally adjacent main-track clips; a gap segment
+        // can never be transition-joined.
+        let joined = match (prev_gi, next_gi) {
+            (Some(p), Some(q)) => *q == *p + 1 && timeline.transitions.get(*p).is_some(),
+            _ => false,
+        };
+        if joined {
             // A transition joins these two clips: xfade, with
             // the duration clamped to 1 s like the prototype.
-            let t = &timeline.transitions[prev_gi];
+            let p = prev_gi.unwrap();
+            let t = &timeline.transitions[p];
             let d = t.duration.min(Tick::SECOND);
             let kind = t.kind.xfade_name();
-            let nxt = format!("x{prev_gi}");
+            let nxt = format!("x{p}");
             filters.push(format!(
-                "[{cur}][v{next_gi}]xfade=transition={kind}:duration={d}:offset={off:.3}[{nxt}]",
+                "[{cur}][{next_label}]xfade=transition={kind}:duration={d}:offset={off:.3}[{nxt}]",
                 cur = cur,
-                next_gi = next_gi,
+                next_label = next_label,
                 kind = kind,
                 d = d.to_seconds(),
                 off = (offset - d).to_seconds(),
                 nxt = nxt,
             ));
             cur = nxt;
-            offset += next.duration - d;
+            offset += *next_dur - d;
         } else {
-            // No transition joins them (an overlay clip sits
-            // between them in global order, or the transitions
-            // array is shorter): hard cut via concat, so the
-            // second clip stays in the output.
-            let nxt = format!("c{next_gi}");
+            // No transition joins them (a gap segment, an
+            // overlay clip between them in global order, or
+            // the transitions array is shorter): hard cut via
+            // concat, so the second segment stays in the
+            // output.
+            let nxt = format!("c{n}");
             filters.push(format!(
-                "[{cur}][v{next_gi}]concat=n=2:v=1:a=0[{nxt}]",
+                "[{cur}][{next_label}]concat=n=2:v=1:a=0[{nxt}]",
                 cur = cur,
-                next_gi = next_gi,
+                next_label = next_label,
                 nxt = nxt,
             ));
             cur = nxt;
-            offset += next.duration;
+            offset += *next_dur;
         }
     }
     // Overall fade in/out, 0.5s each, clamped to total length.
@@ -1079,6 +1124,113 @@ mod tests {
         assert!(joined.contains("concat=n=2:v=1:a=0"));
         assert!(joined.contains("[v2]"), "third clip scaled: {joined}");
         assert!(joined.contains("fade=t=out:st=8.000"));
+    }
+
+    fn main_gap_sample() -> Timeline {
+        // Main track only: A 2 s, B 2 s, no transitions, no
+        // bgm, no subtitles.
+        Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            title: "test".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![Track::main()],
+            clips: vec![
+                Clip {
+                    src: "a.webp".into(),
+                    duration: Tick::from_seconds(2.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    start: None,
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "b.webp".into(),
+                    duration: Tick::from_seconds(2.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    start: None,
+                    caption: None,
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn main_track_leading_gap_renders_black_segment() {
+        // PUSH-84: the first main clip starts at 1 s, so the
+        // base opens with a 1 s black nullsrc segment, then
+        // the two 2 s clips: total 5 s, two concats, no xfade.
+        let mut t = main_gap_sample();
+        t.clips[0].start = Some(Tick::from_seconds(1.0));
+        assert_eq!(t.total_duration(), Tick::from_seconds(5.0));
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(
+            joined.contains("nullsrc=size=1080x1920:duration=1.000:rate=30"),
+            "blank segment: {joined}"
+        );
+        assert!(
+            joined.contains("[blk0][v0]concat="),
+            "gap joins first clip: {joined}"
+        );
+        assert_eq!(joined.matches("concat=").count(), 2, "{joined}");
+        assert!(!joined.contains("xfade="), "no xfade: {joined}");
+        assert!(joined.contains("fade=t=out:st=4.500"));
+    }
+
+    #[test]
+    fn main_track_mid_gap_renders_black_segment() {
+        // PUSH-84: A 2 s at 0, B 2 s at 4 — a 2 s black
+        // segment sits between them; total 6 s.
+        let mut t = main_gap_sample();
+        t.clips[1].start = Some(Tick::from_seconds(4.0));
+        assert_eq!(t.total_duration(), Tick::from_seconds(6.0));
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(
+            joined.contains("nullsrc=size=1080x1920:duration=2.000:rate=30"),
+            "blank segment: {joined}"
+        );
+        assert!(
+            joined.contains("[v0][blk1]concat="),
+            "first clip joins the gap: {joined}"
+        );
+        assert_eq!(joined.matches("concat=").count(), 2, "{joined}");
+        assert!(joined.contains("fade=t=out:st=5.500"));
+    }
+
+    #[test]
+    fn main_track_gap_with_transition_keeps_xfade() {
+        // PUSH-84: A 2 s + B 2 s joined by a 0.5 s transition
+        // (B at its sequential position 1.5, ends 3.5), then
+        // C 1 s at 6 — a 0.5 s gap after the xfade chain.
+        // Total 7 s: one xfade, one blank segment, two concats.
+        let mut t = sample();
+        t.bgm = None;
+        t.subtitles.clear();
+        t.clips.push(Clip {
+            src: "c.webp".into(),
+            duration: Tick::from_seconds(1.0),
+            track: DEFAULT_TRACK_ID.into(),
+            start: Some(Tick::from_seconds(6.0)),
+            caption: None,
+            extra: Default::default(),
+        });
+        assert_eq!(t.total_duration(), Tick::from_seconds(7.0));
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert_eq!(joined.matches("xfade=").count(), 1, "{joined}");
+        assert!(
+            joined.contains("nullsrc=size=1080x1920:duration=0.500:rate=30"),
+            "blank segment: {joined}"
+        );
+        assert_eq!(joined.matches("concat=").count(), 2, "{joined}");
+        assert!(joined.contains("fade=t=out:st=6.500"));
     }
 
     #[test]
