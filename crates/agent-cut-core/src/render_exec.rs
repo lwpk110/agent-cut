@@ -319,7 +319,7 @@ mod tests {
     use super::*;
     use crate::tick::Tick;
     use crate::timeline::{
-        Aspect, Clip, Subtitle, Track, Transition, TransitionKind, DEFAULT_TRACK_ID,
+        Aspect, Clip, Subtitle, Track, TrackKind, Transition, TransitionKind, DEFAULT_TRACK_ID,
         PROJECT_FORMAT_VERSION,
     };
 
@@ -578,6 +578,147 @@ mod tests {
         assert!(!result.has_audio);
         let duration = result.duration_secs.expect("duration");
         assert!((duration - 0.5).abs() < 0.15, "duration {duration}");
+        assert!(out.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn make_color_png(dir: &Path, name: &str, color: &str) -> PathBuf {
+        let src = dir.join(name);
+        let made = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("color=c={color}:s=320x240:d=1"),
+                "-frames:v",
+                "1",
+            ])
+            .arg(&src)
+            .output();
+        assert!(
+            matches!(made, Ok(o) if o.status.success()) && src.exists(),
+            "failed to make {name}"
+        );
+        src
+    }
+
+    #[test]
+    fn renders_two_track_timeline_with_overlay() {
+        // Real end-to-end proof that the layered plan runs in
+        // ffmpeg: main track red 2 s, overlay track blue 1 s as
+        // picture-in-picture. The output length is the main
+        // track only (2 s); the overlay filter must not fail
+        // the render. Skipped where ffmpeg is unavailable.
+        if !tool_available("ffmpeg") || !tool_available("ffprobe") {
+            return;
+        }
+        let dir = test_dir("two-track-render");
+        let red = make_color_png(&dir, "red.png", "red");
+        let blue = make_color_png(&dir, "blue.png", "blue");
+        let timeline = Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            title: "two-track".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![
+                Track::main(),
+                Track {
+                    id: "v2".into(),
+                    kind: TrackKind::Video,
+                    name: "画中画".into(),
+                    visible: true,
+                    muted: false,
+                },
+            ],
+            clips: vec![
+                Clip {
+                    src: red.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(2.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: blue.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(1.0),
+                    track: "v2".into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        };
+        let out = dir.join("two.mp4");
+        let result = render(&timeline, &out, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        assert_eq!(result.ffmpeg_exit_code, Some(0));
+        assert_eq!(result.width, Some(1080));
+        assert_eq!(result.height, Some(1920));
+        let duration = result.duration_secs.expect("duration");
+        assert!((duration - 2.0).abs() < 0.15, "duration {duration}");
+        assert!(out.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renders_main_clips_without_transition_via_concat() {
+        // Three 0.5 s main clips, one 0.2 s transition between
+        // the first two only: the third clip joins by concat,
+        // total 0.5 * 3 - 0.2 = 1.3 s. Skipped where ffmpeg is
+        // unavailable.
+        if !tool_available("ffmpeg") || !tool_available("ffprobe") {
+            return;
+        }
+        let dir = test_dir("concat-render");
+        let red = make_color_png(&dir, "red.png", "red");
+        let green = make_color_png(&dir, "green.png", "green");
+        let blue = make_color_png(&dir, "blue.png", "blue");
+        let timeline = Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            title: "concat".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![Track::main()],
+            clips: vec![
+                Clip {
+                    src: red.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(0.5),
+                    track: DEFAULT_TRACK_ID.into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: green.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(0.5),
+                    track: DEFAULT_TRACK_ID.into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: blue.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(0.5),
+                    track: DEFAULT_TRACK_ID.into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![Transition {
+                kind: TransitionKind::CrossFade,
+                duration: Tick::from_seconds(0.2),
+            }],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        };
+        let out = dir.join("concat.mp4");
+        let result = render(&timeline, &out, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        let duration = result.duration_secs.expect("duration");
+        assert!((duration - 1.3).abs() < 0.15, "duration {duration}");
         assert!(out.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

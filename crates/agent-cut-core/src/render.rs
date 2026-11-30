@@ -1,5 +1,5 @@
 use crate::tick::Tick;
-use crate::timeline::{Timeline, TimelineError};
+use crate::timeline::{Clip, Timeline, TimelineError, TrackKind};
 
 /// Pure ffmpeg command-line planner.
 ///
@@ -9,20 +9,66 @@ use crate::timeline::{Timeline, TimelineError};
 /// and does NOT upload anything. The caller runs it only
 /// after the user approves the shot list.
 ///
-/// The filtergraph mirrors the Python prototype
-/// (`scripts/render.py`): scale/crop each clip to the target
-/// frame, join with xfade, fade the whole piece in/out,
-/// burn subtitles via an ASS file, mix bgm under speech.
+/// Layering (P1-3 step 4): the main track is the base picture.
+/// Its clips are scaled/cropped to the target frame and joined
+/// with xfade where a transition joins two globally adjacent
+/// main-track clips, or with `concat` (hard cut) otherwise —
+/// two main-track clips with an overlay clip between them in
+/// global order can never share a transition, so the concat
+/// fallback is what keeps the second clip in the output instead
+/// of silently dropping it. The whole base is faded in/out,
+/// then each visible overlay video track paints on top in
+/// `tracks[]` order (later tracks above earlier ones) as
+/// picture-in-picture: half the frame width, bottom-right with
+/// a 20 px margin, shown only during the clip's span on its own
+/// track (clips on one track play in order from t=0). An
+/// overlay clip running past the total length is trimmed to
+/// it, one starting at or after it is skipped, and a hidden
+/// overlay track is skipped entirely. Subtitles are burned
+/// onto the composited picture; bgm is mixed under it.
+///
+/// Not rendered yet: clips on audio tracks (mixing is a later
+/// step) and on title tracks (title cards are a later step).
+/// They are parsed, validated and preserved, but contribute
+/// no input and no filter here. If the main track holds no
+/// clip at all there is no base picture, so planning fails
+/// with [`TimelineError::EmptyClips`].
 pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, TimelineError> {
     timeline.validate()?;
     let (w, h) = timeline.aspect.size();
     let fps = timeline.fps;
     let total = timeline.total_duration();
+    let main_id = timeline.main_track_id();
+
+    // The main track is the base picture.
+    let main_clips: Vec<(usize, &Clip)> = timeline.clips_on_track(main_id);
+    if main_clips.is_empty() {
+        return Err(TimelineError::EmptyClips);
+    }
 
     let mut cmd: Vec<String> = vec!["ffmpeg".to_string(), "-y".to_string()];
 
-    // Inputs: images loop, videos as-is, bgm last.
-    for clip in &timeline.clips {
+    // Inputs: only clips on video tracks. Remember each clip's
+    // input index (global clip order is not the input order
+    // once audio/title clips are skipped).
+    let clip_kinds: Vec<TrackKind> = timeline
+        .clips
+        .iter()
+        .map(|c| {
+            timeline
+                .tracks
+                .iter()
+                .find(|t| t.id == c.track)
+                .map(|t| t.kind)
+                .unwrap_or(TrackKind::Video)
+        })
+        .collect();
+    let mut input_index: Vec<Option<usize>> = vec![None; timeline.clips.len()];
+    let mut next_input = 0usize;
+    for (gi, clip) in timeline.clips.iter().enumerate() {
+        if clip_kinds[gi] != TrackKind::Video {
+            continue;
+        }
         let lower = clip.src.to_ascii_lowercase();
         let is_image = lower.ends_with(".png")
             || lower.ends_with(".jpg")
@@ -39,44 +85,68 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
             cmd.push("-i".to_string());
             cmd.push(clip.src.clone());
         }
+        input_index[gi] = Some(next_input);
+        next_input += 1;
     }
     if let Some(bgm) = &timeline.bgm {
         cmd.push("-i".to_string());
         cmd.push(bgm.src.clone());
     }
+    let bgm_idx = next_input;
 
-    // Filtergraph: scale/crop each clip, then xfade chain.
+    // Filtergraph: scale/crop each main-track clip to the
+    // target frame, then join them with xfade / concat.
     let mut filters: Vec<String> = Vec::new();
-    for (i, clip) in timeline.clips.iter().enumerate() {
+    for &(gi, clip) in &main_clips {
+        let inp = input_index[gi].expect("main-track clip is a video input");
         filters.push(format!(
-            "[{i}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps={fps},format=yuv420p,trim=0:{dur},setpts=PTS-STARTPTS[v{i}]",
-            i = i,
+            "[{inp}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps={fps},format=yuv420p,trim=0:{dur},setpts=PTS-STARTPTS[v{gi}]",
+            inp = inp,
             w = w,
             h = h,
             fps = fps,
             dur = clip.duration.to_seconds(),
+            gi = gi,
         ));
     }
-    let mut cur = "v0".to_string();
-    let mut offset = timeline.clips[0].duration;
-    for (i, t) in timeline.transitions.iter().enumerate() {
-        if i + 1 >= timeline.clips.len() {
-            break;
+    let mut cur = format!("v{}", main_clips[0].0);
+    let mut offset = main_clips[0].1.duration;
+    for win in main_clips.windows(2) {
+        let (prev_gi, _) = win[0];
+        let (next_gi, next) = win[1];
+        if next_gi == prev_gi + 1 && timeline.transitions.get(prev_gi).is_some() {
+            // A transition joins these two clips: xfade, with
+            // the duration clamped to 1 s like the prototype.
+            let t = &timeline.transitions[prev_gi];
+            let d = t.duration.min(Tick::SECOND);
+            let kind = t.kind.xfade_name();
+            let nxt = format!("x{prev_gi}");
+            filters.push(format!(
+                "[{cur}][v{next_gi}]xfade=transition={kind}:duration={d}:offset={off:.3}[{nxt}]",
+                cur = cur,
+                next_gi = next_gi,
+                kind = kind,
+                d = d.to_seconds(),
+                off = (offset - d).to_seconds(),
+                nxt = nxt,
+            ));
+            cur = nxt;
+            offset += next.duration - d;
+        } else {
+            // No transition joins them (an overlay clip sits
+            // between them in global order, or the transitions
+            // array is shorter): hard cut via concat, so the
+            // second clip stays in the output.
+            let nxt = format!("c{next_gi}");
+            filters.push(format!(
+                "[{cur}][v{next_gi}]concat=n=2:v=1:a=0[{nxt}]",
+                cur = cur,
+                next_gi = next_gi,
+                nxt = nxt,
+            ));
+            cur = nxt;
+            offset += next.duration;
         }
-        let d = t.duration.min(Tick::SECOND);
-        let kind = t.kind.xfade_name();
-        let nxt = format!("x{i}");
-        filters.push(format!(
-            "[{cur}][v{i1}]xfade=transition={kind}:duration={d}:offset={off:.3}[{nxt}]",
-            cur = cur,
-            i1 = i + 1,
-            kind = kind,
-            d = d.to_seconds(),
-            off = (offset - d).to_seconds(),
-            nxt = nxt,
-        ));
-        cur = nxt;
-        offset += timeline.clips[i + 1].duration - d;
     }
     // Overall fade in/out, 0.5s each, clamped to total length.
     let total_secs = total.to_seconds();
@@ -87,20 +157,60 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
         fade = fade,
         out = total_secs - fade,
     ));
-
     let mut last_v = "vout".to_string();
+
+    // Overlay video tracks, in tracks[] order: each clip is a
+    // picture-in-picture (half the frame width, bottom-right
+    // with a 20 px margin) shown only during its span on its
+    // own track. The overlay chain keeps alpha (yuva420p) so a
+    // transparent PNG overlays instead of covering.
+    let pip_w = w / 2;
+    for track in &timeline.tracks {
+        if track.kind != TrackKind::Video || track.id == main_id || !track.visible {
+            continue;
+        }
+        let mut track_time = Tick::ZERO;
+        for (gi, clip) in timeline.clips_on_track(&track.id) {
+            let start = track_time;
+            track_time += clip.duration;
+            if start >= total {
+                continue;
+            }
+            let end = (start + clip.duration).min(total);
+            let shown = end - start;
+            let inp = input_index[gi].expect("overlay clip is a video input");
+            filters.push(format!(
+                "[{inp}:v]scale={pip_w}:-2,setsar=1,fps={fps},format=yuva420p,trim=0:{dur},setpts=PTS-STARTPTS[ov{gi}]",
+                inp = inp,
+                pip_w = pip_w,
+                fps = fps,
+                dur = shown.to_seconds(),
+                gi = gi,
+            ));
+            let nxt = format!("ol{gi}");
+            filters.push(format!(
+                "[{last_v}][ov{gi}]overlay=x='W-w-20':y='H-h-20':enable='between(t,{s:.3},{e:.3})'[{nxt}]",
+                last_v = last_v,
+                gi = gi,
+                s = start.to_seconds(),
+                e = end.to_seconds(),
+                nxt = nxt,
+            ));
+            last_v = nxt;
+        }
+    }
+
     if !timeline.subtitles.is_empty() {
         // The ASS file itself is written by the caller next to the
         // output (same name, .ass extension), matching the prototype.
         // Here we only reference it in the filtergraph.
         let ass = output.replace(".mp4", ".ass");
-        filters.push(format!("[vout]subtitles='{ass}'[vsub]"));
+        filters.push(format!("[{last_v}]subtitles='{ass}'[vsub]"));
         last_v = "vsub".to_string();
     }
 
     let mut audio_maps: Vec<String> = Vec::new();
     if let Some(bgm) = &timeline.bgm {
-        let bgm_idx = timeline.clips.len();
         filters.push(format!(
             "[{bgm_idx}:a]atrim=0:{total:.3},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=1,afade=t=out:st={out:.3}:d=1,volume={vol}[aout]",
             bgm_idx = bgm_idx,
@@ -284,5 +394,222 @@ mod tests {
         assert!(ass.contains("PlayResX: 1080"));
         assert!(ass.contains("PlayResY: 1920"));
         assert!(ass.contains("Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,雪夜青溪"));
+    }
+
+    fn two_track_sample() -> Timeline {
+        Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            title: "test".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![
+                Track::main(),
+                Track {
+                    id: "v2".into(),
+                    kind: TrackKind::Video,
+                    name: "画中画".into(),
+                    visible: true,
+                    muted: false,
+                },
+            ],
+            clips: vec![
+                Clip {
+                    src: "a.webp".into(),
+                    duration: Tick::from_seconds(3.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "b.webp".into(),
+                    duration: Tick::from_seconds(3.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "pip.webp".into(),
+                    duration: Tick::from_seconds(2.0),
+                    track: "v2".into(),
+                    caption: None,
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![Transition {
+                kind: TransitionKind::CrossFade,
+                duration: Tick::from_seconds(0.5),
+            }],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn two_track_plan_contains_overlay() {
+        // v1: 3 + 3 - 0.5 = 5.5 total; the v2 clip plays 0..2
+        // as picture-in-picture on top of it.
+        let t = two_track_sample();
+        assert_eq!(t.total_duration(), Tick::from_seconds(5.5));
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        // Half-width PiP, bottom-right, visible 0..2 s only.
+        assert!(
+            joined.contains("scale=540:-2"),
+            "PiP scale missing: {joined}"
+        );
+        assert!(
+            joined.contains("overlay=x='W-w-20':y='H-h-20':enable='between(t,0.000,2.000)'"),
+            "overlay filter missing: {joined}"
+        );
+        // The main chain is untouched: xfade still joins v1,
+        // fade-out still starts at 5.0, and the final map is
+        // the composited overlay output.
+        assert!(joined.contains("xfade=transition=fade"));
+        assert!(joined.contains("fade=t=out:st=5.000"));
+        assert!(joined.contains("-map [ol2]"));
+        assert!(!joined.contains("concat="), "no hard cut here: {joined}");
+    }
+
+    #[test]
+    fn overlay_clips_are_sequential_within_their_track() {
+        // Two clips on v2 (1 s + 2 s) play back to back from
+        // t=0 of their own track, each with its own window.
+        let mut t = two_track_sample();
+        t.clips.push(Clip {
+            src: "pip2.webp".into(),
+            duration: Tick::from_seconds(2.0),
+            track: "v2".into(),
+            caption: None,
+            extra: Default::default(),
+        });
+        t.clips[2].duration = Tick::from_seconds(1.0);
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(joined.contains("enable='between(t,0.000,1.000)'"));
+        assert!(joined.contains("enable='between(t,1.000,3.000)'"));
+        assert_eq!(joined.matches("overlay=").count(), 2);
+    }
+
+    #[test]
+    fn single_track_plan_has_no_overlay_or_concat() {
+        // The old single-track shape plans exactly as before:
+        // no overlay, no concat, subtitles still on [vsub].
+        let cmd = plan_ffmpeg(&sample(), "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(!joined.contains("overlay="), "no overlay: {joined}");
+        assert!(!joined.contains("concat="), "no concat: {joined}");
+        assert!(joined.contains("-map [vsub]"));
+    }
+
+    #[test]
+    fn main_clips_without_transition_use_concat() {
+        // Three main clips but only one transition: clips 0-1
+        // xfade, clips 1-2 hard-cut via concat, and the third
+        // clip stays in the output (it used to be dropped).
+        let mut t = sample();
+        t.clips.push(Clip {
+            src: "c.webp".into(),
+            duration: Tick::from_seconds(3.0),
+            track: DEFAULT_TRACK_ID.into(),
+            caption: None,
+            extra: Default::default(),
+        });
+        // 3 + 3 + 3 - 0.5 = 8.5.
+        assert_eq!(t.total_duration(), Tick::from_seconds(8.5));
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert_eq!(joined.matches("xfade=").count(), 1);
+        assert!(joined.contains("concat=n=2:v=1:a=0"));
+        assert!(joined.contains("[v2]"), "third clip scaled: {joined}");
+        assert!(joined.contains("fade=t=out:st=8.000"));
+    }
+
+    #[test]
+    fn hidden_overlay_track_is_skipped() {
+        let mut t = two_track_sample();
+        t.tracks[1].visible = false;
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(!joined.contains("overlay="), "hidden track: {joined}");
+        assert!(joined.contains("-map [vout]"));
+    }
+
+    #[test]
+    fn overlay_beyond_total_is_clamped_and_skipped() {
+        // Main track is 2 s; the v2 clips are 5 s then 1 s.
+        // The first is trimmed to 0..2, the second starts at
+        // 5 s, past the end, so it is skipped entirely.
+        let mut t = two_track_sample();
+        t.clips.truncate(2);
+        t.clips[0].duration = Tick::from_seconds(2.0);
+        t.clips[1].duration = Tick::from_seconds(2.0);
+        t.transitions.clear();
+        t.clips.push(Clip {
+            src: "pip.webp".into(),
+            duration: Tick::from_seconds(5.0),
+            track: "v2".into(),
+            caption: None,
+            extra: Default::default(),
+        });
+        t.clips.push(Clip {
+            src: "pip2.webp".into(),
+            duration: Tick::from_seconds(1.0),
+            track: "v2".into(),
+            caption: None,
+            extra: Default::default(),
+        });
+        // Total is 2 + 2 = 4 (no transition), so the first
+        // overlay clip is trimmed to 0..4 and the second (5..6)
+        // is skipped.
+        assert_eq!(t.total_duration(), Tick::from_seconds(4.0));
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert_eq!(joined.matches("overlay=").count(), 1);
+        assert!(joined.contains("enable='between(t,0.000,4.000)'"));
+        assert!(joined.contains("trim=0:4"), "trim clamped: {joined}");
+        assert!(!joined.contains("between(t,5.000"), "late clip: {joined}");
+    }
+
+    #[test]
+    fn overlay_tracks_stack_in_track_order() {
+        // v2 paints first, v3 paints on top of it: the second
+        // overlay filter reads the first one's output label.
+        let mut t = two_track_sample();
+        t.tracks.push(Track {
+            id: "v3".into(),
+            kind: TrackKind::Video,
+            name: "V3".into(),
+            visible: true,
+            muted: false,
+        });
+        t.clips.push(Clip {
+            src: "top.webp".into(),
+            duration: Tick::from_seconds(1.0),
+            track: "v3".into(),
+            caption: None,
+            extra: Default::default(),
+        });
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert_eq!(joined.matches("overlay=").count(), 2);
+        assert!(
+            joined.contains("[ol2][ov3]overlay="),
+            "v3 on top of v2: {joined}"
+        );
+        assert!(joined.contains("-map [ol3]"));
+    }
+
+    #[test]
+    fn plan_without_main_track_clips_is_rejected() {
+        // Clips only on the overlay track: there is no base
+        // picture to render onto.
+        let mut t = two_track_sample();
+        t.clips.retain(|c| c.track == "v2");
+        t.transitions.clear();
+        assert!(matches!(
+            plan_ffmpeg(&t, "out.mp4"),
+            Err(TimelineError::EmptyClips)
+        ));
     }
 }
