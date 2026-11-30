@@ -1,10 +1,11 @@
 # PUSH-95 — 紧凑摘要改用真实轨道窗口
 
 - 时间：2026-12-01 05:26 轮
-- 提交：（功能提交，API 核查已在远程 HEAD）
-- 发版：v0.1.0-dev 重打到（tag 已验证）；Release run
-  （核查，5 jobs 全过，含 Android APK；发版 15 个产物，含 arm64-debug APK +
-  latest.json，Pre-release）；CI run（功能提交）、（清单提交）均 completed SUCCESS。发版链已闭合。
+- 提交：7bdf7484（功能提交，API 核查已在远程 HEAD）
+- 发版：v0.1.0-dev 重打到 6ec3e095（tag 已验证）；Release run
+  46517731438 completed SUCCESS（2026-12-01 05:43 CST 核查，5 jobs
+  全过，含 Android APK；发版 15 个产物，含 arm64-debug APK +
+  latest.json，Pre-release）；CI run 46517641818（7bdf7484）、46517684104（6ec3e095）均 completed SUCCESS。发版链已闭合。
 - 目标：修掉 PUSH-87 以来记在 `docs/MCP.md` 与 STATUS.md
   里的已知限制——`timeline_summary`（`timeline_read` /
   `edit_apply` 返回的紧凑摘要）里每片的起止是按 `clips`
