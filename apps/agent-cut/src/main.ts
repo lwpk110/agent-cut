@@ -1,6 +1,6 @@
 // agent-cut 时间轴前端（深色编辑器布局）。
 //
-// 做二十五件事：
+// 做二十六件事：
 //  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
 //  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
 //  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
@@ -123,6 +123,11 @@
 //     输 #RRGGBB 精确值，合法时即时写 timeline.gapColor（统一小写）
 //     并同步颜色选择器；非法值不写入时间线、只把文本框标红，失焦 /
 //     回车时恢复为当前值；空值视为编辑中途、不标红。
+// 26. 标题卡底色（前端）：时间线信息区有第二组颜色选择器 + hex 文本
+//     框 +「清除底色」按钮，改后即时写 timeline.titleCardColor
+//     （#RRGGBB，统一小写），纯文字标题才有底色卡；点「清除底色」
+//     清掉字段、纯文字标题回到无卡片；保存时 serializeTimeline 把
+//     它写回 title_card_color 字段。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -137,6 +142,7 @@ import {
   formatSecsNum,
   formatSecsShort,
   isValidGapColor,
+  isValidHexColor,
   isValidTransitionType,
   mainTrackId,
   parseTimeline,
@@ -549,6 +555,14 @@ function renderShell(): void {
                 </div>
               </div>
               <div>
+                <label for="title-card-color-input">标题卡底色（纯文字卡）</label>
+                <div class="row">
+                  <input id="title-card-color-input" type="color" value="#000000" aria-label="标题卡底色" />
+                  <input id="title-card-color-hex-input" type="text" value="#000000" maxlength="7" spellcheck="false" aria-label="标题卡底色 hex 值" />
+                  <button id="title-card-color-clear-btn" type="button" class="mini">清除底色</button>
+                </div>
+              </div>
+              <div>
                 <label>总时长（片段之和 − 转场重叠）</label>
                 <div class="total"><span id="total-duration">—</span></div>
               </div>
@@ -686,6 +700,11 @@ function renderMeta(): void {
   const gapHex = el<HTMLInputElement>("gap-color-hex-input");
   gapHex.value = timeline.gapColor ?? "#000000";
   gapHex.classList.remove("invalid");
+  el<HTMLInputElement>("title-card-color-input").value =
+    timeline.titleCardColor ?? "#000000";
+  const titleCardHex = el<HTMLInputElement>("title-card-color-hex-input");
+  titleCardHex.value = timeline.titleCardColor ?? "#000000";
+  titleCardHex.classList.remove("invalid");
   el("meta-summary").textContent =
     `${timeline.clips.length} 个片段 · ${timeline.tracks.length} 条轨道 · ${timeline.transitions.length} 个转场 · ` +
     `${timeline.subtitles.length} 条字幕 · ` +
@@ -2948,6 +2967,61 @@ function wireEvents(): void {
     timeline.gapColor = undefined;
     el<HTMLInputElement>("gap-color-input").value = "#000000";
     const hex = el<HTMLInputElement>("gap-color-hex-input");
+    hex.value = "#000000";
+    hex.classList.remove("invalid");
+    scheduleValidation();
+  });
+
+  // 标题卡底色（PUSH-92，与空白段底色同机制）：颜色选择器恒产合法
+  // #RRGGBB，改后即时写 timeline.titleCardColor 并重校验；hex 文本框
+  // 与选择器双向同步，非法值不写入、只标红，失焦 / 回车时恢复为当
+  // 前值；「清除底色」清掉字段（纯文字标题回到无卡片）。
+  el<HTMLInputElement>("title-card-color-input").addEventListener("input", (e) => {
+    if (!timeline) return;
+    timeline.titleCardColor = (e.target as HTMLInputElement).value;
+    const hex = el<HTMLInputElement>("title-card-color-hex-input");
+    hex.value = timeline.titleCardColor;
+    hex.classList.remove("invalid");
+    scheduleValidation();
+  });
+
+  const titleCardHexInput = el<HTMLInputElement>("title-card-color-hex-input");
+  titleCardHexInput.addEventListener("input", () => {
+    if (!timeline) return;
+    const v = titleCardHexInput.value.trim();
+    if (v === "") {
+      titleCardHexInput.classList.remove("invalid");
+      return;
+    }
+    if (isValidHexColor(v)) {
+      timeline.titleCardColor = v.toLowerCase();
+      el<HTMLInputElement>("title-card-color-input").value = timeline.titleCardColor;
+      titleCardHexInput.classList.remove("invalid");
+      scheduleValidation();
+    } else {
+      titleCardHexInput.classList.add("invalid");
+    }
+  });
+  titleCardHexInput.addEventListener("change", () => {
+    if (!timeline) return;
+    const v = titleCardHexInput.value.trim();
+    if (isValidHexColor(v)) {
+      timeline.titleCardColor = v.toLowerCase();
+      titleCardHexInput.value = timeline.titleCardColor;
+      el<HTMLInputElement>("title-card-color-input").value = timeline.titleCardColor;
+      titleCardHexInput.classList.remove("invalid");
+      scheduleValidation();
+    } else {
+      titleCardHexInput.value = timeline.titleCardColor ?? "#000000";
+      titleCardHexInput.classList.remove("invalid");
+    }
+  });
+
+  el("title-card-color-clear-btn").addEventListener("click", () => {
+    if (!timeline) return;
+    timeline.titleCardColor = undefined;
+    el<HTMLInputElement>("title-card-color-input").value = "#000000";
+    const hex = el<HTMLInputElement>("title-card-color-hex-input");
     hex.value = "#000000";
     hex.classList.remove("invalid");
     scheduleValidation();

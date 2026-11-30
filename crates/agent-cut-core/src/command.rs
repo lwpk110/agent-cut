@@ -38,7 +38,8 @@ use thiserror::Error;
 
 use crate::tick::{tick_seconds, tick_seconds_opt, Tick};
 use crate::timeline::{
-    is_valid_gap_color, Aspect, Bgm, Clip, Subtitle, Timeline, Track, TrackKind, TransitionKind,
+    is_valid_gap_color, is_valid_hex_color, Aspect, Bgm, Clip, Subtitle, Timeline, Track,
+    TrackKind, TransitionKind,
 };
 
 /// One timeline edit, as data.
@@ -180,6 +181,14 @@ pub enum Command {
         #[serde(default)]
         color: Option<String>,
     },
+    /// Set the text-only title-card background color
+    /// (PUSH-92): a `#RRGGBB` hex string; `null` clears it,
+    /// so text-only titles go back to having no card at all.
+    /// An invalid color is rejected.
+    SetTitleCardColor {
+        #[serde(default)]
+        color: Option<String>,
+    },
     /// Set the background music volume (0..=1); fails when
     /// there is no BGM.
     SetBgmVolume { volume: f64 },
@@ -261,6 +270,7 @@ impl Command {
             Command::SetAspect { .. } => "set_aspect",
             Command::SetFps { .. } => "set_fps",
             Command::SetGapColor { .. } => "set_gap_color",
+            Command::SetTitleCardColor { .. } => "set_title_card_color",
             Command::SetBgmVolume { .. } => "set_bgm_volume",
             Command::ScaleClips { .. } => "scale_clips",
             Command::ShiftSubtitles { .. } => "shift_subtitles",
@@ -655,6 +665,20 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
                 None => "空白段底色恢复为黑色".to_string(),
             })
         }
+        Command::SetTitleCardColor { color } => {
+            if let Some(c) = color {
+                if !is_valid_hex_color(c) {
+                    return Err(reject(format!(
+                        "set_title_card_color: 颜色必须是 #RRGGBB，得到 {c}"
+                    )));
+                }
+            }
+            timeline.title_card_color = color.clone();
+            Ok(match color {
+                Some(c) => format!("标题卡底色设为 {c}"),
+                None => "标题卡底色已清除".to_string(),
+            })
+        }
         Command::SetBgmVolume { volume } => {
             if !volume.is_finite() || !(0.0..=1.0).contains(volume) {
                 return Err(reject(format!(
@@ -862,6 +886,7 @@ mod tests {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1968,6 +1993,14 @@ mod tests {
         assert!(matches!(cmd, Command::SetGapColor { color: Some(_), .. }));
         let cmd = Command::from_json(r#"{"op": "set_gap_color", "color": null}"#).unwrap();
         assert!(matches!(cmd, Command::SetGapColor { color: None }));
+        let cmd =
+            Command::from_json(r##"{"op": "set_title_card_color", "color": "#1a2b3c"}"##).unwrap();
+        assert!(matches!(
+            cmd,
+            Command::SetTitleCardColor { color: Some(_), .. }
+        ));
+        let cmd = Command::from_json(r#"{"op": "set_title_card_color", "color": null}"#).unwrap();
+        assert!(matches!(cmd, Command::SetTitleCardColor { color: None }));
         let cmd = Command::from_json(r#"{"op": "set_bgm_volume", "volume": 0.5}"#).unwrap();
         assert!(matches!(cmd, Command::SetBgmVolume { .. }));
     }
@@ -2009,6 +2042,45 @@ mod tests {
         let c = apply(&mut t, Command::SetGapColor { color: None }).unwrap();
         assert!(c.is_some());
         assert_eq!(t.gap_color, None);
+    }
+
+    #[test]
+    fn set_title_card_color_applies_and_clears() {
+        // PUSH-92: set a hex color, clear it with null, and
+        // reject a non-hex color — the timeline is untouched
+        // on rejection, and setting the same color twice is
+        // a no-op (no commit). Same shape as set_gap_color.
+        let mut t = base_timeline();
+        assert_eq!(t.title_card_color, None);
+        let c = apply(
+            &mut t,
+            Command::SetTitleCardColor {
+                color: Some("#1a2b3c".into()),
+            },
+        )
+        .unwrap();
+        assert!(c.is_some());
+        assert_eq!(t.title_card_color.as_deref(), Some("#1a2b3c"));
+        let c = apply(
+            &mut t,
+            Command::SetTitleCardColor {
+                color: Some("#1a2b3c".into()),
+            },
+        )
+        .unwrap();
+        assert!(c.is_none(), "same color is a no-op");
+        let before = serde_json::to_string(&t).unwrap();
+        assert!(apply(
+            &mut t,
+            Command::SetTitleCardColor {
+                color: Some("red".into()),
+            },
+        )
+        .is_err());
+        assert_eq!(serde_json::to_string(&t).unwrap(), before);
+        let c = apply(&mut t, Command::SetTitleCardColor { color: None }).unwrap();
+        assert!(c.is_some());
+        assert_eq!(t.title_card_color, None);
     }
 
     #[test]

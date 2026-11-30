@@ -330,6 +330,7 @@ mod tests {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -560,6 +561,7 @@ mod tests {
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "minimal".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -627,6 +629,7 @@ mod tests {
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "two-track".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -691,6 +694,7 @@ mod tests {
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "explicit-start".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -755,6 +759,7 @@ mod tests {
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "main-gap".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -833,6 +838,7 @@ mod tests {
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: Some("#ff0000".into()),
+            title_card_color: None,
             title: "main-gap-color".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -892,6 +898,129 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// YUV averages of one frame, via ffprobe + the lavfi
+    /// `signalstats` filter: returns `(YAVG, UAVG, VAVG)`.
+    /// Pure red is about (81, 90, 240), pure blue about
+    /// (29, 255, 107). (ffmpeg's own `signalstats` run
+    /// prints no stats lines in ffmpeg 8, so the values are
+    /// read as frame tags through ffprobe instead.)
+    fn frame_yuv_averages(path: &Path, frame: u32) -> (f64, f64, f64) {
+        let out = Command::new("ffprobe")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg(format!(
+                "movie={},select=eq(n\\,{frame}),signalstats",
+                path.to_string_lossy()
+            ))
+            .args([
+                "-show_entries",
+                "frame_tags=lavfi.signalstats.YAVG,lavfi.signalstats.UAVG,lavfi.signalstats.VAVG",
+                "-of",
+                "default=noprint_wrappers=1",
+            ])
+            .output()
+            .expect("run ffprobe signalstats");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let get = |key: &str| -> f64 {
+            let line = text
+                .lines()
+                .find(|l| l.starts_with(key))
+                .unwrap_or_else(|| panic!("{key} in ffprobe output: {text}"));
+            line.split('=')
+                .nth(1)
+                .expect("value")
+                .trim()
+                .parse()
+                .unwrap_or_else(|_| panic!("{key} value in {line}"))
+        };
+        (
+            get("TAG:lavfi.signalstats.YAVG"),
+            get("TAG:lavfi.signalstats.UAVG"),
+            get("TAG:lavfi.signalstats.VAVG"),
+        )
+    }
+
+    #[test]
+    fn renders_text_only_title_on_color_card() {
+        // PUSH-92: a text-only title over a 2 s blue picture,
+        // with title_card_color "#ff0000", renders a red card
+        // behind the caption: the mid frame (t=1 s, past the
+        // 0.5 s fade-in) is red, not blue. The same timeline
+        // without the color shows the blue picture. The white
+        // caption text is a few percent of the pixels, so the
+        // averages stay close to pure red (81, 90, 240).
+        // Skipped where ffmpeg is unavailable.
+        if !tool_available("ffmpeg") || !tool_available("ffprobe") {
+            return;
+        }
+        let dir = test_dir("title-card-color-render");
+        let blue = make_color_png(&dir, "blue.png", "blue");
+        let base = Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
+            title_card_color: Some("#ff0000".into()),
+            title: "title-card-color".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![
+                Track::main(),
+                Track {
+                    id: "t1".into(),
+                    kind: TrackKind::Title,
+                    name: "标题".into(),
+                    visible: true,
+                    muted: false,
+                },
+            ],
+            clips: vec![
+                Clip {
+                    src: blue.to_string_lossy().into_owned(),
+                    duration: Tick::from_seconds(2.0),
+                    track: DEFAULT_TRACK_ID.into(),
+                    start: None,
+                    caption: None,
+                    extra: Default::default(),
+                },
+                Clip {
+                    src: "".into(),
+                    duration: Tick::from_seconds(2.0),
+                    track: "t1".into(),
+                    start: None,
+                    caption: Some("标题".into()),
+                    extra: Default::default(),
+                },
+            ],
+            transitions: vec![],
+            bgm: None,
+            subtitles: vec![],
+            extra: Default::default(),
+        };
+        let out = dir.join("title-card-color.mp4");
+        let result = render(&base, &out, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        assert_eq!(result.ffmpeg_exit_code, Some(0));
+        let duration = result.duration_secs.expect("duration");
+        assert!((duration - 2.0).abs() < 0.15, "duration {duration}");
+        assert!(out.exists());
+        let (y, u, v) = frame_yuv_averages(&out, 30);
+        assert!(
+            v > 200.0 && u < 120.0,
+            "red card frame should be red (YUV {y:.0} {u:.0} {v:.0})"
+        );
+        // Control: no color, the same frame is the blue
+        // picture underneath (Y ~29, U ~255, V ~107).
+        let mut plain = base.clone();
+        plain.title_card_color = None;
+        let out_plain = dir.join("title-card-plain.mp4");
+        let result = render(&plain, &out_plain, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        let (y, u, v) = frame_yuv_averages(&out_plain, 30);
+        assert!(
+            u > 200.0 && v < 150.0,
+            "plain frame should be blue (YUV {y:.0} {u:.0} {v:.0})"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn renders_overlay_transition_xfade() {
         // Real end-to-end proof that an overlay-track
@@ -909,6 +1038,7 @@ mod tests {
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "overlay-transition".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1005,6 +1135,7 @@ mod tests {
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "audio-track".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1072,6 +1203,7 @@ mod tests {
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "title-track".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1149,6 +1281,7 @@ mod tests {
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "title-transition".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1225,6 +1358,7 @@ mod tests {
         let timeline = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "concat".into(),
             aspect: Aspect::Portrait,
             fps: 30,

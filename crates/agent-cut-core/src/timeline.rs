@@ -83,16 +83,32 @@ pub struct Timeline {
     /// segments, exactly as before (PUSH-84).
     #[serde(default)]
     pub gap_color: Option<String>,
+    /// Text-only title-card background color (PUSH-92): a
+    /// `#RRGGBB` hex color, e.g. `"#1a1a2e"`. `None` — the
+    /// default, and what every old file has — leaves a
+    /// text-only title with no card at all, its caption
+    /// burned straight onto the picture (PUSH-80). When set,
+    /// a text-only title gets a solid-color full-frame card
+    /// behind its caption, rendered like a gap segment.
+    #[serde(default)]
+    pub title_card_color: Option<String>,
     /// Unknown top-level fields, kept verbatim and written back on save.
     #[serde(flatten, default)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
-/// A gap color is valid when it is a `#RRGGBB` hex color
-/// (7 chars, 6 hex digits). Anything else is rejected so a
+/// A `#RRGGBB` hex color is valid when it is 7 chars: a `#`
+/// followed by 6 hex digits. Anything else is rejected so a
 /// bad value can never reach the ffmpeg `color` source.
-pub fn is_valid_gap_color(s: &str) -> bool {
+pub fn is_valid_hex_color(s: &str) -> bool {
     s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The gap-color validator (PUSH-90), kept as a named alias
+/// of [`is_valid_hex_color`] so existing callers keep
+/// working; the rule is the same `#RRGGBB` check.
+pub fn is_valid_gap_color(s: &str) -> bool {
+    is_valid_hex_color(s)
 }
 
 fn default_project_version() -> u32 {
@@ -337,6 +353,8 @@ pub enum TimelineError {
     CrossTrackTransition(usize),
     #[error("gap color \"{0}\" must be a #RRGGBB hex color")]
     InvalidGapColor(String),
+    #[error("title card color \"{0}\" must be a #RRGGBB hex color")]
+    InvalidTitleCardColor(String),
     #[error("unsupported agent-cut project version {0} (this build supports version 1)")]
     UnsupportedProjectVersion(u32),
     #[error("failed to parse timeline JSON: {0}")]
@@ -363,6 +381,11 @@ impl Timeline {
         if let Some(color) = &self.gap_color {
             if !is_valid_gap_color(color) {
                 return Err(TimelineError::InvalidGapColor(color.clone()));
+            }
+        }
+        if let Some(color) = &self.title_card_color {
+            if !is_valid_hex_color(color) {
+                return Err(TimelineError::InvalidTitleCardColor(color.clone()));
             }
         }
         for (i, t) in self.tracks.iter().enumerate() {
@@ -703,6 +726,7 @@ mod tests {
         let t = Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -923,6 +947,7 @@ mod tests {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1126,6 +1151,7 @@ mod tests {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1170,6 +1196,7 @@ mod tests {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "x".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1348,6 +1375,50 @@ mod tests {
         assert!(matches!(
             Timeline::from_json(&bad),
             Err(TimelineError::InvalidGapColor(_))
+        ));
+    }
+
+    #[test]
+    fn title_card_color_hex_is_validated() {
+        // PUSH-92: same `#RRGGBB` rule as the gap color
+        // (shared `is_valid_hex_color`); `None` (old files)
+        // leaves text-only titles card-less.
+        let mut t = two_track_timeline();
+        assert!(t.validate().is_ok());
+        for good in ["#000000", "#ffffff", "#1A2b3C", "#ff0000"] {
+            t.title_card_color = Some(good.into());
+            t.validate().unwrap();
+        }
+        for bad in [
+            "red", "#fff", "#12345", "#1234567", "#gggggg", " #123456", "#12345g", "",
+        ] {
+            t.title_card_color = Some(bad.into());
+            assert!(
+                matches!(t.validate(), Err(TimelineError::InvalidTitleCardColor(_))),
+                "{bad} should be rejected"
+            );
+        }
+        t.title_card_color = None;
+        t.validate().unwrap();
+    }
+
+    #[test]
+    fn title_card_color_round_trips_through_json() {
+        // PUSH-92: the field survives a save/load cycle, and
+        // a file without it still loads as `None` (no card).
+        let mut t = two_track_timeline();
+        t.title_card_color = Some("#1a1a2e".into());
+        let text = serde_json::to_string(&t).unwrap();
+        assert!(text.contains("\"title_card_color\":\"#1a1a2e\""));
+        let back = Timeline::from_json(&text).unwrap();
+        assert_eq!(back.title_card_color.as_deref(), Some("#1a1a2e"));
+        let legacy = text.replace(",\"title_card_color\":\"#1a1a2e\"", "");
+        let old = Timeline::from_json(&legacy).unwrap();
+        assert_eq!(old.title_card_color, None);
+        let bad = legacy.replace("\"title\"", "\"title_card_color\":\"red\",\"title\"");
+        assert!(matches!(
+            Timeline::from_json(&bad),
+            Err(TimelineError::InvalidTitleCardColor(_))
         ));
     }
 

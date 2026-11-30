@@ -49,6 +49,10 @@
 // 37. 空白段底色：gap_color 解析保留、序列化写回、缺失时不写键；
 //     validateLocally 接受 #RRGGBB、拒绝非 hex。
 // 38. 空白段底色 hex 校验：isValidGapColor 只接受 #RRGGBB。
+// 39. 标题卡底色：title_card_color 解析保留、序列化写回、缺失时
+//     不写键；validateLocally 接受 #RRGGBB、拒绝非 hex。
+// 40. hex 颜色通用校验：isValidHexColor 只接受 #RRGGBB
+//     （与 isValidGapColor 同规则，PUSH-92 起共用）。
 
 import assert from "node:assert/strict";
 import {
@@ -59,6 +63,7 @@ import {
   formatSecsNum,
   formatSecsShort,
   isValidGapColor,
+  isValidHexColor,
   mainTrackId,
   parseTimeline,
   scaleSubtitles,
@@ -709,4 +714,35 @@ check("空白段底色 hex 校验：只接受 #RRGGBB", () => {
   assert.equal(isValidGapColor(""), false);
 });
 
-console.log(`\n${passed}/38 timeline-format assertions passed`);
+check("标题卡底色：解析保留、序列化写回、缺失不写键、校验 hex", () => {
+  const t = parseTimeline({ ...base, title_card_color: "#1a2b3c" });
+  assert.equal(t.titleCardColor, "#1a2b3c");
+  assert.equal(validateLocally(t).ok, true);
+  const out = JSON.parse(serializeTimeline(t));
+  assert.equal(out.title_card_color, "#1a2b3c");
+  // 往返后仍在。
+  assert.equal(parseTimeline(out).titleCardColor, "#1a2b3c");
+  // 缺失时不写 title_card_color 键（旧文件行为不变）。
+  const plain = parseTimeline({ ...base });
+  assert.equal(plain.titleCardColor, undefined);
+  assert.equal("title_card_color" in JSON.parse(serializeTimeline(plain)), false);
+  // 非 hex 拒绝，错误里点名该值。
+  const bad = parseTimeline({ ...base, title_card_color: "red" });
+  const r = validateLocally(bad);
+  assert.equal(r.ok, false);
+  assert.match(r.errors.join(" "), /red/);
+});
+
+check("hex 颜色通用校验：只接受 #RRGGBB", () => {
+  assert.equal(isValidHexColor("#1a2b3c"), true);
+  assert.equal(isValidHexColor("#FFFFFF"), true);
+  assert.equal(isValidHexColor("#000000"), true);
+  assert.equal(isValidHexColor("red"), false);
+  assert.equal(isValidHexColor("#12345"), false);
+  assert.equal(isValidHexColor("#1234567"), false);
+  assert.equal(isValidHexColor("1a2b3c"), false);
+  assert.equal(isValidHexColor("#gggggg"), false);
+  assert.equal(isValidHexColor(""), false);
+});
+
+console.log(`\n${passed}/40 timeline-format assertions passed`);

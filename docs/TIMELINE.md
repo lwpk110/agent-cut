@@ -76,7 +76,8 @@
 ## 校验规则（`validate`，按检查顺序）
 
 1. `fps != 0`；`tracks` 非空；轨道 id 非空且唯一；`gap_color`
-   有值时必须是 `#RRGGBB`（PUSH-90）。
+   有值时必须是 `#RRGGBB`（PUSH-90）；`title_card_color` 有值时
+   也必须是 `#RRGGBB`（PUSH-92）。
 2. `clips` 非空；每片 `src` 非空（标题轨纯文字卡除外）、
    `duration > 0`、`track` 存在。
 3. 转场：`duration > 0`；连接的两个片段必须在同一轨道；
@@ -136,7 +137,10 @@
 
 - 标题轨：`src` 为全幅卡片（全幅叠加在画面上，不是画中画），
   `caption` 为居中大标题；空 `src` + `caption` 的纯文字卡也支持
-  （PUSH-80）。
+  （PUSH-80）。设了 `title_card_color`（`#RRGGBB`，PUSH-92）时纯文
+  字卡带一张同色全幅底色卡（ffmpeg `color` 源，与空白段同机制，
+  仍是单张卡、不参与卡片链 xfade）；缺省无卡片，字幕直接烧在画面
+  上。纯文字卡仍打断卡片链。
 - 音频轨：同轨转场连接的片段先链后整链一次 adelay；链长 = 时长和 −
   转场重叠；超出总时长截断、起点在总时长之后跳过、静音轨整轨跳过
   （PUSH-79）。0 个音频源 → `-an`，1 个直接 `-map`，≥ 2 个 amix；

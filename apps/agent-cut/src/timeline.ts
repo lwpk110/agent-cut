@@ -34,10 +34,17 @@ export function isValidTrackKind(k: string): k is TrackKind {
   return k === "video" || k === "audio" || k === "title";
 }
 
-/** 空白段底色合法当且仅当是 `#RRGGBB`（与后端
- *  `is_valid_gap_color` 同规则，PUSH-90）。 */
-export function isValidGapColor(s: string): boolean {
+/** `#RRGGBB` 颜色合法当且仅当是 `#` + 6 位 hex（与后端
+ *  `is_valid_hex_color` 同规则；PUSH-90 时只叫 gap color，
+ *  PUSH-92 起标题卡底色共用同一条规则）。 */
+export function isValidHexColor(s: string): boolean {
   return /^#[0-9a-fA-F]{6}$/.test(s);
+}
+
+/** 空白段底色校验：与 `isValidHexColor` 同规则，旧名保留，
+ *  供 gap color 各处继续用。 */
+export function isValidGapColor(s: string): boolean {
+  return isValidHexColor(s);
 }
 
 export interface Track {
@@ -256,6 +263,11 @@ export interface Timeline {
   /** 空白段底色（PUSH-90）：`#RRGGBB`，缺省（旧文件）为黑色。
    *  与后端 Timeline.gap_color 同名字段 `gap_color` 对应。 */
   gapColor?: string;
+  /** 标题轨纯文字卡底色（PUSH-92）：`#RRGGBB`，缺省（旧文件）
+   *  为无卡片——纯文字标题的字幕直接烧在画面上；设了才给纯文字
+   *  标题一张同色全幅底色卡。与后端 Timeline.title_card_color
+   *  同名字段 `title_card_color` 对应。 */
+  titleCardColor?: string;
   /** 未知顶层字段，解析时收进、序列化时原样写回。 */
   extra?: Record<string, unknown>;
 }
@@ -568,6 +580,15 @@ export function validateLocally(t: Timeline): ValidationResult {
   if (t.gapColor !== undefined && t.gapColor !== null && !isValidGapColor(t.gapColor)) {
     errors.push(`空白段底色 "${t.gapColor}" 必须是 #RRGGBB 格式（如 #1a1a2e）`);
   }
+  // 标题卡底色（PUSH-92，后端 validate 同规则）：有值时须是
+  // `#RRGGBB`，否则渲染时 ffmpeg `color` 源会报错；缺省为无卡片。
+  if (
+    t.titleCardColor !== undefined &&
+    t.titleCardColor !== null &&
+    !isValidHexColor(t.titleCardColor)
+  ) {
+    errors.push(`标题卡底色 "${t.titleCardColor}" 必须是 #RRGGBB 格式（如 #1a1a2e）`);
+  }
   // 显式开始时间（PUSH-82，后端 validate 同规则；PUSH-84 起
   // 主轨也可自由落点，空隙渲染为空白段）：同轨不能重叠；
   // 转场连入的片段开始时间必须等于顺序位置（上一片段结束
@@ -698,6 +719,7 @@ export function parseTimeline(raw: unknown): Timeline {
     "bgm",
     "subtitles",
     "gap_color",
+    "title_card_color",
   ]);
   const extra: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
@@ -748,6 +770,8 @@ export function parseTimeline(raw: unknown): Timeline {
       };
     }),
     gapColor: typeof obj.gap_color === "string" ? obj.gap_color : undefined,
+    titleCardColor:
+      typeof obj.title_card_color === "string" ? obj.title_card_color : undefined,
     ...(Object.keys(extra).length > 0 ? { extra } : {}),
   };
 }
@@ -775,6 +799,9 @@ export function serializeTimeline(t: Timeline): string {
     subtitles: t.subtitles,
     ...(t.gapColor !== undefined && t.gapColor !== null
       ? { gap_color: t.gapColor }
+      : {}),
+    ...(t.titleCardColor !== undefined && t.titleCardColor !== null
+      ? { title_card_color: t.titleCardColor }
       : {}),
     ...(t.extra ?? {}),
   };

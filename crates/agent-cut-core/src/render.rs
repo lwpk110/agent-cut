@@ -69,7 +69,10 @@ use crate::timeline::{Clip, Timeline, TimelineError, TrackKind};
 /// tracks, and the joined stream is overlaid once with a
 /// single enable window; a text-only title has no card, so it
 /// breaks a card chain (its caption still shows, in its own
-/// overlap-adjusted window). The dense `transitions` array
+/// overlap-adjusted window) — unless `title_card_color` is
+/// set (PUSH-92), in which case it gets a solid-color card
+/// of its own, still a chain of one, still breaking the chain
+/// around it. The dense `transitions` array
 /// has the same expressibility note as for overlay tracks
 /// (see PUSH-78).
 ///
@@ -521,9 +524,12 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
     // overlap shortens the track), then the joined stream is
     // overlaid once with a single enable window. A text-only
     // title has no card, so it breaks a card chain — its
-    // caption still rides the ASS pass below. Cards stack in
-    // track order, later tracks above earlier ones, and above
-    // the video overlays.
+    // caption still rides the ASS pass below — unless
+    // `title_card_color` is set (PUSH-92): then it gets a
+    // solid-color card of its own (same ffmpeg `color`
+    // source as a gap segment), overlaid for its own window.
+    // Cards stack in track order, later tracks above earlier
+    // ones, and above the video overlays.
     let windows = title_windows(timeline);
     let mut wi = 0usize;
     while wi < windows.len() {
@@ -562,8 +568,36 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
         wi += 1;
         // A text-only title has no card: it forms a chain of
         // one and contributes no filter here — its caption
-        // rides the ASS pass below.
+        // rides the ASS pass below — unless a
+        // `title_card_color` is set (PUSH-92): then it gets
+        // a solid-color full-frame card behind its caption,
+        // rendered with the same ffmpeg `color` source as a
+        // gap segment. The color is validated as `#RRGGBB`
+        // by `Timeline::validate` before any plan is built,
+        // so the slice below is safe.
         if timeline.clips[first_gi].src.trim().is_empty() {
+            if let Some(color) = &timeline.title_card_color {
+                let card = format!("tc{first_gi}");
+                filters.push(format!(
+                    "color=c=0x{hex}:size={w}x{h}:duration={shown:.3}:rate={fps},format=yuv420p,setsar=1[{card}]",
+                    hex = &color[1..],
+                    w = w,
+                    h = h,
+                    shown = shown.to_seconds(),
+                    fps = fps,
+                    card = card,
+                ));
+                let nxt = format!("tl{first_gi}");
+                filters.push(format!(
+                    "[{last_v}][{card}]overlay=x=0:y=0:enable='between(t,{s:.3},{e:.3})'[{nxt}]",
+                    last_v = last_v,
+                    card = card,
+                    s = start.to_seconds(),
+                    e = end.to_seconds(),
+                    nxt = nxt,
+                ));
+                last_v = nxt;
+            }
             continue;
         }
         // Scale/crop every card in the chain to the full
@@ -885,6 +919,7 @@ mod tests {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -990,6 +1025,7 @@ mod tests {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1156,6 +1192,7 @@ mod tests {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1387,6 +1424,7 @@ mod tests {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1518,6 +1556,7 @@ mod tests {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1755,6 +1794,7 @@ mod tests {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
@@ -1909,6 +1949,42 @@ mod tests {
     }
 
     #[test]
+    fn text_only_title_gets_color_card() {
+        // PUSH-92: with title_card_color set, the text-only
+        // title (0..1 s in the sample) gets a solid-color
+        // full-frame card behind its caption; the caption
+        // still rides the ASS pass, and the picture card
+        // after it is untouched. Without the color the plan
+        // has no color source at all.
+        let mut t = title_sample();
+        t.title_card_color = Some("#1a2b3c".into());
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(
+            joined.contains("color=c=0x1a2b3c:size=1080x1920:duration=1.000:rate=30"),
+            "color card: {joined}"
+        );
+        assert!(
+            joined.contains("overlay=x=0:y=0:enable='between(t,0.000,1.000)'"),
+            "color card window: {joined}"
+        );
+        assert!(joined.contains("subtitles='out.ass'"), "ass: {joined}");
+        // With captions the final map is the ASS output, not
+        // the last card overlay.
+        assert!(joined.contains("-map [vsub]"), "map: {joined}");
+        let ass = build_ass(&t);
+        assert!(
+            ass.contains("Dialogue: 0,0:00:00.00,0:00:01.00,Title,,0,0,0,,第一章"),
+            "caption on color card: {ass}"
+        );
+        t.title_card_color = None;
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(!joined.contains("color=c="), "no color card: {joined}");
+        assert!(joined.contains("subtitles='out.ass'"), "ass: {joined}");
+    }
+
+    #[test]
     fn hidden_title_track_is_skipped() {
         // A hidden title track contributes no card, no input
         // and no caption — as if it had no clips at all.
@@ -1963,6 +2039,7 @@ mod tests {
         Timeline {
             project_version: PROJECT_FORMAT_VERSION,
             gap_color: None,
+            title_card_color: None,
             title: "test".into(),
             aspect: Aspect::Portrait,
             fps: 30,
