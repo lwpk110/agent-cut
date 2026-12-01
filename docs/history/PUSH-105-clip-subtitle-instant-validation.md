@@ -1,7 +1,7 @@
 # PUSH-105 — 片段时长与字幕起止即时校验
 
 - 时间：2026-12-01 16:26 轮
-- 提交：453c0285（功能提交）+ f5a1dff6（清单同步提交）+ 待填（发版结论补充提交）。
+- 提交：453c0285（功能提交）+ f5a1dff6（清单同步提交）+ 9600b048（发版结论补充提交）。
 - 发版：v0.1.0-dev 已重打到 f5a1dff6（tag 已验证；旧 Release id 464425047 与 tag 已删）；Release run 46607987112 completed SUCCESS（5 个 job 全 success，含 Build Android APK，约 15 分钟跑完）；CI run 46607948954（f5a1dff6）、46607884258（453c0285）均 completed SUCCESS；新 Release id 464485021，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 16:48 核查）。仓库共 194 个提交（分页 recount：待填）。
 - 目标：修掉 PUSH-104 清单记下的“片段时长 / 字幕起止等其他行内
   输入框的即时校验不在本轮范围”——即时校验从转场时长（PUSH-103
