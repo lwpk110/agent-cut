@@ -52,7 +52,10 @@
   19/19（开发库未丢失，无需恢复脚本）、clippy
   干净；`cargo fmt` 通过；
   前端断言 49/49、e2e 48/48；
-  发版链待核查。
+  发版链已闭合：Release run 46585643433 completed SUCCESS（5 个 job 全
+  success，含 Build Android APK）；CI run 46585594854（68a0f55b）、
+  46585571116（80a227d2）均 completed SUCCESS；新 Release id 464341158，
+  15 个资产（含 arm64-debug APK + latest.json）。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
   主轨行时才落主轨）；② Concat 计划 P0 的后续（等用户决定自动换轨后
   再排）；③ 稳定 Clip id 方案第三步只是验证（批量“移开再移回”转场

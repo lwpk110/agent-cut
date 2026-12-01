@@ -1,8 +1,8 @@
 # PUSH-102 — 休眠转场在转场区可编辑可删
 
 - 时间：2026-12-01 13:26 轮
-- 提交：待填（功能提交）+ 待填（清单同步提交）。
-- 发版：v0.1.0-dev 重打到清单同步提交（待核查）；Release run 待核查；CI run 待核查；新 Release 待核查。
+- 提交：80a227d2（功能提交）+ 68a0f55b（清单同步提交）。
+- 发版：v0.1.0-dev 已重打到 68a0f55b（tag 已验证；旧 Release id 464294281 与 tag 已删）；Release run 46585643433 completed SUCCESS（5 个 job 全 success，含 Build Android APK）；CI run 46585594854（68a0f55b）、46585571116（80a227d2）均 completed SUCCESS；新 Release id 464341158，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 14:01 核查）。仓库共 180 个提交（分页 recount：100 + 80，含本补充提交）。
 - 目标：修掉 PUSH-101 记下的已知限制第一条——休眠转场在信息区
   可见（标“休眠”），但转场编辑区按边界出行的，没有边界的休眠
   对在转场区里没有行，不能在那里改类型 / 时长或删除；要删它只
@@ -161,7 +161,7 @@
   非法时长被 validate 拒绝、删除后其余转场不动、休眠对摘要
   boundary 为 null、移回相邻后改过的值仍在且恢复生效、休眠行
   出现与删除、撤销恢复。
-- 发版：待核查。
+- 发版：v0.1.0-dev 已重打到 68a0f55b（tag 已验证；旧 Release id 464294281 与 tag 已删）；Release run 46585643433 completed SUCCESS（5 个 job 全 success，含 Build Android APK，约 12 分钟跑完）；CI run 46585594854（68a0f55b）、46585571116（80a227d2）均 completed SUCCESS；新 Release id 464341158，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 14:01 核查）。仓库共 180 个提交（分页 recount：100 + 80，含本补充提交）。
 
 ## 下一步
 
