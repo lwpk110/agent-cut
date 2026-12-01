@@ -3,8 +3,8 @@
 ## 当前状态（截至 PUSH-98，2026-12-01 08:26 CST）
 
 - 项目：Rust 核心 + 无框架 TypeScript 前端 + Tauri 2 打包五端的 Agent
-  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，166 个提交
-  （本轮 2 个提交后），默认分支 main，dev 预发布 `v0.1.0-dev` 覆盖重打。
+  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，167 个提交
+  （本轮 3 个提交后），默认分支 main，dev 预发布 `v0.1.0-dev` 覆盖重打。
 - 进度：P1-3 收尾 15 项全部落地（PUSH-78~86 的 9 项：叠加轨 xfade、
   音频混音、标题卡、标题轨 xfade、自由落点 `start`、主轨空隙渲染、
   前端落点拖拽、`place_clip`、主轨落点；+ PUSH-89 拖拽幽灵块；

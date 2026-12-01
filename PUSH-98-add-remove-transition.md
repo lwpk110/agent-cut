@@ -1,8 +1,8 @@
 # PUSH-98 — 添加 / 删除转场命令与界面入口
 
 - 时间：2026-12-01 08:26 轮
-- 提交：功能提交（待填 sha，API 核查后补）+ 清单同步提交（待填 sha）
-- 发版：v0.1.0-dev 重打到清单同步提交；Release run id 与结论见本轮汇报（发版结论补充提交另补）。
+- 提交：c00df594（功能提交）+ 490d48b6（清单同步提交）；另有一 0 文件空提交 77a59685（功能提交推了两次，无害，见“已知限制”）。
+- 发版：v0.1.0-dev 重打到 490d48b6（tag 已验证；旧 Release id 464105900 与 tag 已删）；Release run 46549685025 completed SUCCESS（5 个 job 全 success，含 Build Android APK）；CI run 46549585090（490d48b6）、46549500270（77a59685）、46549454312（c00df594）均 completed SUCCESS；新 Release id 464142070，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 09:15 核查）。
 - 目标：转场不再只能随项目文件进来——新增 `add_transition` /
   `remove_transition` 两个 core 命令与转场区的界面入口（空边界
   「＋ 添加转场」、已有转场行「删除」），两者都走 History、可撤销。
