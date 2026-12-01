@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 二十八件事：
+// 二十九件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -118,6 +118,10 @@
 //     拖到 0 后显示 0%、校验通过；点「清除底色」后滑杆值保留
 //     （仍为 0%）；最后滑杆拖回 100（放在字幕底色测试之后、新增
 //     轨道测试之前）。
+// 29. 添加 / 删除转场：重载示例时间线；点第 2 条转场的「删除」
+//     后总时长 10.5 → 11 秒、该边界出现「＋ 添加转场」按钮；点
+//     它加回 0.5 秒交叉淡化，总时长回到 10.5 秒、转场数回到 3；
+//     撤销回到 11 秒、重做回到 10.5 秒（放在最后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -1868,6 +1872,56 @@ async function main() {
         laneCountsAfterDelReject.join(",") === "2,1" &&
         mainDelBtn === null,
       `提示：“${loadMsgAfterDel}”，总时长仍 ${totalAfterDelReject}，每行片段数仍 ${laneCountsAfterDelReject.join(",")}，主轨删除按钮：${mainDelBtn === null ? "无" : "有"}`,
+    );
+    // 29. 添加 / 删除转场（PUSH-98）：重载示例时间线（3 条转场，
+    //     总时长 10.5 秒）；点第 2 条转场的「删除」，总时长 10.5 →
+    //     11 秒、该边界出现「＋ 添加转场」按钮；点它加回 0.5 秒
+    //     交叉淡化，总时长回到 10.5 秒、转场数回到 3；撤销回到
+    //     11 秒、重做回到 10.5 秒。
+    await page.click("#sample-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    const rowsBeforeAddRemove = await page.$$eval("#transition-rows .sub-row", (els) =>
+      els.map((e) => e.textContent),
+    );
+    await page.click('[data-remove-transition="1"]');
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "11 秒",
+      { timeout: 5000 },
+    );
+    const addBtnAfterRemove = await page.$('[data-add-transition="1"]');
+    const metaAfterTrRemove = await page.$eval("#meta-summary", (e) => e.textContent);
+    await page.click('[data-add-transition="1"]');
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    const metaAfterTrAdd = await page.$eval("#meta-summary", (e) => e.textContent);
+    record(
+      "添加 / 删除转场：删第 2 条转场后总时长 11 秒、空边界出现添加按钮；点添加后回到 10.5 秒、3 个转场",
+      rowsBeforeAddRemove.length === 3 &&
+        addBtnAfterRemove !== null &&
+        metaAfterTrRemove.includes("2 个转场") &&
+        metaAfterTrAdd.includes("3 个转场"),
+      `删除前转场行 ${rowsBeforeAddRemove.length} 行；删除后添加按钮：${addBtnAfterRemove === null ? "无" : "有"}，信息区“${metaAfterTrRemove}”；添加后信息区“${metaAfterTrAdd}”`,
+    );
+
+    await page.click("#undo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "11 秒",
+      { timeout: 5000 },
+    );
+    await page.click("#redo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    record(
+      "添加 / 删除转场：撤销回到 11 秒、重做回到 10.5 秒",
+      true,
+      "撤销后总时长 11 秒、重做后总时长 10.5 秒",
     );
   } finally {
     if (browser) await browser.close().catch(() => {});

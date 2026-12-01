@@ -66,11 +66,16 @@
 //     平移；移动时转场跟随片段对移到新边界、不再相邻则丢弃；
 //     换轨丢弃相邻两条边界；复制时副本不带转场、原右边界丢弃；
 //     分割时左边界归前一半、右边界归后一半。
+// 45. 添加 / 删除转场（PUSH-98）：无转场的边界可新建（默认类型
+//     交叉淡化、时长 0.5 秒，总时长减去重叠）；已有转场的边界再
+//     添加、跨轨边界、越界边界、时长不短于片段时都拒绝、不改时间
+//     线；删除已有转场后总时长恢复，删除不存在的转场拒绝。
 
 import assert from "node:assert/strict";
 import {
   PROJECT_FORMAT_VERSION,
   SAMPLE_TIMELINE,
+  addTransition,
   defaultClipDuration,
   formatSecs,
   formatSecsNum,
@@ -84,6 +89,7 @@ import {
   isValidHexColor,
   mainTrackId,
   parseTimeline,
+  removeTransition,
   scaleSubtitles,
   serializeTimeline,
   shiftSubtitles,
@@ -964,4 +970,51 @@ check("转场跟随片段走：删除 / 移动 / 换轨 / 复制 / 分割按片�
   assert.deepEqual(boundaries(split), [0, 2, 3]);
 });
 
-console.log(`\n${passed}/44 timeline-format assertions passed`);
+check("添加 / 删除转场：新建、拒绝、删除按边界走", () => {
+  const two = () => ({
+    title: "test",
+    aspect: "9:16",
+    fps: 30,
+    tracks: [{ id: "v1", kind: "video", name: "V1" }],
+    clips: [
+      { src: "a.webp", duration: 3, track: "v1" },
+      { src: "b.webp", duration: 3, track: "v1" },
+    ],
+    transitions: [],
+    bgm: null,
+    subtitles: [],
+  });
+  // 新建：边界 0 上多一条 0.5 秒交叉淡化，总时长 6 → 5.5 秒。
+  const added = two();
+  assert.equal(addTransition(added, 0, 0.5, "cross-fade"), null);
+  assert.deepEqual(
+    added.transitions.map((tr) => [tr.index, tr.type, tr.duration]),
+    [[0, "cross-fade", 0.5]],
+  );
+  assert.equal(totalDuration(added), 5.5);
+  assert.equal(validateLocally(added).ok, true);
+  // 已有转场的边界再添加、越界边界、时长不短于片段、非法类型
+  // 都拒绝，时间线原样不动。
+  assert.match(addTransition(added, 0, 0.5, "cross-fade"), /已有转场/);
+  assert.match(addTransition(added, 1, 0.5, "cross-fade"), /没有后一片/);
+  assert.match(addTransition(added, 9, 0.5, "cross-fade"), /没有后一片/);
+  const tooLong = two();
+  assert.match(addTransition(tooLong, 0, 3, "cross-fade"), /小于相邻片段/);
+  assert.match(addTransition(tooLong, 0, 0, "cross-fade"), /大于 0/);
+  assert.match(addTransition(tooLong, 0, 0.5, "spin"), /非法/);
+  assert.deepEqual(tooLong.transitions, []);
+  // 跨轨边界拒绝：第二片换到 v2 后边界 0 连的是两条轨道。
+  const cross = two();
+  cross.tracks.push({ id: "v2", kind: "video", name: "V2" });
+  cross.clips[1].track = "v2";
+  assert.match(addTransition(cross, 0, 0.5, "cross-fade"), /不在同一轨道/);
+  assert.deepEqual(cross.transitions, []);
+  // 删除：删掉后总时长回到 6 秒；再删同一边界拒绝。
+  assert.equal(removeTransition(added, 0), null);
+  assert.deepEqual(added.transitions, []);
+  assert.equal(totalDuration(added), 6);
+  assert.match(removeTransition(added, 0), /没有转场/);
+  assert.match(removeTransition(added, 9), /没有转场/);
+});
+
+console.log(`\n${passed}/45 timeline-format assertions passed`);

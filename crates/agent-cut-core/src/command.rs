@@ -27,7 +27,8 @@
 //! The set is complete for the frontend: every edit the UI
 //! offers has a command, including clip captions, subtitles
 //! (add / remove / set fields), title, aspect, fps and BGM
-//! volume, and tracks (add / rename / delete), so the frontend
+//! volume, transitions (add / remove / set duration / set
+//! type), and tracks (add / rename / delete), so the frontend
 //! can route all mutations through [`History`] and never run a
 //! second undo stack alongside it.
 //!
@@ -40,7 +41,7 @@ use thiserror::Error;
 use crate::tick::{tick_seconds, tick_seconds_opt, Tick};
 use crate::timeline::{
     is_valid_gap_color, is_valid_hex_color, Aspect, Bgm, Clip, Subtitle, Timeline, Track,
-    TrackKind, TransitionKind,
+    TrackKind, Transition, TransitionKind,
 };
 
 /// One timeline edit, as data.
@@ -163,12 +164,32 @@ pub enum Command {
     /// `fade-white`, `wipe-left`, `wipe-right`, `dissolve`;
     /// the legacy `fade` still parses as cross-fade).
     /// `index` is the boundary, same as
-    /// [`Command::SetTransitionDuration`].
+    /// [`Command::SetTransitionDuration`]. Setting a
+    /// transition that is not there is rejected — use
+    /// [`Command::AddTransition`] to create one (PUSH-98).
     SetTransitionType {
         index: usize,
         #[serde(rename = "type")]
         kind: TransitionKind,
     },
+    /// Add a transition at boundary `index` (PUSH-98): it
+    /// joins clips `index` and `index + 1`. The pair must be
+    /// same-track adjacent and the boundary must not already
+    /// have a transition; the duration must be shorter than
+    /// both clips (checked by the final `validate`). `type`
+    /// defaults to cross-fade when omitted (same default as
+    /// a parsed transition without a `type`).
+    AddTransition {
+        index: usize,
+        #[serde(with = "tick_seconds")]
+        duration: Tick,
+        #[serde(default = "default_transition_kind", rename = "type")]
+        kind: TransitionKind,
+    },
+    /// Remove the transition at boundary `index` (PUSH-98).
+    /// The boundary must already have a transition, otherwise
+    /// the command is rejected (nothing is removed).
+    RemoveTransition { index: usize },
     /// Append a subtitle.
     AddSubtitle {
         #[serde(with = "tick_seconds")]
@@ -260,6 +281,13 @@ fn default_bgm_volume() -> f64 {
     0.3
 }
 
+/// Default transition kind for `AddTransition` when the JSON
+/// omits `type`: cross-fade, the same default a parsed
+/// transition without a `type` gets (PUSH-98).
+fn default_transition_kind() -> TransitionKind {
+    TransitionKind::CrossFade
+}
+
 /// Why a command was rejected. Messages are plain Chinese so
 /// they can be shown to the user as-is.
 #[derive(Debug, Error)]
@@ -305,6 +333,8 @@ impl Command {
             Command::SetAllClipDurations { .. } => "set_all_clip_durations",
             Command::SetTransitionDuration { .. } => "set_transition_duration",
             Command::SetTransitionType { .. } => "set_transition_type",
+            Command::AddTransition { .. } => "add_transition",
+            Command::RemoveTransition { .. } => "remove_transition",
             Command::AddSubtitle { .. } => "add_subtitle",
             Command::RemoveSubtitle { .. } => "remove_subtitle",
             Command::SetSubtitle { .. } => "set_subtitle",
@@ -702,6 +732,53 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             };
             entry.kind = *kind;
             Ok(format!("第 {} 个转场类型设为 {:?}", index + 1, kind))
+        }
+        Command::AddTransition {
+            index,
+            duration,
+            kind,
+        } => {
+            // PUSH-98: the boundary must join two clips, the
+            // pair must be same-track adjacent, and the
+            // boundary must be free; the duration rule (shorter
+            // than both clips) is left to the final `validate`,
+            // like `set_transition_duration`.
+            if *index + 1 >= timeline.clips.len() {
+                return Err(reject(format!(
+                    "add_transition: 边界 {index} 没有后一片可连接（共 {} 个片段）",
+                    timeline.clips.len()
+                )));
+            }
+            if timeline.transition_at(*index).is_some() {
+                return Err(reject(format!("add_transition: 边界 {index} 处已有转场")));
+            }
+            if timeline.clips[*index].track != timeline.clips[index + 1].track {
+                return Err(reject(format!(
+                    "add_transition: 边界 {index} 连接的两个片段不在同一轨道"
+                )));
+            }
+            timeline.transitions.push(Transition {
+                index: *index,
+                kind: *kind,
+                duration: *duration,
+            });
+            // Keep the array ordered by boundary, so the saved
+            // file and the MCP summary read in boundary order.
+            timeline.transitions.sort_by_key(|t| t.index);
+            Ok(format!(
+                "第 {} 个边界添加转场（{:?}，{duration}）",
+                index + 1,
+                kind
+            ))
+        }
+        Command::RemoveTransition { index } => {
+            let Some(pos) = timeline.transitions.iter().position(|t| t.index == *index) else {
+                return Err(reject(format!(
+                    "remove_transition: 边界 {index} 处没有转场"
+                )));
+            };
+            timeline.transitions.remove(pos);
+            Ok(format!("删除第 {} 个转场", index + 1))
         }
         Command::AddSubtitle { start, end, text } => {
             if start >= end {
@@ -1109,6 +1186,31 @@ mod tests {
         ));
         // Unknown op is a parse error, not a silent no-op.
         assert!(Command::from_json(r#"{"op": "explode"}"#).is_err());
+        // PUSH-98: add_transition defaults the type to
+        // cross-fade when omitted; remove_transition parses.
+        let cmd =
+            Command::from_json(r#"{"op": "add_transition", "index": 1, "duration": 0.5}"#).unwrap();
+        assert!(matches!(
+            cmd,
+            Command::AddTransition {
+                index: 1,
+                kind: TransitionKind::CrossFade,
+                ..
+            }
+        ));
+        let cmd = Command::from_json(
+            r#"{"op": "add_transition", "index": 0, "duration": 0.5, "type": "fade-black"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            cmd,
+            Command::AddTransition {
+                kind: TransitionKind::FadeBlack,
+                ..
+            }
+        ));
+        let cmd = Command::from_json(r#"{"op": "remove_transition", "index": 0}"#).unwrap();
+        assert!(matches!(cmd, Command::RemoveTransition { index: 0 }));
     }
 
     #[test]
@@ -2042,6 +2144,173 @@ mod tests {
         )
         .unwrap();
         assert_eq!(boundary_indexes(&t), vec![1]);
+    }
+
+    #[test]
+    fn add_transition_adds_and_commits() {
+        // PUSH-98: base has a transition at 0; clear it, then
+        // add one back — default kind is cross-fade, total
+        // drops by the 0.5 s overlap (6 - 0.5 = 5.5 s).
+        let mut t = base_timeline();
+        t.transitions.clear();
+        let commit = apply(
+            &mut t,
+            Command::AddTransition {
+                index: 0,
+                duration: Tick::from_seconds(0.5),
+                kind: TransitionKind::CrossFade,
+            },
+        )
+        .unwrap()
+        .expect("a real change commits");
+        assert_eq!(t.transitions.len(), 1);
+        assert_eq!(t.transitions[0].index, 0);
+        assert_eq!(t.transitions[0].kind, TransitionKind::CrossFade);
+        assert_eq!(t.total_duration(), Tick::from_seconds(5.5));
+        assert!(commit.description.contains("添加转场"));
+        // An explicit type is kept, and the array stays
+        // ordered by boundary when the new entry lands after
+        // an existing one.
+        let mut t = four_clip_timeline();
+        t.transitions.retain(|tr| tr.index == 0);
+        apply(
+            &mut t,
+            Command::AddTransition {
+                index: 2,
+                duration: Tick::from_seconds(0.5),
+                kind: TransitionKind::FadeBlack,
+            },
+        )
+        .unwrap();
+        assert_eq!(boundary_indexes(&t), vec![0, 2]);
+        assert_eq!(t.transitions[1].kind, TransitionKind::FadeBlack);
+        assert_eq!(t.total_duration(), Tick::from_seconds(11.0));
+    }
+
+    #[test]
+    fn add_transition_rejects_bad_boundaries() {
+        // Already has a transition at boundary 0.
+        let mut t = base_timeline();
+        assert!(apply(
+            &mut t,
+            Command::AddTransition {
+                index: 0,
+                duration: Tick::from_seconds(0.5),
+                kind: TransitionKind::CrossFade,
+            }
+        )
+        .is_err());
+        // No clip after boundary 1 (only 2 clips), and any
+        // far-out index is rejected the same way.
+        assert!(apply(
+            &mut t,
+            Command::AddTransition {
+                index: 1,
+                duration: Tick::from_seconds(0.5),
+                kind: TransitionKind::CrossFade,
+            }
+        )
+        .is_err());
+        assert!(apply(
+            &mut t,
+            Command::AddTransition {
+                index: 9,
+                duration: Tick::from_seconds(0.5),
+                kind: TransitionKind::CrossFade,
+            }
+        )
+        .is_err());
+        // Cross-track pair: move clip 1 to v2 (PUSH-97 drops
+        // the joined transition), then boundary 0 joins two
+        // tracks and refuses a new transition.
+        let mut t = two_track_timeline();
+        apply(
+            &mut t,
+            Command::MoveClipToTrack {
+                index: 1,
+                track: "v2".into(),
+            },
+        )
+        .unwrap();
+        assert!(t.transitions.is_empty());
+        assert!(apply(
+            &mut t,
+            Command::AddTransition {
+                index: 0,
+                duration: Tick::from_seconds(0.5),
+                kind: TransitionKind::CrossFade,
+            }
+        )
+        .is_err());
+        // Duration not shorter than the clips: the final
+        // validate rejects it (same rule as
+        // set_transition_duration).
+        let mut t = base_timeline();
+        t.transitions.clear();
+        let before = serde_json::to_string(&t).unwrap();
+        assert!(apply(
+            &mut t,
+            Command::AddTransition {
+                index: 0,
+                duration: Tick::from_seconds(3.0),
+                kind: TransitionKind::CrossFade,
+            }
+        )
+        .is_err());
+        assert!(apply(
+            &mut t,
+            Command::AddTransition {
+                index: 0,
+                duration: Tick::ZERO,
+                kind: TransitionKind::CrossFade,
+            }
+        )
+        .is_err());
+        assert_eq!(serde_json::to_string(&t).unwrap(), before);
+    }
+
+    #[test]
+    fn remove_transition_removes_and_commits() {
+        // PUSH-98: base has one transition at 0; removing it
+        // restores the full 6 s total, removing again is
+        // rejected (no transition at that boundary any more).
+        let mut t = base_timeline();
+        let commit = apply(&mut t, Command::RemoveTransition { index: 0 })
+            .unwrap()
+            .expect("a real change commits");
+        assert!(t.transitions.is_empty());
+        assert_eq!(t.total_duration(), Tick::from_seconds(6.0));
+        assert!(commit.description.contains("删除"));
+        assert!(apply(&mut t, Command::RemoveTransition { index: 0 }).is_err());
+        assert!(apply(&mut t, Command::RemoveTransition { index: 9 }).is_err());
+    }
+
+    #[test]
+    fn add_remove_transition_undo_redo_round_trip() {
+        // PUSH-98: add then remove go through History like any
+        // other command — undo brings the transition back,
+        // redo removes it again.
+        let mut h = History::new(base_timeline());
+        h.apply(Command::RemoveTransition { index: 0 })
+            .unwrap()
+            .expect("remove commits");
+        assert!(h.current().transitions.is_empty());
+        assert!(h.undo());
+        assert_eq!(h.current().transitions.len(), 1);
+        assert!(h.redo());
+        assert!(h.current().transitions.is_empty());
+        h.apply(Command::AddTransition {
+            index: 0,
+            duration: Tick::from_seconds(0.5),
+            kind: TransitionKind::CrossFade,
+        })
+        .unwrap()
+        .expect("add commits");
+        assert_eq!(h.current().transitions.len(), 1);
+        assert!(h.undo());
+        assert!(h.current().transitions.is_empty());
+        assert!(h.redo());
+        assert_eq!(h.current().transitions.len(), 1);
     }
 
     #[test]

@@ -153,7 +153,7 @@ pub fn list_tools() -> Vec<Tool> {
         },
         Tool {
             name: "edit_apply",
-            description: "批量编辑时间线：一次传入多个操作，按顺序执行，一批算一步。操作名（op 字段）：add_clip{src, duration, caption?}、remove_clip{index}、move_clip{index, to}、move_clip_to_track{index, track}（把片段移到指定轨道 id；目标轨道必须存在，带转场的片段跨轨会被拒绝）、place_clip{index, track, start}（把片段放到某轨道某时间点；首选轨道放不下时自动换到同种空轨道，都没有则新建一轨；主轨也可落点，空隙渲染为空白段；带转场的片段先移除转场）、add_track{kind, name?}（新增空轨道，kind 为 video / audio / title，id 按 v / a / t + 最小未用序号自动编，name 不给时默认 V2 / A1 这类）、rename_track{track, name}（轨道改名，空名拒绝）、delete_track{track}（删轨道；主轨与有片段的轨道删不掉）、duplicate_clip{index}、split_clip{index}（中点切两段）、set_clip_duration{index, duration}、set_all_clip_durations{duration}（全部片段设为同一时长）、set_transition_duration{index, duration}、set_transition_type{index, type}（cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；fade 等同 cross-fade）、scale_clips{factor}（片段与字幕同倍数缩放）、shift_subtitles{seconds}、set_bgm{src, volume?}、clear_bgm{}。序号均为 0 起。任一操作失败或最终校验不通过时整批不做、原时间线不变；不静默截断或修正。返回新的时间线 JSON 与紧凑摘要。只改内存里的时间线，不写文件、不渲染、不联网。",
+            description: "批量编辑时间线：一次传入多个操作，按顺序执行，一批算一步。操作名（op 字段）：add_clip{src, duration, caption?}、remove_clip{index}、move_clip{index, to}、move_clip_to_track{index, track}（把片段移到指定轨道 id；目标轨道必须存在，换轨丢弃相邻转场）、place_clip{index, track, start}（把片段放到某轨道某时间点；首选轨道放不下时自动换到同种空轨道，都没有则新建一轨；主轨也可落点，空隙渲染为空白段；带转场的片段先移除转场）、add_track{kind, name?}（新增空轨道，kind 为 video / audio / title，id 按 v / a / t + 最小未用序号自动编，name 不给时默认 V2 / A1 这类）、rename_track{track, name}（轨道改名，空名拒绝）、delete_track{track}（删轨道；主轨与有片段的轨道删不掉）、duplicate_clip{index}、split_clip{index}（中点切两段）、set_clip_duration{index, duration}、set_all_clip_durations{duration}（全部片段设为同一时长）、set_transition_duration{index, duration}、set_transition_type{index, type}（cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；fade 等同 cross-fade）、add_transition{index, duration, type?}（在边界上新建转场；两片段须同轨相邻、该边界尚无转场，时长须短于两片段，type 缺省为 cross-fade）、remove_transition{index}（删掉边界上的转场；该边界没有转场时拒绝）、scale_clips{factor}（片段与字幕同倍数缩放）、shift_subtitles{seconds}、set_bgm{src, volume?}、clear_bgm{}。序号均为 0 起。任一操作失败或最终校验不通过时整批不做、原时间线不变；不静默截断或修正。返回新的时间线 JSON 与紧凑摘要。只改内存里的时间线，不写文件、不渲染、不联网。",
             input_schema: object_schema(
                 json!({
                     "timeline_json": {
@@ -896,6 +896,36 @@ mod tests {
         // The summary travels with the result.
         assert_eq!(out["summary"]["clip_count"], json!(4));
         assert_eq!(out["summary"]["subtitle_count"], json!(1));
+    }
+
+    #[test]
+    fn edit_apply_adds_and_removes_transitions() {
+        // PUSH-98: the batch timeline has transitions at 0/1
+        // (total 8 s). Remove the one at 1, then add it back
+        // as fade-black: total stays 8 s, the type changes.
+        let ops = json!([
+            {"op": "remove_transition", "index": 1},
+            {"op": "add_transition", "index": 1, "duration": 0.5, "type": "fade-black"}
+        ]);
+        let out = edit_apply_json(batch_timeline_json(), &ops).unwrap();
+        assert_eq!(out["ok"], json!(true));
+        assert_eq!(out["applied"], json!(2));
+        assert!((out["total_duration_secs"].as_f64().unwrap() - 8.0).abs() < 1e-9);
+        let t =
+            agent_cut_core::timeline::Timeline::from_json(out["timeline_json"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(t.transitions.len(), 2);
+        assert_eq!(t.transitions[1].index, 1);
+        assert_eq!(
+            t.transitions[1].kind,
+            agent_cut_core::timeline::TransitionKind::FadeBlack
+        );
+        // Adding where one already sits rejects the whole batch.
+        let bad = json!([{"op": "add_transition", "index": 0, "duration": 0.5}]);
+        assert!(edit_apply_json(batch_timeline_json(), &bad).is_err());
+        // Removing where none sits rejects the whole batch.
+        let bad = json!([{"op": "remove_transition", "index": 2}]);
+        assert!(edit_apply_json(batch_timeline_json(), &bad).is_err());
     }
 
     #[test]

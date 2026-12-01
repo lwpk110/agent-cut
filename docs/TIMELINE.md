@@ -155,6 +155,20 @@
   重算，各命令共用）与前端 `timeline.ts` 的同规则镜像函数
   （只服务 Tauri 不可用的本地降级；后端可用时以后端返回的状态
   为准）。最终 `validate` 仍是兜底。
+- 添加 / 删除转场（PUSH-98）：`add_transition{index, duration,
+  type?}` 在边界上新建一条转场——边界须连接同轨相邻两片段、
+  该边界尚无转场、时长须短于两片段（时长规则仍由最终 `validate`
+  兜底），`type` 缺省为 `cross-fade`；`remove_transition{index}`
+  删掉边界上的转场，该边界没有转场时拒绝。两者都是 core `Command`
+  （`AddTransition` / `RemoveTransition`），走 `History`、可撤销，
+  MCP `edit_apply` 经 `Command::from_json` 自动覆盖，Tauri
+  `apply_timeline_command` 是通用命令入口、无需新增命令。前端
+  转场区每条边界一行：已有转场的边界是类型下拉框 + 时长输入 +
+  「删除」按钮，尚无转场的边界是「＋ 添加转场」按钮（新建默认
+  0.5 秒交叉淡化，较短一片不足 1 秒时改取它的一半，免得界面给出
+  一个后端一定会拒绝的值）；浏览器预览下走 `timeline.ts` 的
+  `addTransition` / `removeTransition` 同规则镜像（本地降级时先
+  在快照副本上探一次，探通了再压栈、真改，失败的操作不进撤销栈）。
 - 同一标题轨上相邻两张标题卡先链后 xfade（PUSH-81）；纯文字标题卡
   打断卡片链。
 

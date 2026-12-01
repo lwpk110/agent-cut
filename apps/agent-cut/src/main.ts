@@ -139,6 +139,13 @@
 //     调（值存着、渲染不用，不做禁用态）；点「清除底色」只清颜色、
 //     滑杆值保留；保存时 serializeTimeline 把它写回
 //     subtitle_bg_opacity 字段。
+// 29. 添加 / 删除转场（前端）：转场区每条边界一行——已有转场的
+//     边界是类型下拉框 + 时长输入 +「删除」按钮，尚无转场的边界
+//     是「＋ 添加转场」按钮；点添加发 add_transition 命令（默认
+//     0.5 秒交叉淡化，较短一片不足 1 秒时改取它的一半），点删除
+//     按边界发 remove_transition 命令；两个都是离散操作、可撤销，
+//     后端拒绝时提示原因、不改时间线；浏览器预览下走本地同规则
+//     降级（先在快照副本上探一次，探通了再压栈、真改）。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -148,6 +155,7 @@ import {
   DEFAULT_TRACK_ID,
   SAMPLE_TIMELINE,
   TRANSITION_TYPES,
+  addTransition,
   defaultClipDuration,
   formatSecs,
   formatSecsNum,
@@ -162,6 +170,7 @@ import {
   isValidTransitionType,
   mainTrackId,
   parseTimeline,
+  removeTransition,
   scaleSubtitles,
   serializeTimeline,
   shiftSubtitles,
@@ -764,39 +773,52 @@ function renderExtraSummary(): void {
       : "无转场";
 }
 
-/** 渲染转场编辑行：每个转场一行，类型下拉框 + 时长输入；
- *  无转场时显示提示。改类型是离散操作，change 事件里先拍快照
- *  再改值（进撤销栈）；改时长走下面的 input 事件委托，不在这里
- *  重建，避免打字中途丢焦点。类型不在下拉框里时（如旧文件里的
- *  非法值），多渲染一项原值选项并选中，值不丢、校验会报错提示。 */
+/** 渲染转场编辑行：每个边界一行（PUSH-98）——已有转场的边界是
+ *  类型下拉框 + 时长输入 +「删除」按钮；尚无转场的边界是「＋ 添加
+ *  转场」按钮（点后按默认 0.5 秒交叉淡化新建，可撤销）。改类型是
+ *  离散操作，change 事件里先拍快照再改值（进撤销栈）；改时长走
+ *  下面的 input 事件委托，不在这里重建，避免打字中途丢焦点。
+ *  类型不在下拉框里时（如旧文件里的非法值），多渲染一项原值选项
+ *  并选中，值不丢、校验会报错提示。只有一个片段时没有边界，
+ *  显示提示。 */
 function renderTransitions(): void {
   if (!timeline) return;
   const box = el("transition-rows");
-  if (timeline.transitions.length === 0) {
+  if (timeline.clips.length < 2) {
     box.innerHTML = `<p class="empty">无转场（片段之间直接硬切）。</p>`;
     return;
   }
-  box.innerHTML = timeline.transitions
-    .map((t, i) => {
-      const options = TRANSITION_TYPES.map(
-        (o) =>
-          `<option value="${o.value}"${o.value === t.type ? " selected" : ""}>${o.label}</option>`,
-      ).join("");
-      const unknown =
-        !isValidTransitionType(t.type) && t.type
-          ? `<option value="${esc(t.type)}" selected>未知类型：${esc(t.type)}</option>`
-          : "";
-      // 行号 i 只是 DOM 行的序号（data-transition-* 传它）；显示的
-      // “转场 N（片段 a → b）”按稀疏边界 t.index 算，后端命令也
-      // 按 t.index 发（PUSH-96）。
+  // 闭包里拿不到上面的非空收窄，先取一份局部引用。
+  const tl = timeline;
+  box.innerHTML = Array.from({ length: tl.clips.length - 1 }, (_, b) => {
+    const tr = transitionAt(tl, b);
+    if (!tr) {
+      // 空边界：只给添加入口，不占一个转场行。
       return `<div class="sub-row">
-        <span>转场 ${t.index + 1}（片段 ${t.index + 1} → ${t.index + 2}）</span>
-        <select data-transition-type="${i}" aria-label="转场 ${t.index + 1} 类型">${unknown}${options}</select>
-        <input type="number" min="0.1" step="0.001" value="${formatSecsNum(t.duration)}"
-          data-transition="${i}" aria-label="转场 ${t.index + 1} 时长（秒）" /> 秒
+        <span>边界 ${b + 1}（片段 ${b + 1} → ${b + 2}）：无转场</span>
+        <button type="button" data-add-transition="${b}" aria-label="在边界 ${b + 1} 添加转场">＋ 添加转场</button>
       </div>`;
-    })
-    .join("");
+    }
+    const i = tl.transitions.indexOf(tr);
+    const options = TRANSITION_TYPES.map(
+      (o) =>
+        `<option value="${o.value}"${o.value === tr.type ? " selected" : ""}>${o.label}</option>`,
+    ).join("");
+    const unknown =
+      !isValidTransitionType(tr.type) && tr.type
+        ? `<option value="${esc(tr.type)}" selected>未知类型：${esc(tr.type)}</option>`
+        : "";
+    // 行号 i 只是 DOM 行的序号（data-transition-* 传它）；显示的
+    // “转场 N（片段 a → b）”按稀疏边界 tr.index 算，后端命令也
+    // 按 tr.index 发（PUSH-96）；删除按边界发 remove_transition。
+    return `<div class="sub-row">
+        <span>转场 ${tr.index + 1}（片段 ${tr.index + 1} → ${tr.index + 2}）</span>
+        <select data-transition-type="${i}" aria-label="转场 ${tr.index + 1} 类型">${unknown}${options}</select>
+        <input type="number" min="0.1" step="0.001" value="${formatSecsNum(tr.duration)}"
+          data-transition="${i}" aria-label="转场 ${tr.index + 1} 时长（秒）" /> 秒
+        <button type="button" data-remove-transition="${tr.index}" aria-label="删除转场 ${tr.index + 1}">删除</button>
+      </div>`;
+  }).join("");
 }
 
 function updateTotal(): void {
@@ -2388,6 +2410,69 @@ async function setTransitionType(index: number, type: string): Promise<void> {
   scheduleValidation();
 }
 
+/** 在边界 `index` 上添加转场（PUSH-98）：发 add_transition 命令
+ *  （可撤销）。新建默认 0.5 秒交叉淡化（与示例时间线一致）；但
+ *  时长须短于两片段——较短一片不足 1 秒时改取它的一半，免得界面
+ *  给出一个后端一定会拒绝的值。Tauri 不可用时走本地降级：先在
+ *  快照副本上探一次（`addTransition` 只在合法时改），探通了再
+ *  压栈、真改，避免失败的操作也进撤销栈。 */
+async function addTransitionToTimeline(index: number): Promise<void> {
+  if (!timeline) return;
+  const left = timeline.clips[index];
+  const right = timeline.clips[index + 1];
+  if (!Number.isInteger(index) || !left || !right) return;
+  const duration = Math.min(0.5, Math.min(left.duration, right.duration) / 2);
+  const outcome = await applyTimelineCommand({
+    op: "add_transition",
+    index,
+    duration,
+    type: "cross-fade",
+  });
+  if (outcome.status === "applied" || outcome.status === "stale") return;
+  if (outcome.status === "rejected") {
+    showEditRejection(outcome.error);
+    return;
+  }
+  const probe = snapshotTimeline();
+  if (!probe) return;
+  const err = addTransition(probe, index, duration, "cross-fade");
+  if (err) {
+    showEditRejection(err);
+    return;
+  }
+  pushUndo();
+  addTransition(timeline, index, duration, "cross-fade");
+  renderMeta();
+  renderTrack();
+  scheduleValidation();
+}
+
+/** 删除边界 `index` 上的转场（PUSH-98）：发 remove_transition
+ *  命令（可撤销）。Tauri 不可用时走本地降级，与添加同一模式：
+ *  先在快照副本上探一次，探通了再压栈、真改。 */
+async function removeTransitionFromTimeline(index: number): Promise<void> {
+  if (!timeline) return;
+  if (!Number.isInteger(index) || !transitionAt(timeline, index)) return;
+  const outcome = await applyTimelineCommand({ op: "remove_transition", index });
+  if (outcome.status === "applied" || outcome.status === "stale") return;
+  if (outcome.status === "rejected") {
+    showEditRejection(outcome.error);
+    return;
+  }
+  const probe = snapshotTimeline();
+  if (!probe) return;
+  const err = removeTransition(probe, index);
+  if (err) {
+    showEditRejection(err);
+    return;
+  }
+  pushUndo();
+  removeTransition(timeline, index);
+  renderMeta();
+  renderTrack();
+  scheduleValidation();
+}
+
 /** 删除一条字幕：发 remove_subtitle 命令；回落本地时沿用旧的
  *  快照压栈模式。 */
 async function removeSubtitleFromTimeline(index: number): Promise<void> {
@@ -3203,6 +3288,23 @@ function wireEvents(): void {
     if (!isValidTransitionType(select.value)) return;
     if (timeline.transitions[idx].type === select.value) return;
     void setTransitionType(idx, select.value);
+  });
+
+  // 转场添加 / 删除（事件委托，PUSH-98）：空边界的「＋ 添加转场」
+  // 发 add_transition，已有转场行的「删除」按边界发
+  // remove_transition；两个都是离散操作、可撤销。
+  el("transition-rows").addEventListener("click", (e) => {
+    if (!timeline) return;
+    const addBtn = (e.target as HTMLElement).closest("[data-add-transition]") as HTMLElement | null;
+    if (addBtn) {
+      void addTransitionToTimeline(Number(addBtn.dataset.addTransition));
+      return;
+    }
+    const delBtn = (e.target as HTMLElement).closest(
+      "[data-remove-transition]",
+    ) as HTMLElement | null;
+    if (!delBtn) return;
+    void removeTransitionFromTimeline(Number(delBtn.dataset.removeTransition));
   });
 
   // 片段移动 / 微调时长 / 复制 / 分割 / 移除（事件委托）：点行内 ↑ / ↓ 与相邻片段换位，

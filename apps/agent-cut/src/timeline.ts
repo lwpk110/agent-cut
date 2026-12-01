@@ -17,6 +17,20 @@
 // （稠密数组，条目无 `index`）加载时按数组位置补 `index`，语义
 // 不变；保存时一律写出 `index`。
 //
+// 转场跟随（PUSH-97）：删 / 移 / 复制 / 分割片段时转场按片段对
+// 重算边界，而不是留在原边界序号上——删除丢弃涉及被删片段的两
+// 条边界、其余平移；移动时转场跟随片段对走，两片段在新顺序里
+// 仍同轨相邻时移到新边界，否则丢弃；换轨丢弃涉及该片段的两条
+// 边界；复制时副本不带转场，原右边界丢弃、左边界保留、其余 +1；
+// 分割时左边界归前一半、右边界归后一半，两半之间不产生新转场。
+// `place_clip` 不变：带转场连接的片段仍先拒绝、请先移除转场再落点。
+//
+// 添加 / 删除转场（PUSH-98）：`addTransition` / `removeTransition`
+// 是后端 `AddTransition` / `RemoveTransition` 的前端镜像（只服务
+// Tauri 不可用的本地降级）。添加时边界须连接同轨相邻两片段、该
+// 边界尚无转场、时长须短于两片段；删除时该边界须已有转场，否则
+// 都拒绝、不改时间线。类型缺省为 cross-fade。
+//
 // 格式版本：顶层 `"agent-cut-project"` 是项目文件格式版本，当前为 1。
 // 旧文件缺失该字段时按版本 1 加载；版本号不是 1 时加载直接报错拒绝
 // （请升级应用后再打开）。未知字段不丢：未知顶层字段与未知 clip 字段
@@ -293,6 +307,52 @@ export function followTransitionsOnDuplicate(t: Timeline, index: number): void {
  *  index + 1），两半之间不产生新转场，其余边界 +1。 */
 export function followTransitionsOnSplit(t: Timeline, index: number): void {
   remapTransitions(t, (b) => (b >= index ? b + 1 : b));
+}
+
+/** 在边界 `index` 上加一条转场（PUSH-98，后端 `AddTransition`
+ *  的前端镜像，只服务 Tauri 不可用的本地降级）：合法时写入并
+ *  返回 null；非法时不改时间线、返回中文原因。合法条件：边界
+ *  连接片段 `index` 与 `index + 1`（须有后一片）、两片段同轨、
+ *  该边界尚无转场、类型合法、时长 > 0 且短于两片段。新条目按
+ *  边界插进数组（与后端保存顺序一致）。 */
+export function addTransition(
+  t: Timeline,
+  index: number,
+  duration: number,
+  type: string,
+): string | null {
+  const left = t.clips[index];
+  const right = t.clips[index + 1];
+  if (!left || !right) {
+    return `边界 ${index} 没有后一片可连接（共 ${t.clips.length} 个片段）`;
+  }
+  if (transitionAt(t, index) !== undefined) {
+    return `边界 ${index} 处已有转场`;
+  }
+  if ((left.track ?? DEFAULT_TRACK_ID) !== (right.track ?? DEFAULT_TRACK_ID)) {
+    return `边界 ${index} 连接的两个片段不在同一轨道`;
+  }
+  if (!isValidTransitionType(type)) {
+    return `转场类型 ${type} 非法`;
+  }
+  if (!(duration > 0) || duration >= left.duration || duration >= right.duration) {
+    return `转场时长必须大于 0 且小于相邻片段时长`;
+  }
+  t.transitions.push({ index, type, duration });
+  t.transitions.sort((a, b) => a.index - b.index);
+  return null;
+}
+
+/** 删掉边界 `index` 上的转场（PUSH-98，后端 `RemoveTransition`
+ *  的前端镜像，只服务 Tauri 不可用的本地降级）：有转场时删掉
+ *  并返回 null；没有时不改时间线、返回中文原因。 */
+export function removeTransition(t: Timeline, index: number): string | null {
+  const pos = t.transitions.findIndex((tr) => tr.index === index);
+  if (pos < 0) {
+    return `边界 ${index} 处没有转场`;
+  }
+  t.transitions.splice(pos, 1);
+  return null;
 }
 
 /** 转场类型（与后端 Rust `TransitionKind` 同步）：

@@ -57,6 +57,8 @@ stdio 集成测试（`src/lib.rs` 末尾 + `src/server.rs`）覆盖握手、
 | `set_clip_caption` | `index`, `caption` | 改片段文案（`null` 清空）。 |
 | `set_transition_duration` | `index`, `duration` | 改转场时长；`index` 是转场所在的边界（左片段全局序号），该边界没有转场时拒绝。 |
 | `set_transition_type` | `index`, `type` | 转场类型：`cross-fade`、`fade-black`、`fade-white`、`wipe-left`、`wipe-right`、`dissolve`；`fade` 等同 `cross-fade`；`index` 是边界，同上。 |
+| `add_transition` | `index`, `duration`, `type?` | 在边界上新建转场；两片段须同轨相邻、该边界尚无转场，时长须短于两片段；`type` 缺省为 `cross-fade`；`index` 是边界，同上。 |
+| `remove_transition` | `index` | 删掉边界上的转场；该边界没有转场时拒绝。 |
 | `scale_clips` | `factor` | 片段与字幕同倍数缩放。 |
 | `shift_subtitles` | `seconds` | 全部字幕整体平移。 |
 | `add_subtitle` | `start`, `end`, `text` | 加字幕。 |
