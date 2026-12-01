@@ -1,8 +1,8 @@
 # PUSH-110 — 歧义转场加载拒绝：转场指重复片段 id 时不再静默改认
 
 - 时间：2026-12-01 21:26 轮
-- 提交：d6d4ae70（功能提交）+ 884f472b（清单同步提交）+ 发版结论补充提交（待补）。
-- 发版：v0.1.0-dev 已重打到 884f472b（tag 已验证；旧 Release id 464768425 与 tag 已删）；Release run 46658563771 completed SUCCESS（5 个 job 全 success，含 Build Android APK，约 15 分钟跑完）；CI run 46658494863（884f472b）、46658320905（d6d4ae70）均 completed SUCCESS；新 Release id 464840731，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 21:54 核查）。仓库共 211 个提交（分页 recount 待核对，见下“发版”一节）。
+- 提交：d6d4ae70（功能提交）+ 884f472b（清单同步提交）+ 25892c79（发版结论补充提交）。
+- 发版：v0.1.0-dev 已重打到 884f472b（tag 已验证；旧 Release id 464768425 与 tag 已删）；Release run 46658563771 completed SUCCESS（5 个 job 全 success，含 Build Android APK，约 15 分钟跑完）；CI run 46658494863（884f472b）、46658320905（d6d4ae70）均 completed SUCCESS；新 Release id 464840731，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 21:54 核查）。仓库共 211 个提交（分页 recount：100 + 100 + 11，含本补充提交）。
 
 ## 背景
 
@@ -150,7 +150,7 @@
   SUCCESS。
 - 新 Release id 464840731，target 884f472b，15 个资产（含
   agent-cut_0.1.0_arm64-debug.apk + latest.json）。发版链闭合。
-- 仓库总提交数：分页 recount（待补）。
+- 仓库总提交数：211（分页 recount：100 + 100 + 11，含发版结论补充提交）。
 
 ## 下一步
 
