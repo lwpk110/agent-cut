@@ -46,9 +46,9 @@
   19/19（开发库重启后又丢了，恢复脚本重建后一次通过）、clippy
   干净；`cargo fmt` 通过；
   前端断言 48/48、e2e 45/45；
-  发版链已闭合：Release run 46563656254 completed SUCCESS（5 个 job 全
-  success，含 Build Android APK）；CI run 46563591682（839b7442）、
-  46563541893（1a828af2）均 completed SUCCESS；新 Release id 464217567，
+  发版链已闭合：Release run 46577376159 completed SUCCESS（5 个 job 全
+  success，含 Build Android APK）；CI run 46577311805（9670d840）、
+  46576814728（4e12c3f1）均 completed SUCCESS；新 Release id 464294281，
   15 个资产（含 arm64-debug APK + latest.json）。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
   主轨行时才落主轨）；② Concat 计划 P0 的后续（等用户决定自动换轨后

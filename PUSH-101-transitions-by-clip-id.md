@@ -1,8 +1,8 @@
 # PUSH-101 — 转场改按片段 id 对认
 
 - 时间：2026-12-01 11:26 轮（代码与门禁 11:26 轮做完，超时未推；12:26 轮复核、补三处过期措辞、重跑全部门禁后推送）
-- 提交：4e12c3f1（功能提交）+ （清单同步提交）。
-- 发版：待核查
+- 提交：4e12c3f1（功能提交）+ 9670d840（清单同步提交）。
+- 发版：v0.1.0-dev 已重打到 9670d840（tag 已验证；旧 Release id 464217567 与 tag 已删）；Release run 46577376159 completed SUCCESS（5 个 job 全 success，含 Build Android APK，约 16 分钟跑完）；CI run 46577311805（9670d840）、46576814728（4e12c3f1）均 completed SUCCESS；新 Release id 464294281，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 12:56 核查）。仓库共 177 个提交（分页 recount：100 + 76，含本补充提交）。
 - 目标：稳定 Clip id 方案的第二步（见 PUSH-99 清单“下一步”评估与
   PUSH-100 清单）——`Transition` 由 `{ index }` 改为 `{ left, right }`
   两片 id；`remap_transitions` 的位置映射删除，转场按 id 对重解边界；
@@ -98,7 +98,7 @@
 
 - 本轮重跑（12:26 轮，复核 11:26 轮结果）：`cargo fmt --check` 通过；`cargo clippy --workspace --all-targets` 干净；`cargo test --workspace`：core 184/184、MCP 28 单元 + 1 stdio、Tauri 19/19（Tauri 开发库重启后又丢了，先跑 `scripts/restore-tauri-libs.sh` 重建、`LIBRARY_PATH`/`LD_LIBRARY_PATH` 指向 `~/.tauri-libs` 后一次通过）；`npm run build` 通过；前端断言 48/48（新增第 48 项：旧文件迁移、重复 id 重命名、休眠与恢复、分割改认）；e2e 45/45（第 5、6 步按新语义改写后一次通过）。门禁数字与 11:26 轮报告一致（core 184、MCP 28+1、Tauri 19、断言 48、e2e 45）。
 - 覆盖的场景：旧 index 文件迁移为 id 对（稠密按位置、稀疏按 index）、index 越界拒绝（`TransitionOutOfRange`）、重复 id 去重（后出现者重命名）、休眠转场恢复相邻后恢复、删除片段丢弃 touching 转场、分割改认后一半、跨轨转场休眠且移回同轨恢复。
-- 发版：（待核查——发版结论补充提交里填）
+- 发版：v0.1.0-dev 已重打到 9670d840（tag 已验证；旧 Release id 464217567 与 tag 已删）；Release run 46577376159 completed SUCCESS（5 个 job 全 success，含 Build Android APK，约 16 分钟跑完）；CI run 46577311805（9670d840）、46576814728（4e12c3f1）均 completed SUCCESS；新 Release id 464294281，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 12:56 核查）。仓库共 177 个提交（分页 recount：100 + 76，含本补充提交）。
 
 ## 下一步
 
