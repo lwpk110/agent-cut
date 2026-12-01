@@ -773,6 +773,10 @@ function renderMeta(): void {
   renderExtraSummary();
   renderTransitions();
   updateTotal();
+  // PUSH-107：时间线变了，批量条当前输入值的合法性可能变了，
+  // 一起重算提示与按钮禁用（加载 / 提交成功 / 撤销 / 重做都
+  // 走这里；行内输入改时间线时由各事件委托里另调）。
+  refreshBatchValidationHints();
 }
 
 /** 转场文字摘要（“转场 / 背景音乐”区）：单独抽出来，改转场时长
@@ -1046,7 +1050,9 @@ function refreshSubtitleRangeHints(): void {
  *  （倍数 > 0、缩放后无 0 秒片段、字幕缩放后不越界）；非法时输
  *  入框红框 + `aria-invalid`、对应按钮禁用，原因写进两框共用的
  *  #batch-msg（时长框的原因优先）；合法时清空提示、按钮恢复。
- *  只在输入时刷新；点按钮时的整批拒绝与原因提示保留不动。 */
+ *  输入时刷新；PUSH-107 起时间线变化时也刷新（见
+ *  `refreshBatchValidationHints`），点按钮时的整批拒绝与原因
+ *  提示保留不动。 */
 function refreshBatchHints(): void {
   if (!timeline) return;
   const durInput = el<HTMLInputElement>("batch-duration-input");
@@ -1070,7 +1076,9 @@ function refreshBatchHints(): void {
  *  + `aria-invalid`，原因写进 #subtitle-shift-msg（秒数非法时
  *  写秒数的原因，只一个方向不行时写该方向的原因，两个方向都
  *  不行时写前移的原因）；只一个方向不行时只禁用该方向的按钮。
- *  只在输入时刷新；点按钮时的整批拒绝与原因提示保留不动。 */
+ *  输入时刷新；PUSH-107 起时间线变化时也刷新（见
+ *  `refreshBatchValidationHints`），点按钮时的整批拒绝与原因
+ *  提示保留不动。 */
 function refreshSubtitleShiftHints(): void {
   if (!timeline) return;
   const input = el<HTMLInputElement>("subtitle-shift-input");
@@ -1084,6 +1092,20 @@ function refreshSubtitleShiftHints(): void {
   el("subtitle-shift-msg").textContent = backErr ?? fwdErr ?? "";
   el<HTMLButtonElement>("shift-subtitles-back-btn").disabled = backErr !== null;
   el<HTMLButtonElement>("shift-subtitles-forward-btn").disabled = fwdErr !== null;
+}
+
+/** 批量条两处即时校验一起刷新（PUSH-107）：输入框的值在时间线
+ *  换了之后可能变合法 / 变非法（例如缩放成功后同一倍数会让字
+ *  幕越界、平移成功后同一秒数可能越界），只在 `input` 事件时
+ *  刷新会留 stale 的提示与按钮状态。调用点：`renderMeta` 末尾
+ *  （加载 / 换时间线、批量提交成功、撤销 / 重做等一切走
+ *  `renderMeta` 的时间线变化）与三处行内输入的事件委托（片段
+ *  时长、转场时长、字幕起止直接改时间线、不走 `renderMeta`）。
+ *  只读输入框当前值、改提示位与按钮禁用，不重建输入行、不动
+ *  焦点；提交函数与后端规则零改动。 */
+function refreshBatchValidationHints(): void {
+  refreshBatchHints();
+  refreshSubtitleShiftHints();
 }
 
 function updateTotal(): void {
@@ -3663,6 +3685,9 @@ function wireEvents(): void {
       renderTrack();
       // PUSH-105：改时长时即时校验提示（> 0），非法就红框 + 行内原因。
       refreshClipDurationHints();
+      // PUSH-107：片段时长改了，总时长可能变，批量条（缩放 /
+      // 平移都按总时长判）也一起重算。
+      refreshBatchValidationHints();
     } else if (field === "caption") {
       timeline.clips[idx].caption = input.value;
     }
@@ -3696,6 +3721,8 @@ function wireEvents(): void {
       renderExtraSummary();
       scheduleValidation();
       refreshTransitionDurationHints();
+      // PUSH-107：转场时长改了，总时长可能变，批量条也一起重算。
+      refreshBatchValidationHints();
       return;
     }
     const idx = Number(input.dataset.transition);
@@ -3707,6 +3734,8 @@ function wireEvents(): void {
     renderExtraSummary();
     scheduleValidation();
     refreshTransitionDurationHints();
+    // PUSH-107：转场时长改了，总时长可能变，批量条也一起重算。
+    refreshBatchValidationHints();
   });
 
   // 片段轨道选择（事件委托）：下拉框改轨道是离散操作，发
@@ -3864,6 +3893,9 @@ function wireEvents(): void {
       // PUSH-105：改起止时即时校验提示（开始 ≥ 0、开始 < 结束、
       // 结束 ≤ 总时长），非法就红框 + 行内原因。
       refreshSubtitleRangeHints();
+      // PUSH-107：字幕起止改了，平移的合法性可能变，一起重算
+      // （第 1 条开始改成 1 秒后，前移 1 秒就从非法变合法）。
+      refreshBatchValidationHints();
     } else if (field === "text") {
       timeline.subtitles[idx].text = input.value;
     }

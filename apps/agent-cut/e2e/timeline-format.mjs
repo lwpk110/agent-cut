@@ -112,6 +112,15 @@
 //     后移超出总时长时各有具体原因，合法返回 null。行内提示与
 //     按钮禁用是 main.ts 的 DOM 行为，见 e2e/interaction.mjs
 //     第 34 项。
+// 53. 批量即时校验的刷新前提（PUSH-107）：纯函数
+//     validateSubtitleShift——示例时间线默认平移 1 秒前后都非法
+//     （第 1 条从 0 开始、第 4 条到总时长 10.5 秒），0.5 秒同样
+//     前后都非法，所以改默认值不能解决问题，加载后刷新会同时
+//     禁用两个平移按钮；纯函数 validateBatchScale——同一倍数在
+//     缩放成功前后合法性会翻转（4 秒片段 ×0.5 合法，缩放成功后
+//     片段 2 秒、字幕减半，同一倍数 0.5 就非法），提交成功后的
+//     刷新就是要把这个变化反映到按钮与提示上。DOM 的刷新点见
+//     e2e/interaction.mjs 第 35 项。
 
 import assert from "node:assert/strict";
 import {
@@ -1562,4 +1571,51 @@ check("批量输入框即时校验：合法返回 null，非法返回带具体�
   );
 });
 
-console.log(`\n${passed}/52 timeline-format assertions passed`);
+check("批量即时校验的刷新前提：示例时间线默认平移值前后都非法、同一倍数缩放成功后变非法", () => {
+  // 加载后刷新要用的原因：示例时间线 4 片各 3 秒、转场 0.5 秒 ×3、
+  // 总时长 10.5 秒，字幕 0–3 / 3–6 / 6–9 / 9–10.5——默认平移 1 秒
+  // 前移（第 1 条早于 0）与后移（第 4 条超出总时长）都非法，所以
+  // 加载后两个平移按钮都会被禁用；0.5 秒同样前后都非法（第 1 条
+  // 从 0 开始、第 4 条到总时长，任何正数平移都越界），改默认值
+  // 不能解决问题，见 e2e 第 14 项。
+  const sample = parseTimeline(structuredClone(SAMPLE_TIMELINE));
+  assert.equal(totalDuration(sample), 10.5);
+  assert.equal(
+    validateSubtitleShift(sample, 1, -1),
+    "第 1 条字幕前移后会早于 0 秒，整批未平移。",
+  );
+  assert.equal(
+    validateSubtitleShift(sample, 1, 1),
+    "第 4 条字幕后移后会超出总时长 10.5 秒，整批未平移。",
+  );
+  assert.equal(
+    validateSubtitleShift(sample, 0.5, -1),
+    "第 1 条字幕前移后会早于 0 秒，整批未平移。",
+  );
+  assert.equal(
+    validateSubtitleShift(sample, 0.5, 1),
+    "第 4 条字幕后移后会超出总时长 10.5 秒，整批未平移。",
+  );
+  // 同一倍数缩放成功后变非法：先批量设 4 秒（总时长 14.5 秒），
+  // ×0.5 合法；缩放成功后片段 2 秒、总时长 6.5 秒、字幕减半，
+  // 同一倍数 0.5 再算就非法（第 4 条末尾 2.625 > 2.5 秒）——
+  // 提交成功后的刷新就是要把这个变化反映到按钮与提示上。
+  const four = parseTimeline(structuredClone(SAMPLE_TIMELINE));
+  four.clips.forEach((c) => {
+    c.duration = 4;
+  });
+  assert.equal(totalDuration(four), 14.5);
+  assert.equal(validateBatchScale(four, 0.5), null);
+  const halved = parseTimeline(structuredClone(SAMPLE_TIMELINE));
+  halved.clips.forEach((c) => {
+    c.duration = 2;
+  });
+  halved.subtitles = scaleSubtitles(SAMPLE_TIMELINE.subtitles, 6.5, 0.5).scaled ?? [];
+  assert.equal(totalDuration(halved), 6.5);
+  assert.equal(
+    validateBatchScale(halved, 0.5),
+    "第 4 条字幕缩放后会超出总时长 2.5 秒，整批未缩放。",
+  );
+});
+
+console.log(`\n${passed}/53 timeline-format assertions passed`);

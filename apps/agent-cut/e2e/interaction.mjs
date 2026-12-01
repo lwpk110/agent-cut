@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 三十四件事：
+// 三十五件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -50,11 +50,14 @@
 //     个片段的「+0.1s」时长 +0.1 秒、总时长 +0.1 秒，再点
 //     「−0.1s」改回；最后把步进恢复成 0.5 秒（放在微调测试之后）。
 // 14. 字幕批量平移：重载示例时间线（4 条字幕 0–3 / 3–6 / 6–9 /
-//     9–10.5，总时长 10.5 秒），先把第 1 条开始时间改成 1 秒腾
-//     出前移空间；点「整体前移」1 秒后 4 条字幕都 −1 秒，再点
-//     「整体后移」1 秒改回；再点一次「整体后移」时第 4 条会超
-//     出总时长，整批拒绝、字幕不变并提示；平移秒数填 0 点按
-//     同样只提示不改（放在微调步进测试之后）。
+//     9–10.5，总时长 10.5 秒），加载后刷新会同时禁用两个平移按
+//     钮（默认 1 秒前后都越界）；先把第 1 条开始时间改成 1 秒腾
+//     出前移空间，行内改字幕会刷新平移按钮，前移按钮随之可用；
+//     点「整体前移」1 秒后 4 条字幕都 −1 秒，再点「整体后移」
+//     1 秒改回；再点一次「整体后移」前先恢复按钮可用（即时校验
+//     已禁用它），走提交时拒绝分支、字幕不变并提示；平移秒数填
+//     0 同样先恢复按钮可用再点按，只提示不改（放在微调步进测试
+//     之后）。
 // 15. 批量缩放同步缩放字幕：重载示例时间线，先批量设 4 秒
 //     （总时长 14.5 秒），再 ×0.5 缩放：片段都变 2 秒、总时长
 //     6.5 秒，字幕同步减半（开始 0/1.5/3/4.5、结束 1.5/3/4.5/
@@ -160,6 +163,15 @@
 //     用、后移禁用并提示超出总时长，平移 0.5 秒时两边都可用、提
 //     示清空，平移 2 秒时两边都禁用、输入框红框、提示前移原因，
 //     平移 0 秒提示秒数原因，改回 0.5 秒后恢复（放在最后）。
+// 35. 批量输入框即时校验在时间线变化后也刷新（PUSH-107）：重载
+//     示例时间线，加载后刷新同时禁用两个平移按钮、提示前移原因，
+//     批量条按钮可用；倍数 0.5 在示例时间线下非法、批量设 4 秒
+//     成功后同一倍数变合法（按钮恢复、提示清空），再 ×0.5 成功
+//     后同一倍数又变非法（按钮禁用、提示字幕越界 2.5 秒）；撤销
+//     回 4 秒状态后按钮恢复、重做回 2 秒状态后按钮又禁用；字幕
+//     平移前移 / 后移成功后按钮与提示随新字幕重算；上传无字幕文
+//     件换时间线后同一倍数变合法、平移提示“暂无字幕可平移”
+//     （放在最后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -827,14 +839,29 @@ async function main() {
     );
 
     // 14. 字幕批量平移：重载示例时间线（4 条字幕 0–3 / 3–6 / 6–9 /
-    //     9–10.5，总时长 10.5 秒），先把第 1 条开始时间改成 1 秒
-    //     腾出前移空间；前移 1 秒、后移 1 秒改回；再后移 1 秒时
-    //     第 4 条会超出总时长，整批拒绝；秒数填 0 只提示不改。
+    //     9–10.5，总时长 10.5 秒）。PUSH-107：加载后刷新会同时禁
+    //     用两个平移按钮（默认 1 秒前后都越界，提示前移原因）；
+    //     先把第 1 条开始时间改成 1 秒腾出前移空间，行内改字幕会
+    //     刷新平移按钮，前移按钮随之可用；前移 1 秒、后移 1 秒改
+    //     回；再后移 1 秒与秒数填 0 时，即时校验已禁用后移按钮，
+    //     点按前先恢复按钮可用，才能走到提交时拒绝分支（最后一
+    //     道防线）、字幕不变并提示。
     await page.click("#sample-btn");
     await page.waitForFunction(
       () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
       { timeout: 5000 },
     );
+    const readShiftState14 = () =>
+      page.$eval("#subtitle-shift-input", (input) => ({
+        value: input.value,
+        invalid: input.classList.contains("invalid"),
+        msg: document.querySelector("#subtitle-shift-msg")?.textContent ?? "",
+        backDisabled: document.querySelector("#shift-subtitles-back-btn")?.disabled ?? null,
+        fwdDisabled: document.querySelector("#shift-subtitles-forward-btn")?.disabled ?? null,
+      }));
+    // 加载后刷新：默认 1 秒前后都越界，两个平移按钮都被禁用、
+    // 输入框红框、提示位写前移的原因。
+    const shiftOnLoad14 = await readShiftState14();
     const readSubStarts = () =>
       page.$$eval('#subtitle-rows input[data-field="start"]', (els) =>
         els.map((e) => Number(e.value)),
@@ -848,6 +875,8 @@ async function main() {
       e.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await sleep(700); // 等防抖校验跑完
+    // 行内改字幕后刷新：前移 1 秒变合法，前移按钮恢复可用。
+    const shiftAfterEdit14 = await readShiftState14();
     const subsBefore = await readSubStarts();
     await page.click("#shift-subtitles-back-btn");
     await page.waitForFunction(
@@ -864,13 +893,21 @@ async function main() {
     const subsAfterForward = await readSubStarts();
     const endsAfterForward = await readSubEnds();
     // 再后移 1 秒：第 4 条 end 会到 11.5 > 10.5，整批拒绝、字幕不变。
+    // 即时校验已禁用后移按钮：先恢复可用再点按，才能走到提交时
+    // 拒绝分支（点按本身不是测试目标，拒绝提示才是）。
+    await page.$eval("#shift-subtitles-forward-btn", (b) => {
+      b.disabled = false;
+    });
     await page.click("#shift-subtitles-forward-btn");
     await sleep(700);
     const subsAfterReject = await readSubStarts();
     const shiftMsg = await page.$eval("#subtitle-shift-msg", (e) => e.textContent);
-    // 秒数填 0：只提示，不改。
+    // 秒数填 0：只提示，不改。同样先恢复按钮可用再点按。
     await page.$eval("#subtitle-shift-input", (e) => {
       e.value = "0";
+    });
+    await page.$eval("#shift-subtitles-forward-btn", (b) => {
+      b.disabled = false;
     });
     await page.click("#shift-subtitles-forward-btn");
     await sleep(300);
@@ -878,7 +915,13 @@ async function main() {
     const shiftMsgZero = await page.$eval("#subtitle-shift-msg", (e) => e.textContent);
     record(
       "字幕批量平移",
-      JSON.stringify(subsBefore) === "[1,3,6,9]" &&
+      shiftOnLoad14.backDisabled === true &&
+        shiftOnLoad14.fwdDisabled === true &&
+        shiftOnLoad14.invalid &&
+        shiftOnLoad14.msg.includes("第 1 条字幕前移后会早于 0 秒") &&
+        shiftAfterEdit14.backDisabled === false &&
+        shiftAfterEdit14.fwdDisabled === true &&
+        JSON.stringify(subsBefore) === "[1,3,6,9]" &&
         JSON.stringify(subsAfterBack) === "[0,2,5,8]" &&
         JSON.stringify(endsAfterBack) === "[2,5,8,9.5]" &&
         JSON.stringify(subsAfterForward) === "[1,3,6,9]" &&
@@ -887,7 +930,7 @@ async function main() {
         shiftMsg.includes("超出总时长") &&
         JSON.stringify(subsAfterZero) === "[1,3,6,9]" &&
         shiftMsgZero.includes("大于 0"),
-      `改第 1 条开始为 1 秒后：${JSON.stringify(subsBefore)}；前移 1 秒：开始 ${JSON.stringify(subsAfterBack)}、结束 ${JSON.stringify(endsAfterBack)}；后移 1 秒改回：开始 ${JSON.stringify(subsAfterForward)}、结束 ${JSON.stringify(endsAfterForward)}；再后移被拒：${JSON.stringify(subsAfterReject)}，提示「${shiftMsg}」；秒数填 0：${JSON.stringify(subsAfterZero)}，提示「${shiftMsgZero}」`,
+      `加载后刷新：前移禁用 ${shiftOnLoad14.backDisabled}、后移禁用 ${shiftOnLoad14.fwdDisabled}、提示「${shiftOnLoad14.msg}」；改第 1 条开始为 1 秒后：${JSON.stringify(subsBefore)}，前移禁用 ${shiftAfterEdit14.backDisabled}、后移禁用 ${shiftAfterEdit14.fwdDisabled}；前移 1 秒：开始 ${JSON.stringify(subsAfterBack)}、结束 ${JSON.stringify(endsAfterBack)}；后移 1 秒改回：开始 ${JSON.stringify(subsAfterForward)}、结束 ${JSON.stringify(endsAfterForward)}；再后移被拒：${JSON.stringify(subsAfterReject)}，提示「${shiftMsg}」；秒数填 0：${JSON.stringify(subsAfterZero)}，提示「${shiftMsgZero}」`,
     );
 
     // 15. 批量缩放同步缩放字幕：重载示例时间线，先批量设 4 秒
@@ -2659,6 +2702,201 @@ async function main() {
         shiftBack34.backDisabled === false &&
         shiftBack34.fwdDisabled === false,
       `2 秒时提示“${shiftTwo34.msg}”、红框 ${shiftTwo34.invalid}；0 秒时提示“${shiftZero34.msg}”；0.5 秒时提示“${shiftBack34.msg}”、按钮恢复`,
+    );
+    // 35. 批量输入框即时校验在时间线变化后也刷新（PUSH-107）：
+    //     A 加载后刷新；B 批量提交成功后同一输入值重算（批量设
+    //     时长成功后倍数 0.5 从非法变合法、再 ×0.5 成功后同一倍
+    //     数又变非法）；C 撤销 / 重做后重算；D 字幕平移提交成功
+    //     后重算；E 上传无字幕文件换时间线后重算。
+    // A. 加载后刷新：重载示例时间线（4 片各 3 秒、总时长 10.5 秒、
+    //     字幕 0–3 / 3–6 / 6–9 / 9–10.5）。平移值先拨回 1 秒。
+    await setDurationInput32("#subtitle-shift-input", "1");
+    await page.click("#sample-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    const shiftOnLoad35 = await shiftState34();
+    const batchOnLoad35 = await batchState34(
+      "#batch-scale-input",
+      "#batch-scale-btn",
+      "#batch-msg",
+    );
+    record(
+      "加载后即时校验刷新：示例时间线默认平移 1 秒前后都越界，两个平移按钮禁用、提示前移原因；批量条按钮可用",
+      shiftOnLoad35.backDisabled === true &&
+        shiftOnLoad35.fwdDisabled === true &&
+        shiftOnLoad35.invalid &&
+        shiftOnLoad35.msg.includes("第 1 条字幕前移后会早于 0 秒") &&
+        batchOnLoad35.btnDisabled === false &&
+        batchOnLoad35.msg === "",
+      `平移：前移禁用 ${shiftOnLoad35.backDisabled}、后移禁用 ${shiftOnLoad35.fwdDisabled}、提示“${shiftOnLoad35.msg}”；缩放：按钮禁用 ${batchOnLoad35.btnDisabled}、提示“${batchOnLoad35.msg}”`,
+    );
+    // B. 批量提交成功后重算：倍数拨到 0.5（示例时间线下字幕越界、
+    //     按钮禁用），再批量设 4 秒成功（总时长 14.5 秒）——同一
+    //     倍数 0.5 变合法，按钮恢复、提示清空；再 ×0.5 成功（总
+    //     时长 6.5 秒）——同一倍数又变非法，按钮禁用、提示字幕
+    //     越界 2.5 秒。
+    await setDurationInput32("#batch-scale-input", "0.5");
+    await page.waitForFunction(
+      () => document.querySelector("#batch-msg")?.textContent?.includes("超出总时长 4.5 秒"),
+      { timeout: 5000 },
+    );
+    const scaleBad35 = await batchState34(
+      "#batch-scale-input",
+      "#batch-scale-btn",
+      "#batch-msg",
+    );
+    await setDurationInput32("#batch-duration-input", "4");
+    await page.click("#batch-all-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "14.5 秒",
+      { timeout: 5000 },
+    );
+    const scaleAfterDur35 = await batchState34(
+      "#batch-scale-input",
+      "#batch-scale-btn",
+      "#batch-msg",
+    );
+    await page.click("#batch-scale-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "6.5 秒",
+      { timeout: 5000 },
+    );
+    const scaleAfterScale35 = await batchState34(
+      "#batch-scale-input",
+      "#batch-scale-btn",
+      "#batch-msg",
+    );
+    record(
+      "批量提交成功后即时校验重算：倍数 0.5 批量设 4 秒成功后变合法、再 ×0.5 成功后又变非法",
+      scaleBad35.btnDisabled === true &&
+        scaleBad35.msg === "第 4 条字幕缩放后会超出总时长 4.5 秒，整批未缩放。" &&
+        scaleAfterDur35.btnDisabled === false &&
+        scaleAfterDur35.msg === "" &&
+        scaleAfterScale35.btnDisabled === true &&
+        scaleAfterScale35.msg === "第 4 条字幕缩放后会超出总时长 2.5 秒，整批未缩放。",
+      `0.5 在示例时间线下：按钮禁用 ${scaleBad35.btnDisabled}、提示“${scaleBad35.msg}”；批量设 4 秒成功后：按钮禁用 ${scaleAfterDur35.btnDisabled}、提示“${scaleAfterDur35.msg}”；再 ×0.5 成功后：按钮禁用 ${scaleAfterScale35.btnDisabled}、提示“${scaleAfterScale35.msg}”`,
+    );
+    // C. 撤销 / 重做后重算：撤销回 4 秒状态（总时长 14.5 秒），
+    //     同一倍数 0.5 恢复合法；重做回 2 秒状态（总时长 6.5 秒），
+    //     同一倍数又非法。
+    await page.click("#undo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "14.5 秒",
+      { timeout: 5000 },
+    );
+    const scaleAfterUndo35 = await batchState34(
+      "#batch-scale-input",
+      "#batch-scale-btn",
+      "#batch-msg",
+    );
+    await page.click("#redo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "6.5 秒",
+      { timeout: 5000 },
+    );
+    const scaleAfterRedo35 = await batchState34(
+      "#batch-scale-input",
+      "#batch-scale-btn",
+      "#batch-msg",
+    );
+    record(
+      "撤销 / 重做后即时校验重算：撤销回 4 秒状态倍数 0.5 恢复合法、重做回 2 秒状态又非法",
+      scaleAfterUndo35.btnDisabled === false &&
+        scaleAfterUndo35.msg === "" &&
+        scaleAfterRedo35.btnDisabled === true &&
+        scaleAfterRedo35.msg === "第 4 条字幕缩放后会超出总时长 2.5 秒，整批未缩放。",
+      `撤销后：按钮禁用 ${scaleAfterUndo35.btnDisabled}、提示“${scaleAfterUndo35.msg}”；重做后：按钮禁用 ${scaleAfterRedo35.btnDisabled}、提示“${scaleAfterRedo35.msg}”`,
+    );
+    // D. 字幕平移提交成功后重算：当前 2 秒片段、总时长 6.5 秒、
+    //     字幕 0–1.5 / 1.5–3 / 3–4.5 / 4.5–5.25。先把第 1 条开
+    //     始改成 0.5 秒、平移值拨到 0.5 秒（两边都合法），前移
+    //     0.5 秒成功后同一秒数前移变非法（按钮禁用、提示前移原
+    //     因），后移 0.5 秒成功后两边都合法（提示清空）。
+    await page.$eval('input[data-sub="0"][data-field="start"]', (e) => {
+      e.value = "0.5";
+      e.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await sleep(700); // 等防抖校验跑完
+    await setDurationInput32("#subtitle-shift-input", "0.5");
+    await page.waitForFunction(
+      () => document.querySelector("#subtitle-shift-msg")?.textContent === "",
+      { timeout: 5000 },
+    );
+    const shiftReady35 = await shiftState34();
+    await page.click("#shift-subtitles-back-btn");
+    await page.waitForFunction(
+      () => document.querySelector('input[data-sub="0"][data-field="start"]')?.value === "0",
+      { timeout: 5000 },
+    );
+    const shiftAfterBack35 = await shiftState34();
+    const subsAfterBack35 = await readSubStarts();
+    await page.click("#shift-subtitles-forward-btn");
+    await page.waitForFunction(
+      () => document.querySelector('input[data-sub="0"][data-field="start"]')?.value === "0.5",
+      { timeout: 5000 },
+    );
+    const shiftAfterFwd35 = await shiftState34();
+    const subsAfterFwd35 = await readSubStarts();
+    record(
+      "字幕平移提交成功后即时校验重算：前移成功后同一秒数前移变非法、后移成功后两边都合法",
+      shiftReady35.backDisabled === false &&
+        shiftReady35.fwdDisabled === false &&
+        shiftReady35.msg === "" &&
+        JSON.stringify(subsAfterBack35) === "[0,1,2.5,4]" &&
+        shiftAfterBack35.backDisabled === true &&
+        shiftAfterBack35.fwdDisabled === false &&
+        shiftAfterBack35.msg.includes("第 1 条字幕前移后会早于 0 秒") &&
+        JSON.stringify(subsAfterFwd35) === "[0.5,1.5,3,4.5]" &&
+        shiftAfterFwd35.backDisabled === false &&
+        shiftAfterFwd35.fwdDisabled === false &&
+        shiftAfterFwd35.msg === "",
+      `平移 0.5 秒就绪：前移禁用 ${shiftReady35.backDisabled}、后移禁用 ${shiftReady35.fwdDisabled}；前移成功：开始 ${JSON.stringify(subsAfterBack35)}，前移禁用 ${shiftAfterBack35.backDisabled}、后移禁用 ${shiftAfterBack35.fwdDisabled}、提示“${shiftAfterBack35.msg}”；后移成功：开始 ${JSON.stringify(subsAfterFwd35)}，提示“${shiftAfterFwd35.msg}”`,
+    );
+    // E. 换时间线后重算：上传无字幕文件（2 片各 3 秒、转场 0.5 秒、
+    //     总时长 5.5 秒），同一倍数 0.5 在无字幕时间线下合法（按
+    //     钮恢复、提示清空），平移因无字幕两边都非法、提示
+    //     “暂无字幕可平移”。
+    const noSubFile35 = join(tmpdir(), "agent-cut-no-subtitles.json");
+    writeFileSync(
+      noSubFile35,
+      JSON.stringify({
+        "agent-cut-project": 1,
+        title: "无字幕测试",
+        aspect: "9:16",
+        fps: 30,
+        tracks: [{ id: "v1", kind: "video", name: "V1" }],
+        clips: [
+          { src: "a.webp", duration: 3, track: "v1", caption: "一" },
+          { src: "b.webp", duration: 3, track: "v1", caption: "二" },
+        ],
+        transitions: [{ type: "cross-fade", duration: 0.5 }],
+        bgm: null,
+        subtitles: [],
+      }),
+    );
+    const fileInput35 = await page.$("#file-input");
+    await fileInput35.uploadFile(noSubFile35);
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "5.5 秒",
+      { timeout: 5000 },
+    );
+    const shiftOnFile35 = await shiftState34();
+    const batchOnFile35 = await batchState34(
+      "#batch-scale-input",
+      "#batch-scale-btn",
+      "#batch-msg",
+    );
+    record(
+      "换时间线后即时校验重算：上传无字幕文件后倍数 0.5 变合法、平移提示暂无字幕",
+      shiftOnFile35.backDisabled === true &&
+        shiftOnFile35.fwdDisabled === true &&
+        shiftOnFile35.invalid &&
+        shiftOnFile35.msg === "暂无字幕可平移。" &&
+        batchOnFile35.btnDisabled === false &&
+        batchOnFile35.msg === "",
+      `平移：前移禁用 ${shiftOnFile35.backDisabled}、后移禁用 ${shiftOnFile35.fwdDisabled}、提示“${shiftOnFile35.msg}”；缩放：按钮禁用 ${batchOnFile35.btnDisabled}、提示“${batchOnFile35.msg}”`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});
