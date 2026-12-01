@@ -62,6 +62,10 @@
 //     片段 [主轨、主轨、叠加、叠加]、转场 index 2；旧稠密文件
 //     （无 index）按数组位置读入、保存时写出 index；重复边界、
 //     越界、跨轨边界都拒绝。
+// 44. 转场跟随片段走（PUSH-97）：删除丢弃相邻两条边界、其余
+//     平移；移动时转场跟随片段对移到新边界、不再相邻则丢弃；
+//     换轨丢弃相邻两条边界；复制时副本不带转场、原右边界丢弃；
+//     分割时左边界归前一半、右边界归后一半。
 
 import assert from "node:assert/strict";
 import {
@@ -71,6 +75,11 @@ import {
   formatSecs,
   formatSecsNum,
   formatSecsShort,
+  followTransitionsOnDuplicate,
+  followTransitionsOnMove,
+  followTransitionsOnMoveToTrack,
+  followTransitionsOnRemove,
+  followTransitionsOnSplit,
   isValidGapColor,
   isValidHexColor,
   mainTrackId,
@@ -897,4 +906,62 @@ check("稀疏转场：叠加轨转场在全局顺序末尾仍生效，旧稠密�
   assert.match(validateLocally(cross).errors.join(" "), /不同轨道/);
 });
 
-console.log(`\n${passed}/43 timeline-format assertions passed`);
+check("转场跟随片段走：删除 / 移动 / 换轨 / 复制 / 分割按片段对重算边界", () => {
+  // 四片主轨时间线 [a, b, c, d]、转场在边界 0/1/2。
+  const four = () =>
+    parseTimeline({
+      title: "follow",
+      aspect: "9:16",
+      fps: 30,
+      clips: [
+        { src: "a.webp", duration: 3 },
+        { src: "b.webp", duration: 3 },
+        { src: "c.webp", duration: 3 },
+        { src: "d.webp", duration: 3 },
+      ],
+      transitions: [
+        { index: 0, type: "cross-fade", duration: 0.5 },
+        { index: 1, type: "cross-fade", duration: 0.5 },
+        { index: 2, type: "cross-fade", duration: 0.5 },
+      ],
+      bgm: null,
+      subtitles: [],
+    });
+  const boundaries = (t) => t.transitions.map((tr) => tr.index);
+  // 删除 b：边界 0/1 丢弃，边界 2 平移到 1；删后仍校验通过。
+  const removed = four();
+  followTransitionsOnRemove(removed, 1);
+  removed.clips.splice(1, 1);
+  assert.deepEqual(boundaries(removed), [1]);
+  assert.equal(validateLocally(removed).ok, true);
+  // 移动 a 到位置 2：[b, c, a, d]，只有 b→c 仍相邻（新边界 0）。
+  const moved = four();
+  followTransitionsOnMove(moved, 0, 2);
+  const [a] = moved.clips.splice(0, 1);
+  moved.clips.splice(2, 0, a);
+  assert.deepEqual(boundaries(moved), [0]);
+  assert.equal(validateLocally(moved).ok, true);
+  // 相邻换位保留转场：[b, a, c, d]，a→b 仍在边界 0，c→d 在 2。
+  const swapped = four();
+  followTransitionsOnMove(swapped, 0, 1);
+  [swapped.clips[0], swapped.clips[1]] = [swapped.clips[1], swapped.clips[0]];
+  assert.deepEqual(boundaries(swapped), [0, 2]);
+  assert.equal(validateLocally(swapped).ok, true);
+  // 换轨：移走 b 丢弃边界 0/1；移走 a 只丢弃边界 0。
+  const tracked = four();
+  followTransitionsOnMoveToTrack(tracked, 1);
+  assert.deepEqual(boundaries(tracked), [2]);
+  const trackedEnd = four();
+  followTransitionsOnMoveToTrack(trackedEnd, 0);
+  assert.deepEqual(boundaries(trackedEnd), [1, 2]);
+  // 复制 b：副本不带转场，边界 1 丢弃、边界 2 移到 3。
+  const dup = four();
+  followTransitionsOnDuplicate(dup, 1);
+  assert.deepEqual(boundaries(dup), [0, 3]);
+  // 分割 b：左边界 0 不动、右边界 1 移到 2、边界 2 移到 3。
+  const split = four();
+  followTransitionsOnSplit(split, 1);
+  assert.deepEqual(boundaries(split), [0, 2, 3]);
+});
+
+console.log(`\n${passed}/44 timeline-format assertions passed`);

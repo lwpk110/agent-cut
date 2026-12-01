@@ -633,6 +633,29 @@ impl Timeline {
         self.transitions.iter().find(|t| t.index == index)
     }
 
+    /// Re-map every transition boundary through `map`
+    /// (PUSH-97): `Some(new)` keeps the transition at the new
+    /// boundary, `None` drops it. Clip edits call this so a
+    /// transition follows the clip pair it joins instead of
+    /// staying at a stale number — remove / move / duplicate /
+    /// split each pass its own mapping, and `apply` still runs
+    /// the final `validate` as the backstop (a mapping that
+    /// produced a duplicate or out-of-range boundary would be
+    /// rejected there, not silently kept). Array order is
+    /// preserved; dropped entries are gone.
+    pub fn remap_transitions(&mut self, map: impl Fn(usize) -> Option<usize>) {
+        let mut kept = Vec::with_capacity(self.transitions.len());
+        for tr in self.transitions.drain(..) {
+            if let Some(new_index) = map(tr.index) {
+                kept.push(Transition {
+                    index: new_index,
+                    ..tr
+                });
+            }
+        }
+        self.transitions = kept;
+    }
+
     /// `(index, clip)` pairs sitting on the given track, in
     /// timeline order.
     pub fn clips_on_track(&self, track_id: &str) -> Vec<(usize, &Clip)> {

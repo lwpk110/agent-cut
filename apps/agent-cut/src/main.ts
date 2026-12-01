@@ -152,6 +152,11 @@ import {
   formatSecs,
   formatSecsNum,
   formatSecsShort,
+  followTransitionsOnDuplicate,
+  followTransitionsOnMove,
+  followTransitionsOnMoveToTrack,
+  followTransitionsOnRemove,
+  followTransitionsOnSplit,
   isValidGapColor,
   isValidHexColor,
   isValidTransitionType,
@@ -1361,8 +1366,9 @@ function renderTrack(): void {
 
 /** 把第 index（0 起）个片段移到轨道 trackId：
  *  Tauri 应用内发 move_clip_to_track 命令走后端 History（可撤销；
- *  带转场且邻片不在目标轨时后端拒绝）；浏览器预览下走本地快照栈，
- *  同样先拦住会让转场跨轨的移动。移到当前轨道是无操作。 */
+ *  PUSH-97 起换轨会丢弃涉及该片段的两条边界，不再拒绝）；
+ *  浏览器预览下走本地快照栈，按同一跟随规则丢弃相邻转场。
+ *  移到当前轨道是无操作。 */
 async function moveClipToTrack(index: number, trackId: string): Promise<void> {
   if (!timeline) return;
   const clip = timeline.clips[index];
@@ -1387,23 +1393,10 @@ async function moveClipToTrack(index: number, trackId: string): Promise<void> {
     renderTrack();
     return;
   }
-  // 本地降级也要守住后端同一条规则：移动后仍与邻片相连的转场
-  // 不能跨轨（邻片已在目标轨上时不拦，与后端 validate 一致）。
-  const blocked = [index - 1, index + 1].some((n) => {
-    if (n < 0 || n >= t.clips.length) return false;
-    const trIdx = Math.min(index, n);
-    return (
-      transitionAt(t, trIdx) !== undefined &&
-      (t.clips[n].track ?? DEFAULT_TRACK_ID) !== trackId
-    );
-  });
-  if (blocked) {
-    showEditRejection(`第 ${index + 1} 个片段带有转场，跨轨前请先去掉相邻转场。`);
-    renderClips();
-    renderTrack();
-    return;
-  }
+  // 本地降级按后端同规则（PUSH-97）：换轨丢弃涉及该片段的
+  // 两条边界（换轨后成跨轨转场），其余不动；不再拦住移动。
   pushUndo();
+  followTransitionsOnMoveToTrack(t, index);
   clip.track = trackId;
   renderClips();
   renderMeta();
@@ -2105,6 +2098,9 @@ async function removeClipFromTimeline(index: number): Promise<void> {
   }
   pushUndo();
   stopPreview();
+  // 本地降级按后端同规则（PUSH-97）：删片段时涉及它的两条
+  // 转场边界丢弃、其余平移，与后端返回的状态一致。
+  followTransitionsOnRemove(timeline, index);
   timeline.clips.splice(index, 1);
   renderClips();
   renderMeta();
@@ -2132,6 +2128,10 @@ async function moveClipInTimeline(index: number, dir: -1 | 1): Promise<void> {
   }
   pushUndo();
   stopPreview();
+  // 本地降级按后端同规则（PUSH-97）：转场跟随片段对走——
+  // 换位后仍同轨相邻的对保留转场并移到新边界，否则丢弃。
+  // 必须在交换 clips 之前算（映射按旧顺序算）。
+  followTransitionsOnMove(timeline, index, target);
   [timeline.clips[index], timeline.clips[target]] = [timeline.clips[target], timeline.clips[index]];
   renderClips();
   renderMeta();
@@ -2154,6 +2154,9 @@ async function duplicateClipInTimeline(index: number): Promise<void> {
   }
   pushUndo();
   stopPreview();
+  // 本地降级按后端同规则（PUSH-97）：副本不带转场——原片段
+  // 右边界丢弃、左边界保留、其余边界 +1。
+  followTransitionsOnDuplicate(timeline, index);
   timeline.clips.splice(index + 1, 0, { ...timeline.clips[index] });
   renderClips();
   renderMeta();
@@ -2165,8 +2168,9 @@ async function duplicateClipInTimeline(index: number): Promise<void> {
  *  插片段会错位），再把该片段在中点切成两段（各为原时长一半，
  *  同一素材、字幕不变），后一段插在它之后，刷新片段表、总时长、
  *  轨道并触发重校验。序号非法时不做任何事。总时长不变（片段
- *  时长之和不变，转场列表不新增）；切后两段若不大于相邻转场
- *  时长，本地校验会按后端同规则报错，由用户自己改转场。 */
+ *  时长之和不变；PUSH-97 起左边界归前一半、右边界归后一半，
+ *  两半之间不产生新转场）；切后两段若不大于相邻转场时长，
+ *  本地校验会按后端同规则报错，由用户自己改转场。 */
 async function splitClipInTimeline(index: number): Promise<void> {
   if (!timeline) return;
   if (!Number.isInteger(index) || !timeline.clips[index]) return;
@@ -2178,6 +2182,9 @@ async function splitClipInTimeline(index: number): Promise<void> {
   }
   pushUndo();
   stopPreview();
+  // 本地降级按后端同规则（PUSH-97）：左边界归前一半、右边界
+  // 移到后一半（index + 1），两半之间不产生新转场。
+  followTransitionsOnSplit(timeline, index);
   const half = timeline.clips[index].duration / 2;
   timeline.clips[index].duration = half;
   timeline.clips.splice(index + 1, 0, { ...timeline.clips[index] });

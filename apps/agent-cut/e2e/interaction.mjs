@@ -61,7 +61,7 @@
 //     与字幕都不变并提示（放在字幕平移测试之后）。
 // 16. 快照式撤销 / 重做：重载示例时间线；空栈时撤销/重做按钮
 //     置灰、Ctrl+Z 无操作；移除片段后撤销回到改前（4 行、10.5
-//     秒）、重做回到改后（3 行、8 秒）；Ctrl+Z / Ctrl+Shift+Z
+//     秒）、重做回到改后（3 行、8.5 秒）；Ctrl+Z / Ctrl+Shift+Z
 //     同样生效；新操作清空重做栈；轨道拖拽改时长也能撤销
 //     （放在批量缩放同步字幕测试之后）。
 // 17. 转场类型选择：重载示例时间线；把第 1 个转场类型改成左擦除，
@@ -306,7 +306,9 @@ async function main() {
     );
 
     // 6. 片段上移：点第 2 个片段的「上移」，第 1、2 行素材互换，
-    //    片段数与总时长不变；首行 ↑ 与末行 ↓ 置灰（放移除测试之前）。
+    //    片段数不变；PUSH-97 起相邻换位会丢弃一条转场（换位后
+    //    B→C 不再相邻、转场丢弃，只剩边界 0 与 2），总时长 +0.5 秒；
+    //    首行 ↑ 与末行 ↓ 置灰（放移除测试之前）。
     const firstSrcBefore = await page.$eval("#clip-rows tr:nth-child(1) .src", (e) => e.textContent);
     const secondSrcBefore = await page.$eval(
       "#clip-rows tr:nth-child(2) .src",
@@ -328,35 +330,40 @@ async function main() {
     const secondSrcAfter = await page.$eval("#clip-rows tr:nth-child(2) .src", (e) => e.textContent);
     const totalAfterMove = await page.$eval("#total-duration", (e) => e.textContent);
     const metaAfterMove = await page.$eval("#meta-summary", (e) => e.textContent);
+    // 相邻换位后转场 [0,1,2] → [0,2]：少计一个 0.5 秒重叠，
+    // 总时长 +0.5 秒（PUSH-97：转场跟随片段对走）。
+    const expectedMoveTotal = formatSecs(parseFloat(totalBeforeMove) + 0.5);
     record(
       "片段上移换位",
       firstSrcAfter === secondSrcBefore &&
         secondSrcAfter === firstSrcBefore &&
-        totalAfterMove === totalBeforeMove &&
+        totalAfterMove === expectedMoveTotal &&
         metaAfterMove.includes("4 个片段") &&
         upDisabledFirst &&
         downDisabledLast,
-      `第 1 行 ${firstSrcBefore} ↔ 第 2 行 ${secondSrcBefore} 互换，总时长 ${totalBeforeMove} → ${totalAfterMove}；首行 ↑ 与末行 ↓ 置灰：${upDisabledFirst}/${downDisabledLast}`,
+      `第 1 行 ${firstSrcBefore} ↔ 第 2 行 ${secondSrcBefore} 互换，总时长 ${totalBeforeMove} → ${totalAfterMove}（期望 ${expectedMoveTotal}，换位丢弃一条转场）；首行 ↑ 与末行 ↓ 置灰：${upDisabledFirst}/${downDisabledLast}`,
     );
 
-    // 5. 从时间线移除：点第 2 个片段的「移除」，片段数 4 → 3，
-    //    总时长减去该片段时长，信息区同步更新。
+    // 5. 从时间线移除：点第 3 个片段的「移除」，片段数 4 → 3，
+    //    总时长减去该片段时长，信息区同步更新。删第 3 个片段
+    //    （PUSH-97：边界 0 的转场留给第 8 步改时长用）。
     const rowsBefore = await page.$$eval("#clip-rows tr", (rows) => rows.length);
-    const removedDur = await page.$eval('input[data-clip="1"][data-field="duration"]', (e) =>
+    const removedDur = await page.$eval('input[data-clip="2"][data-field="duration"]', (e) =>
       Number(e.value),
     );
     const totalBeforeRemove = await page.$eval("#total-duration", (e) => e.textContent);
-    const removeBtn = await page.$('[data-del-clip="1"]');
+    const removeBtn = await page.$('[data-del-clip="2"]');
     await removeBtn.scrollIntoView();
-    await page.click('[data-del-clip="1"]');
+    await page.click('[data-del-clip="2"]');
     await page.waitForFunction(() => document.querySelectorAll("#clip-rows tr").length === 3, {
       timeout: 5000,
     });
     const totalAfterRemove = await page.$eval("#total-duration", (e) => e.textContent);
     const metaAfterRemove = await page.$eval("#meta-summary", (e) => e.textContent);
-    // 总时长 = 片段之和 − 前 n−1 个转场重叠：删 1 个片段后只计
-    // 前 2 个转场，第 3 个 0.5 秒转场不再计入，所以总时长只减
-    // 3.0 − 0.5 = 2.5 秒（11.5 → 9.0），不是 3.0 秒。
+    // 总时长 = 片段之和 − 转场重叠：删第 3 个片段后转场
+    // [0,2] → [0]（PUSH-97：涉及被删片段的边界 2 丢弃、边界 0
+    // 保留），只计 1 个 0.5 秒重叠，所以总时长只减
+    // 3.0 − 0.5 = 2.5 秒（12 → 9.5），不是 3.0 秒。
     const expectedTotal = formatSecs(parseFloat(totalBeforeRemove) - removedDur + 0.5);
     record(
       "从时间线移除片段",
@@ -382,8 +389,10 @@ async function main() {
     const metaAfterDup = await page.$eval("#meta-summary", (e) => e.textContent);
     const secondSrcAfterDup = await page.$eval("#clip-rows tr:nth-child(2) .src", (e) => e.textContent);
     const thirdSrcAfterDup = await page.$eval("#clip-rows tr:nth-child(3) .src", (e) => e.textContent);
-    // 插 1 个片段后多计 1 个转场重叠：总时长只加 dupDur − 0.5 秒。
-    const expectedDupTotal = formatSecs(parseFloat(totalBeforeDup) + dupDur - 0.5);
+    // 插 1 个片段：复制的片段右边界没有转场、左边界保留，
+    // 转场仍是边界 0 一个、重叠数不变，总时长只加 dupDur 秒
+    // （PUSH-97：副本不带转场）。
+    const expectedDupTotal = formatSecs(parseFloat(totalBeforeDup) + dupDur);
     record(
       "复制片段",
       rowsBeforeDup === 3 &&
@@ -927,7 +936,7 @@ async function main() {
 
     // 16. 快照式撤销 / 重做：重载示例时间线；空栈时撤销/重做按钮
     //     置灰、Ctrl+Z 无操作；移除片段后撤销回到改前（4 行、10.5
-    //     秒）、重做回到改后（3 行、8 秒）；Ctrl+Z / Ctrl+Shift+Z
+    //     秒）、重做回到改后（3 行、8.5 秒）；Ctrl+Z / Ctrl+Shift+Z
     //     同样生效；新操作清空重做栈；轨道拖拽改时长也能撤销。
     await page.click("#sample-btn");
     await page.waitForFunction(
@@ -943,12 +952,12 @@ async function main() {
     await sleep(300);
     const totalEmptyUndo = await page.$eval("#total-duration", (e) => e.textContent);
     const rowsEmptyUndo = await page.$$eval("#clip-rows tr", (rows) => rows.length);
-    // 移除第 2 个片段：4 行 → 3 行，总时长 10.5 → 8 秒。
+    // 移除第 2 个片段：4 行 → 3 行，总时长 10.5 → 8.5 秒。
     const removeBtn16 = await page.$('[data-del-clip="1"]');
     await removeBtn16.scrollIntoView();
     await page.click('[data-del-clip="1"]');
     await page.waitForFunction(
-      () => document.querySelector("#total-duration")?.textContent === "8 秒",
+      () => document.querySelector("#total-duration")?.textContent === "8.5 秒",
       { timeout: 5000 },
     );
     const undoEnabledAfterRemove = await page.$eval("#undo-btn", (e) => !e.disabled);
@@ -961,10 +970,10 @@ async function main() {
     );
     const rowsAfterUndo = await page.$$eval("#clip-rows tr", (rows) => rows.length);
     const redoEnabledAfterUndo = await page.$eval("#redo-btn", (e) => !e.disabled);
-    // 点「重做」：回到 3 行、8 秒。
+    // 点「重做」：回到 3 行、8.5 秒。
     await page.click("#redo-btn");
     await page.waitForFunction(
-      () => document.querySelector("#total-duration")?.textContent === "8 秒",
+      () => document.querySelector("#total-duration")?.textContent === "8.5 秒",
       { timeout: 5000 },
     );
     const rowsAfterRedo = await page.$$eval("#clip-rows tr", (rows) => rows.length);
@@ -982,7 +991,7 @@ async function main() {
     await page.keyboard.up("Shift");
     await page.keyboard.up("Control");
     await page.waitForFunction(
-      () => document.querySelector("#total-duration")?.textContent === "8 秒",
+      () => document.querySelector("#total-duration")?.textContent === "8.5 秒",
       { timeout: 5000 },
     );
     const rowsAfterKeys = await page.$$eval("#clip-rows tr", (rows) => rows.length);
@@ -998,13 +1007,13 @@ async function main() {
     await dupBtn16.scrollIntoView();
     await page.click('[data-dup-clip="0"]');
     await page.waitForFunction(
-      () => document.querySelector("#total-duration")?.textContent === "13.5 秒",
+      () => document.querySelector("#total-duration")?.textContent === "14 秒",
       { timeout: 5000 },
     );
     const rowsAfterDup16 = await page.$$eval("#clip-rows tr", (rows) => rows.length);
     const redoDisabledAfterDup = await page.$eval("#redo-btn", (e) => e.disabled);
     // 轨道拖拽改时长也能撤销：拖第 1 个片段手柄 +48px（+1 秒），
-    // 总时长 13.5 → 14.5 秒；撤销后回到 13.5 秒。
+    // 总时长 14 → 15 秒；撤销后回到 14 秒。
     const handle16 = await page.$('[data-handle="0"]');
     await handle16.scrollIntoView();
     const box16 = await handle16.boundingBox();
@@ -1013,12 +1022,12 @@ async function main() {
     await page.mouse.move(box16.x + box16.width / 2 + 48, box16.y + box16.height / 2, { steps: 12 });
     await page.mouse.up();
     await page.waitForFunction(
-      () => document.querySelector("#total-duration")?.textContent === "14.5 秒",
+      () => document.querySelector("#total-duration")?.textContent === "15 秒",
       { timeout: 5000 },
     );
     await page.click("#undo-btn");
     await page.waitForFunction(
-      () => document.querySelector("#total-duration")?.textContent === "13.5 秒",
+      () => document.querySelector("#total-duration")?.textContent === "14 秒",
       { timeout: 5000 },
     );
     const totalAfterDragUndo = await page.$eval("#total-duration", (e) => e.textContent);
@@ -1037,7 +1046,7 @@ async function main() {
         redoEnabledBeforeDup &&
         rowsAfterDup16 === 5 &&
         redoDisabledAfterDup &&
-        totalAfterDragUndo === "13.5 秒",
+        totalAfterDragUndo === "14 秒",
       `初载入：撤销/重处置灰 ${undoDisabled0}/${redoDisabled0}；空栈 Ctrl+Z：总时长 ${totalEmptyUndo}、行数 ${rowsEmptyUndo}；移除后撤销可用 ${undoEnabledAfterRemove}、重处置灰 ${redoDisabledAfterRemove}；按钮撤销 → ${rowsAfterUndo} 行、重做可用 ${redoEnabledAfterUndo}；按钮重做 → ${rowsAfterRedo} 行；键盘 Ctrl+Z / Ctrl+Shift+Z → ${rowsAfterKeys} 行；撤销后重做可用 ${redoEnabledBeforeDup}，新复制 → ${rowsAfterDup16} 行、重处置灰 ${redoDisabledAfterDup}；拖拽 +1 秒后撤销 → 总时长 ${totalAfterDragUndo}`,
     );
 

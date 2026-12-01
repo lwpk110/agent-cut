@@ -861,18 +861,23 @@ mod tests {
     #[test]
     fn edit_apply_applies_a_batch_at_once() {
         // One call: set clip 1 to 4 s, duplicate clip 0, move
-        // the copy to the end, set the first transition to
-        // fade-black. 3 clips -> 4 clips, total 3+4+3+3 - 1 = 12 s.
+        // the copy to the end, set the surviving transition to
+        // fade-black. 3 clips -> 4 clips [a3, b4, c3, a3].
+        // PUSH-97: the transitions follow the clips through
+        // the batch — duplicating a drops the a→b transition
+        // (boundary 0) and shifts b→c 1 → 2; moving the copy
+        // to the end moves b→c 2 → 1. One 0.5 s transition
+        // survives, so total = 3+4+3+3 - 0.5 = 12.5 s.
         let ops = json!([
             {"op": "set_clip_duration", "index": 1, "duration": 4},
             {"op": "duplicate_clip", "index": 0},
             {"op": "move_clip", "index": 1, "to": 3},
-            {"op": "set_transition_type", "index": 0, "type": "fade-black"}
+            {"op": "set_transition_type", "index": 1, "type": "fade-black"}
         ]);
         let out = edit_apply_json(batch_timeline_json(), &ops).unwrap();
         assert_eq!(out["ok"], json!(true));
         assert_eq!(out["applied"], json!(4));
-        assert!((out["total_duration_secs"].as_f64().unwrap() - 12.0).abs() < 1e-9);
+        assert!((out["total_duration_secs"].as_f64().unwrap() - 12.5).abs() < 1e-9);
         // The new timeline parses in core and keeps its shape:
         // [a3, b4, c3, a3] — the duplicated a moved to the end.
         let new_json = out["timeline_json"].as_str().unwrap();
@@ -882,6 +887,8 @@ mod tests {
         assert_eq!(t.clips[1].src, "b.webp");
         assert_eq!(t.clips[1].duration, Tick::from_seconds(4.0));
         assert_eq!(t.clips[3].src, "a.webp");
+        assert_eq!(t.transitions.len(), 1);
+        assert_eq!(t.transitions[0].index, 1);
         assert_eq!(
             t.transitions[0].kind,
             agent_cut_core::timeline::TransitionKind::FadeBlack
@@ -893,9 +900,10 @@ mod tests {
 
     #[test]
     fn edit_apply_moves_clip_to_track() {
-        // Two tracks, no transitions (a transition would block
-        // the cross-track move). Clip 1 (b) goes to v2; total
-        // duration then counts only v1: 3 + 3 = 6 s.
+        // Two tracks, no transitions here. Clip 1 (b) goes to
+        // v2; total duration then counts only v1: 3 + 3 = 6 s.
+        // (PUSH-97: had there been a transition joining b, the
+        // move would drop it instead of being rejected.)
         let timeline = r#"{
             "agent-cut-project": 1,
             "title": "tracks",

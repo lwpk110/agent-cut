@@ -226,6 +226,75 @@ export function transitionAt(t: Timeline, index: number): Transition | undefined
   return t.transitions.find((tr) => tr.index === index);
 }
 
+/** 转场跟随（PUSH-97）：删 / 移 / 换轨 / 复制 / 分割片段时按
+ *  后端 core 同规则重算转场边界（`Timeline::remap_transitions`
+ *  的前端镜像）。后端可用时以后端返回的状态为准，这里只服务
+ *  Tauri 不可用的本地降级（main.ts 的 fallback 分支）；数组
+ *  顺序保持不变，被丢弃的条目直接去掉。Clip 没有稳定 id，
+ *  跟随按旧→新位置映射算。`followTransitionsOnMove` 的映射
+ *  按调用时的旧顺序算，必须在改 clips 之前调用。 */
+export function remapTransitions(
+  t: Timeline,
+  map: (boundary: number) => number | null,
+): void {
+  const kept: Transition[] = [];
+  for (const tr of t.transitions) {
+    const next = map(tr.index);
+    if (next !== null) kept.push({ ...tr, index: next });
+  }
+  t.transitions = kept;
+}
+
+/** 删除片段：涉及被删片段的两条边界丢弃，其余按删除后位置平移。 */
+export function followTransitionsOnRemove(t: Timeline, index: number): void {
+  remapTransitions(t, (b) =>
+    b === index || (index > 0 && b === index - 1) ? null : b > index ? b - 1 : b,
+  );
+}
+
+/** 移动片段：转场跟随片段对走——左右两片段在新顺序里仍同轨
+ *  相邻时转场移到新边界（两新位置中较小者），否则丢弃。 */
+export function followTransitionsOnMove(t: Timeline, index: number, to: number): void {
+  const len = t.clips.length;
+  const order = t.clips.map((_, i) => i);
+  const moved = order.splice(index, 1)[0];
+  order.splice(to, 0, moved);
+  const newPos = new Array<number>(len).fill(0);
+  order.forEach((old, pos) => {
+    newPos[old] = pos;
+  });
+  remapTransitions(t, (b) => {
+    if (b + 1 >= len) return null;
+    const l = newPos[b];
+    const r = newPos[b + 1];
+    // 轨道随片段走：比较旧片段对自身的轨道（合法时间线里
+    // 有转场的对本就同轨，这里只是按语义守住这条）。
+    const leftTrack = t.clips[b].track ?? DEFAULT_TRACK_ID;
+    const rightTrack = t.clips[b + 1].track ?? DEFAULT_TRACK_ID;
+    if (Math.abs(l - r) === 1 && leftTrack === rightTrack) return Math.min(l, r);
+    return null;
+  });
+}
+
+/** 换轨：丢弃涉及该片段的两条边界（换轨后成跨轨转场），其余不动。 */
+export function followTransitionsOnMoveToTrack(t: Timeline, index: number): void {
+  remapTransitions(t, (b) =>
+    b === index || (index > 0 && b === index - 1) ? null : b,
+  );
+}
+
+/** 复制片段：副本不带转场——原片段右边界丢弃（原片段与下一
+ *  片段不再相邻），左边界保留，其余边界 +1。 */
+export function followTransitionsOnDuplicate(t: Timeline, index: number): void {
+  remapTransitions(t, (b) => (b === index ? null : b > index ? b + 1 : b));
+}
+
+/** 分割片段：左边界归前一半（不动），右边界归后一半（移到
+ *  index + 1），两半之间不产生新转场，其余边界 +1。 */
+export function followTransitionsOnSplit(t: Timeline, index: number): void {
+  remapTransitions(t, (b) => (b >= index ? b + 1 : b));
+}
+
 /** 转场类型（与后端 Rust `TransitionKind` 同步）：
  *  cross-fade 交叉淡化（默认）、fade-black 淡入黑场、fade-white
  *  淡入白场、wipe-left 左擦除、wipe-right 右擦除、dissolve 溶解
