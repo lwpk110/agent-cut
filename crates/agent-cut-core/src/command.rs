@@ -412,7 +412,12 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
                     "add_clip: duration 必须大于 0，得到 {duration}"
                 )));
             }
+            // New clips get a fresh stable id (PUSH-100):
+            // one past the largest `clip-N` suffix in use, so
+            // it never reuses an id still on the timeline.
+            let id = timeline.next_clip_id();
             timeline.clips.push(Clip {
+                id,
                 src: src.clone(),
                 duration: *duration,
                 // New clips land on the main track; move them
@@ -456,9 +461,10 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             // same-track adjacent in the new order, the
             // transition moves to the pair's new boundary
             // (the lower of the two new positions); otherwise
-            // it is dropped. Clips have no stable id, so the
-            // mapping is positional, computed here from the
-            // old order.
+            // it is dropped. Clips have a stable id since
+            // PUSH-100, but the mapping here is still
+            // positional, computed from the old order — step 2
+            // will key transitions by clip id pairs instead.
             let mut new_pos = vec![0usize; len];
             let mut order: Vec<usize> = (0..len).collect();
             let moved = order.remove(*index);
@@ -654,6 +660,13 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             // or it would overlap the original and `validate`
             // would reject the whole command.
             clip.start = None;
+            // PUSH-100: the copy is a different clip, so it
+            // gets a fresh id — two clips must never share one,
+            // or step 2 (transitions keyed by clip id pairs)
+            // could not tell them apart. Keeping the original's
+            // id would change no behaviour today (nothing reads
+            // ids yet), but it would bake in an ambiguity.
+            clip.id = timeline.next_clip_id();
             timeline.clips.insert(index + 1, clip);
             // PUSH-97: the copy carries no transition — the
             // original's right boundary goes with the old pair
@@ -682,6 +695,11 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             // reject the whole command. The first half keeps
             // the original's start.
             second.start = None;
+            // PUSH-100: the second half is a new clip, so it
+            // gets a fresh id; the first half keeps the
+            // original's id (it is the continuation of that
+            // clip — it keeps the start and the left boundary).
+            second.id = timeline.next_clip_id();
             timeline.clips.insert(index + 1, second);
             // PUSH-97: the left boundary stays with the first
             // half, the right boundary moves to the second half
@@ -1119,6 +1137,7 @@ mod tests {
             tracks: vec![Track::main()],
             clips: vec![
                 Clip {
+                    id: "clip-1".into(),
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1127,6 +1146,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-2".into(),
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1166,6 +1186,41 @@ mod tests {
         assert_eq!(t.clips.len(), 3);
         assert_eq!(t.clips[2].src, "c.webp");
         assert!(commit.description.contains("c.webp"));
+    }
+
+    #[test]
+    fn new_clips_get_fresh_ids_and_keep_originals_unchanged() {
+        // PUSH-100: the base timeline's clips are clip-1 /
+        // clip-2, so every new clip here must be clip-3, and
+        // the originals keep their ids.
+        let mut t = base_timeline();
+        apply(
+            &mut t,
+            Command::AddClip {
+                src: "c.webp".into(),
+                duration: Tick::from_seconds(2.0),
+                caption: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(t.clips[2].id, "clip-3");
+        assert_eq!(t.clips[0].id, "clip-1");
+
+        let mut t = base_timeline();
+        apply(&mut t, Command::DuplicateClip { index: 0 }).unwrap();
+        assert_eq!(t.clips.len(), 3);
+        assert_eq!(t.clips[0].id, "clip-1");
+        assert_eq!(t.clips[1].id, "clip-3");
+        assert_eq!(t.clips[1].src, "a.webp");
+        assert_eq!(t.clips[2].id, "clip-2");
+
+        let mut t = base_timeline();
+        apply(&mut t, Command::SplitClip { index: 0 }).unwrap();
+        assert_eq!(t.clips.len(), 3);
+        assert_eq!(t.clips[0].id, "clip-1");
+        assert_eq!(t.clips[1].id, "clip-3");
+        assert_eq!(t.clips[1].src, "a.webp");
+        assert_eq!(t.clips[2].id, "clip-2");
     }
 
     #[test]
@@ -1927,6 +1982,7 @@ mod tests {
             muted: false,
         });
         t.clips.push(Clip {
+            id: "clip-3".into(),
             src: "pip.webp".into(),
             duration: Tick::from_seconds(2.0),
             track: "v2".into(),
@@ -1961,6 +2017,7 @@ mod tests {
             muted: false,
         });
         t.clips.push(Clip {
+            id: "clip-4".into(),
             src: "pip.webp".into(),
             duration: Tick::from_seconds(2.0),
             track: "v2".into(),
@@ -1989,6 +2046,7 @@ mod tests {
         let mut t = base_timeline();
         for src in ["c.webp", "d.webp"] {
             t.clips.push(Clip {
+                id: "clip-5".into(),
                 src: src.into(),
                 duration: Tick::from_seconds(3.0),
                 track: DEFAULT_TRACK_ID.into(),
@@ -2100,6 +2158,7 @@ mod tests {
         // the other stays put.
         let mut t = two_track_timeline();
         t.clips.push(Clip {
+            id: "clip-6".into(),
             src: "c.webp".into(),
             duration: Tick::from_seconds(3.0),
             track: DEFAULT_TRACK_ID.into(),
@@ -2123,6 +2182,7 @@ mod tests {
         assert!(t.transitions.is_empty());
         let mut t = two_track_timeline();
         t.clips.push(Clip {
+            id: "clip-7".into(),
             src: "c.webp".into(),
             duration: Tick::from_seconds(3.0),
             track: DEFAULT_TRACK_ID.into(),

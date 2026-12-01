@@ -213,6 +213,12 @@ export function simulatePlaceClip(
 }
 
 export interface Clip {
+  /** 稳定 id（PUSH-100，稳定 Clip id 方案第一步）：每片段一个；
+   *  旧文件缺失时 `parseTimeline` 按位置派生 `clip-{n}`，保存时
+   *  恒写出；可选字段——手写时间线对象可以不写，解析后一定有。
+   *  转场本轮仍按边界序号认（第二步再改按 id 对认），id 不参与
+   *  任何行为。 */
+  id?: string;
   src: string;
   duration: number;
   /** 所在轨道 id（缺失时默认主轨 "v1"；须是 tracks 里已有的 id）。 */
@@ -240,13 +246,29 @@ export function transitionAt(t: Timeline, index: number): Transition | undefined
   return t.transitions.find((tr) => tr.index === index);
 }
 
+/** 下一个未用的稳定片段 id（PUSH-100，后端 `Timeline::next_clip_id`
+ *  的前端镜像）：`clip-{n}`，n 为已用 `clip-N` 后缀最大值 + 1
+ *  （一个没有时为 0），跳过已被占用的 id。新片段（加 / 复制 /
+ *  分割出的后一半）用它取 id，绝不复用在用 id。 */
+export function nextClipId(t: Timeline): string {
+  let n = 0;
+  for (const c of t.clips) {
+    const m = /^clip-(\d+)$/.exec(c.id ?? "");
+    if (m) n = Math.max(n, Number(m[1]) + 1);
+  }
+  const taken = new Set(t.clips.map((c) => c.id));
+  while (taken.has(`clip-${n}`)) n++;
+  return `clip-${n}`;
+}
+
 /** 转场跟随（PUSH-97）：删 / 移 / 换轨 / 复制 / 分割片段时按
  *  后端 core 同规则重算转场边界（`Timeline::remap_transitions`
  *  的前端镜像）。后端可用时以后端返回的状态为准，这里只服务
  *  Tauri 不可用的本地降级（main.ts 的 fallback 分支）；数组
- *  顺序保持不变，被丢弃的条目直接去掉。Clip 没有稳定 id，
- *  跟随按旧→新位置映射算。`followTransitionsOnMove` 的映射
- *  按调用时的旧顺序算，必须在改 clips 之前调用。 */
+ *  顺序保持不变，被丢弃的条目直接去掉。Clip 自 PUSH-100 起有
+ *  稳定 id，但跟随仍按旧→新位置映射算（第二步再改按 id 对认）。
+ *  `followTransitionsOnMove` 的映射按调用时的旧顺序算，必须在
+ *  改 clips 之前调用。 */
 export function remapTransitions(
   t: Timeline,
   map: (boundary: number) => number | null,
@@ -914,7 +936,41 @@ export function parseTimeline(raw: unknown): Timeline {
   for (const [k, v] of Object.entries(obj)) {
     if (!KNOWN_TOP.has(k)) extra[k] = v;
   }
-  const KNOWN_CLIP = new Set(["src", "duration", "track", "start", "caption"]);
+  const KNOWN_CLIP = new Set(["id", "src", "duration", "track", "start", "caption"]);
+
+  // 片段 id（PUSH-100）：有就原样保留，缺失（旧文件）或空串时按
+  // 位置派生 `clip-{n}`，跳过已被占用的 id（与后端
+  // `assign_missing_clip_ids` 同规则），所以解析后每片段都有 id。
+  const parsedClips: Clip[] = clips.map((c) => {
+    const clip = c as Record<string, unknown>;
+    const clipExtra: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(clip)) {
+      if (!KNOWN_CLIP.has(k)) clipExtra[k] = v;
+    }
+    return {
+      id: typeof clip.id === "string" && clip.id ? clip.id : undefined,
+      src: typeof clip.src === "string" ? clip.src : "",
+      duration: typeof clip.duration === "number" ? clip.duration : 0,
+      track:
+        typeof clip.track === "string" && clip.track
+          ? clip.track
+          : DEFAULT_TRACK_ID,
+      start: typeof clip.start === "number" ? clip.start : undefined,
+      caption:
+        typeof clip.caption === "string" ? clip.caption : undefined,
+      ...(Object.keys(clipExtra).length > 0 ? { extra: clipExtra } : {}),
+    };
+  });
+  {
+    const taken = new Set(parsedClips.map((c) => c.id));
+    parsedClips.forEach((c, i) => {
+      if (c.id) return;
+      let n = i;
+      while (taken.has(`clip-${n}`)) n++;
+      c.id = `clip-${n}`;
+      taken.add(c.id);
+    });
+  }
 
   return {
     "agent-cut-project": PROJECT_FORMAT_VERSION,
@@ -922,25 +978,7 @@ export function parseTimeline(raw: unknown): Timeline {
     aspect: obj.aspect === "16:9" ? "16:9" : "9:16",
     fps: typeof obj.fps === "number" ? obj.fps : 30,
     tracks,
-    clips: clips.map((c) => {
-      const clip = c as Record<string, unknown>;
-      const clipExtra: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(clip)) {
-        if (!KNOWN_CLIP.has(k)) clipExtra[k] = v;
-      }
-      return {
-        src: typeof clip.src === "string" ? clip.src : "",
-        duration: typeof clip.duration === "number" ? clip.duration : 0,
-        track:
-          typeof clip.track === "string" && clip.track
-            ? clip.track
-            : DEFAULT_TRACK_ID,
-        start: typeof clip.start === "number" ? clip.start : undefined,
-        caption:
-          typeof clip.caption === "string" ? clip.caption : undefined,
-        ...(Object.keys(clipExtra).length > 0 ? { extra: clipExtra } : {}),
-      };
-    }),
+    clips: parsedClips,
     transitions: transitions.map((tr, pos) => {
       const t = tr as Record<string, unknown>;
       const rawType = typeof t.type === "string" ? t.type : "cross-fade";
@@ -988,6 +1026,9 @@ export function serializeTimeline(t: Timeline): string {
       track: c.track ?? DEFAULT_TRACK_ID,
       ...(c.start !== undefined && c.start !== null ? { start: c.start } : {}),
       ...(c.caption !== undefined && c.caption !== null ? { caption: c.caption } : {}),
+      // id 写在最后：与后端 serde 字段顺序一致
+      //（src、duration、track、start、caption、id，PUSH-100）。
+      ...(c.id ? { id: c.id } : {}),
       ...(c.extra ?? {}),
     })),
     transitions: t.transitions,

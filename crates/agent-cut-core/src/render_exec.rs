@@ -339,6 +339,7 @@ mod tests {
             tracks: vec![Track::main()],
             clips: vec![
                 Clip {
+                    id: "clip-0".into(),
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -347,6 +348,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-1".into(),
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -572,6 +574,7 @@ mod tests {
             fps: 30,
             tracks: vec![Track::main()],
             clips: vec![Clip {
+                id: "clip-2".into(),
                 src: src.to_string_lossy().into_owned(),
                 duration: Tick::from_seconds(0.5),
                 track: DEFAULT_TRACK_ID.into(),
@@ -652,6 +655,7 @@ mod tests {
             ],
             clips: vec![
                 Clip {
+                    id: "clip-3".into(),
                     src: red.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -660,6 +664,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-4".into(),
                     src: blue.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(1.0),
                     track: "v2".into(),
@@ -719,6 +724,7 @@ mod tests {
             ],
             clips: vec![
                 Clip {
+                    id: "clip-5".into(),
                     src: red.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -727,6 +733,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-6".into(),
                     src: blue.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(1.0),
                     track: "v2".into(),
@@ -777,6 +784,7 @@ mod tests {
             tracks: vec![Track::main()],
             clips: vec![
                 Clip {
+                    id: "clip-7".into(),
                     src: red.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -785,6 +793,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-8".into(),
                     src: blue.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(1.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -858,6 +867,7 @@ mod tests {
             tracks: vec![Track::main()],
             clips: vec![
                 Clip {
+                    id: "clip-9".into(),
                     src: red.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -866,6 +876,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-10".into(),
                     src: blue.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(1.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1008,6 +1019,7 @@ mod tests {
             ],
             clips: vec![
                 Clip {
+                    id: "clip-11".into(),
                     src: blue.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1016,6 +1028,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-12".into(),
                     src: "".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "t1".into(),
@@ -1085,6 +1098,7 @@ mod tests {
             fps: 30,
             tracks: vec![Track::main()],
             clips: vec![Clip {
+                id: "clip-13".into(),
                 src: blue.to_string_lossy().into_owned(),
                 duration: Tick::from_seconds(2.0),
                 track: DEFAULT_TRACK_ID.into(),
@@ -1164,6 +1178,7 @@ mod tests {
             fps: 30,
             tracks: vec![Track::main()],
             clips: vec![Clip {
+                id: "clip-14".into(),
                 src: blue.to_string_lossy().into_owned(),
                 duration: Tick::from_seconds(2.0),
                 track: DEFAULT_TRACK_ID.into(),
@@ -1238,6 +1253,7 @@ mod tests {
             ],
             clips: vec![
                 Clip {
+                    id: "clip-15".into(),
                     src: blue.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(1.0),
                     track: "v2".into(),
@@ -1246,6 +1262,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-16".into(),
                     src: green.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(1.0),
                     track: "v2".into(),
@@ -1254,6 +1271,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-17".into(),
                     src: red.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1338,6 +1356,7 @@ mod tests {
             ],
             clips: vec![
                 Clip {
+                    id: "clip-18".into(),
                     src: red.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1346,6 +1365,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-19".into(),
                     src: tone.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(2.0),
                     track: "a1".into(),
@@ -1408,6 +1428,7 @@ mod tests {
             ],
             clips: vec![
                 Clip {
+                    id: "clip-20".into(),
                     src: red.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1416,6 +1437,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-21".into(),
                     src: "".into(),
                     duration: Tick::from_seconds(1.0),
                     track: "t1".into(),
@@ -1424,6 +1446,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-22".into(),
                     src: blue.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(1.0),
                     track: "t1".into(),
@@ -1488,6 +1511,7 @@ mod tests {
             ],
             clips: vec![
                 Clip {
+                    id: "clip-23".into(),
                     src: blue.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(1.0),
                     track: "t1".into(),
@@ -1496,6 +1520,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-24".into(),
                     src: green.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(1.0),
                     track: "t1".into(),
@@ -1504,6 +1529,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-25".into(),
                     src: red.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1559,6 +1585,7 @@ mod tests {
             tracks: vec![Track::main()],
             clips: vec![
                 Clip {
+                    id: "clip-26".into(),
                     src: red.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(0.5),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1567,6 +1594,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-27".into(),
                     src: green.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(0.5),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1575,6 +1603,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-28".into(),
                     src: blue.to_string_lossy().into_owned(),
                     duration: Tick::from_seconds(0.5),
                     track: DEFAULT_TRACK_ID.into(),

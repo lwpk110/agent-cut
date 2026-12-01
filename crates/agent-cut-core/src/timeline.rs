@@ -267,6 +267,17 @@ pub struct Clip {
     pub start: Option<Tick>,
     #[serde(default)]
     pub caption: Option<String>,
+    /// Stable clip id (PUSH-100, step 1 of the stable-clip-id
+    /// plan): every clip has one. Old files without `id` get
+    /// `clip-{n}` derived from the clip's position on load (see
+    /// `Timeline::assign_missing_clip_ids`), and it is always
+    /// written back on serialize. Nothing reads it yet —
+    /// transitions still key by boundary index (step 2 will key
+    /// them by clip id pairs) — so this field changes no
+    /// behaviour. `id` is a plain field, not part of `extra`:
+    /// a file that already carries an `id` keeps it verbatim.
+    #[serde(default)]
+    pub id: String,
     /// Unknown clip fields, kept verbatim and written back on save.
     #[serde(flatten, default)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -456,10 +467,14 @@ pub enum TimelineError {
 
 impl Timeline {
     pub fn from_json(text: &str) -> Result<Self, TimelineError> {
-        let t: Timeline = serde_json::from_str(text)?;
+        let mut t: Timeline = serde_json::from_str(text)?;
         if t.project_version != PROJECT_FORMAT_VERSION {
             return Err(TimelineError::UnsupportedProjectVersion(t.project_version));
         }
+        // PUSH-100: clips without an id get one derived from
+        // their position (`clip-{n}`), before validation runs,
+        // so every timeline in memory has an id on every clip.
+        t.assign_missing_clip_ids();
         t.validate()?;
         Ok(t)
     }
@@ -633,6 +648,56 @@ impl Timeline {
         self.transitions.iter().find(|t| t.index == index)
     }
 
+    /// Give every clip without an id one (PUSH-100): `clip-{n}`
+    /// where `n` is the clip's position in `clips`, skipping
+    /// any id already in use (an explicit `clip-{n}` in the
+    /// file, or one just derived for an earlier clip). An empty
+    /// id counts as missing. Clips that already have an id keep
+    /// it, verbatim. Called by `from_json` before validation;
+    /// a timeline built by hand (struct literal, commands)
+    /// assigns ids at construction instead — see
+    /// [`Timeline::next_clip_id`].
+    pub fn assign_missing_clip_ids(&mut self) {
+        let mut taken: std::collections::HashSet<String> =
+            self.clips.iter().map(|c| c.id.clone()).collect();
+        for (i, clip) in self.clips.iter_mut().enumerate() {
+            if !clip.id.trim().is_empty() {
+                continue;
+            }
+            let mut n = i;
+            loop {
+                let candidate = format!("clip-{n}");
+                if !taken.contains(&candidate) {
+                    taken.insert(candidate.clone());
+                    clip.id = candidate;
+                    break;
+                }
+                n += 1;
+            }
+        }
+    }
+
+    /// The id for a brand-new clip on this timeline (PUSH-100):
+    /// `clip-{n}` with `n` one past the largest numeric
+    /// `clip-N` suffix already in use (`0` when there is none),
+    /// skipping any id already taken. A new clip never reuses
+    /// an id that is still on the timeline, and existing ids
+    /// are never rewritten.
+    pub fn next_clip_id(&self) -> String {
+        let mut n = self
+            .clips
+            .iter()
+            .filter_map(|c| c.id.strip_prefix("clip-"))
+            .filter_map(|s| s.parse::<usize>().ok())
+            .max()
+            .map(|m| m + 1)
+            .unwrap_or(0);
+        while self.clips.iter().any(|c| c.id == format!("clip-{n}")) {
+            n += 1;
+        }
+        format!("clip-{n}")
+    }
+
     /// Re-map every transition boundary through `map`
     /// (PUSH-97): `Some(new)` keeps the transition at the new
     /// boundary, `None` drops it. Clip edits call this so a
@@ -784,6 +849,95 @@ mod tests {
         assert!(t.clips.iter().all(|c| c.track == DEFAULT_TRACK_ID));
         // 3 + 3 - 0.5 = 5.5, matching the Python total formula.
         assert_eq!(t.total_duration(), Tick::from_seconds(5.5));
+    }
+
+    #[test]
+    fn clip_ids_derived_for_old_files_and_survive_round_trip() {
+        // PUSH-100: an old file with no ids loads with one
+        // derived per clip (`clip-{n}` by position), the ids
+        // are written out on save, and a reload keeps them.
+        let json = r#"{
+            "title": "test",
+            "aspect": "9:16",
+            "fps": 30,
+            "clips": [
+                {"src": "a.webp", "duration": 3},
+                {"src": "b.webp", "duration": 3},
+                {"src": "c.webp", "duration": 3}
+            ]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.clips[0].id, "clip-0");
+        assert_eq!(t.clips[1].id, "clip-1");
+        assert_eq!(t.clips[2].id, "clip-2");
+        let out = serde_json::to_string(&t).unwrap();
+        assert!(out.contains("\"id\":\"clip-0\""));
+        assert!(out.contains("\"id\":\"clip-2\""));
+        let t2 = Timeline::from_json(&out).unwrap();
+        assert_eq!(t2.clips[0].id, "clip-0");
+        assert_eq!(t2.clips[1].id, "clip-1");
+        assert_eq!(t2.clips[2].id, "clip-2");
+        // A second round trip keeps the same ids.
+        let out2 = serde_json::to_string(&t2).unwrap();
+        assert_eq!(out, out2);
+    }
+
+    #[test]
+    fn explicit_clip_ids_kept_and_missing_ones_skip_taken_ids() {
+        // PUSH-100: an explicit id is kept verbatim; a missing
+        // id next to an explicit `clip-1` skips it instead of
+        // colliding with it.
+        let json = r#"{
+            "title": "test",
+            "aspect": "9:16",
+            "fps": 30,
+            "clips": [
+                {"src": "a.webp", "duration": 3, "id": "intro"},
+                {"src": "b.webp", "duration": 3},
+                {"src": "c.webp", "duration": 3, "id": "clip-1"},
+                {"src": "d.webp", "duration": 3}
+            ]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.clips[0].id, "intro");
+        assert_eq!(t.clips[1].id, "clip-2");
+        assert_eq!(t.clips[2].id, "clip-1");
+        assert_eq!(t.clips[3].id, "clip-3");
+        // All four ids are distinct.
+        let mut ids: Vec<&str> = t.clips.iter().map(|c| c.id.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 4);
+    }
+
+    #[test]
+    fn next_clip_id_skips_past_the_largest_clip_n_suffix() {
+        // PUSH-100: a gap in the clip-N sequence (clip-1 was
+        // removed earlier) does not make the next id reuse it —
+        // it goes one past the largest suffix in use.
+        let json = r#"{
+            "title": "test",
+            "aspect": "9:16",
+            "fps": 30,
+            "clips": [
+                {"src": "a.webp", "duration": 3, "id": "clip-0"},
+                {"src": "b.webp", "duration": 3, "id": "clip-2"}
+            ]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.next_clip_id(), "clip-3");
+        // No clip-N ids at all: the first new id is clip-0.
+        let json2 = r#"{
+            "title": "test",
+            "aspect": "9:16",
+            "fps": 30,
+            "clips": [
+                {"src": "a.webp", "duration": 3, "id": "intro"},
+                {"src": "b.webp", "duration": 3, "id": "outro"}
+            ]
+        }"#;
+        let t2 = Timeline::from_json(json2).unwrap();
+        assert_eq!(t2.next_clip_id(), "clip-0");
     }
 
     #[test]
@@ -1107,6 +1261,7 @@ mod tests {
             tracks: default_tracks(),
             clips: vec![
                 Clip {
+                    id: "clip-1".into(),
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1115,6 +1270,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-2".into(),
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1323,6 +1479,7 @@ mod tests {
             ],
             clips: vec![
                 Clip {
+                    id: "clip-3".into(),
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1331,6 +1488,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-4".into(),
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "v2".into(),
@@ -1370,6 +1528,7 @@ mod tests {
             ],
             clips: vec![
                 Clip {
+                    id: "clip-5".into(),
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "v2".into(),
@@ -1378,6 +1537,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-6".into(),
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "v2".into(),
@@ -1386,6 +1546,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-7".into(),
                     src: "c.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1469,6 +1630,7 @@ mod tests {
         assert_eq!(t.total_duration(), Tick::from_seconds(4.0));
         // A second main clip after a gap stretches the total.
         t.clips.push(Clip {
+            id: "clip-8".into(),
             src: "c.webp".into(),
             duration: Tick::from_seconds(2.0),
             track: DEFAULT_TRACK_ID.into(),
@@ -1678,6 +1840,7 @@ mod tests {
         let mut t = two_track_timeline();
         // Gap: second overlay clip starts at 5, first ends at 2.
         t.clips.push(Clip {
+            id: "clip-9".into(),
             src: "c.webp".into(),
             duration: Tick::from_seconds(1.0),
             track: "v2".into(),
@@ -1708,6 +1871,7 @@ mod tests {
         // Second overlay clip starts at 1, inside the first
         // clip's 0..2 window.
         t.clips.push(Clip {
+            id: "clip-10".into(),
             src: "c.webp".into(),
             duration: Tick::from_seconds(1.0),
             track: "v2".into(),
@@ -1755,6 +1919,7 @@ mod tests {
             ("f.webp", 1.0, None),
         ] {
             t.clips.push(Clip {
+                id: "clip-11".into(),
                 src: src.into(),
                 duration: Tick::from_seconds(dur),
                 track: "v2".into(),

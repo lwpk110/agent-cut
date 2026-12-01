@@ -171,6 +171,7 @@ import {
   isValidHexColor,
   isValidTransitionType,
   mainTrackId,
+  nextClipId,
   parseTimeline,
   removeTransition,
   scaleSubtitles,
@@ -2113,7 +2114,13 @@ async function addClipToTimeline(
     return `添加片段被拒绝：${outcome.error}`;
   }
   pushUndo();
-  timeline.clips.push({ src, duration, track: mainTrackId(timeline), caption: null });
+  timeline.clips.push({
+    id: nextClipId(timeline),
+    src,
+    duration,
+    track: mainTrackId(timeline),
+    caption: null,
+  });
   renderClips();
   renderMeta();
   renderTrack();
@@ -2194,7 +2201,12 @@ async function duplicateClipInTimeline(index: number): Promise<void> {
   // 本地降级按后端同规则（PUSH-97）：副本不带转场——原片段
   // 右边界丢弃、左边界保留、其余边界 +1。
   followTransitionsOnDuplicate(timeline, index);
-  timeline.clips.splice(index + 1, 0, { ...timeline.clips[index] });
+  // PUSH-100：副本是另一片段，取新 id（与后端 DuplicateClip
+  // 同规则），不沿用原片段的 id。
+  timeline.clips.splice(index + 1, 0, {
+    ...timeline.clips[index],
+    id: nextClipId(timeline),
+  });
   renderClips();
   renderMeta();
   renderTrack();
@@ -2224,7 +2236,12 @@ async function splitClipInTimeline(index: number): Promise<void> {
   followTransitionsOnSplit(timeline, index);
   const half = timeline.clips[index].duration / 2;
   timeline.clips[index].duration = half;
-  timeline.clips.splice(index + 1, 0, { ...timeline.clips[index] });
+  // PUSH-100：后一半是新片段，取新 id（与后端 SplitClip 同规则）；
+  // 前一半保留原 id。
+  timeline.clips.splice(index + 1, 0, {
+    ...timeline.clips[index],
+    id: nextClipId(timeline),
+  });
   renderClips();
   renderMeta();
   renderTrack();

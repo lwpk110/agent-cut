@@ -74,6 +74,9 @@
 //     就按 1 秒淡入黑场建、总时长按新时长减；时长不短于片段时
 //     拒绝、时间线原样不动（与后端 AddTransition 同规则，界面
 //     新建输入框 / 下拉框读的就是这组值）。
+// 47. 稳定 Clip id（PUSH-100）：旧文件（无 id）解析后每片得
+//     clip-{n} 且互不相同；序列化写出 id、再解析后 id 不变；
+//     已有 id 原样保留；nextClipId 取最大后缀 + 1 且不复用。
 
 import assert from "node:assert/strict";
 import {
@@ -92,6 +95,7 @@ import {
   isValidGapColor,
   isValidHexColor,
   mainTrackId,
+  nextClipId,
   parseTimeline,
   removeTransition,
   scaleSubtitles,
@@ -563,8 +567,8 @@ check("start 解析保留、序列化写回、无 start 时不写 start 键", ()
   assert.equal(out.clips[2].start, 2);
   assert.equal("start" in out.clips[0], false);
   assert.equal("start" in out.clips[3], false);
-  // 字段顺序与后端 serde 一致：src、duration、track、start、caption。
-  assert.deepEqual(Object.keys(out.clips[2]), ["src", "duration", "track", "start"]);
+  // 字段顺序与后端 serde 一致：src、duration、track、start、caption、id。
+  assert.deepEqual(Object.keys(out.clips[2]), ["src", "duration", "track", "start", "id"]);
   const t2 = parseTimeline(out);
   assert.equal(t2.clips[2].start, 2);
   assert.equal(t2.clips[0].start, undefined);
@@ -1056,4 +1060,58 @@ check("新建转场自选时长 / 类型：自定义值生效、非法时长拒�
   assert.equal(totalDuration(tooLong), 6);
 });
 
-console.log(`\n${passed}/46 timeline-format assertions passed`);
+check("稳定 Clip id：旧文件派生 id、往返保留、已有 id 不动、新 id 不复用", () => {
+  // 旧文件：三片都没有 id，解析后按位置得 clip-0/1/2，互不相同。
+  const old = parseTimeline({
+    "agent-cut-project": 1,
+    title: "test",
+    aspect: "9:16",
+    fps: 30,
+    clips: [
+      { src: "a.webp", duration: 3 },
+      { src: "b.webp", duration: 3 },
+      { src: "c.webp", duration: 3 },
+    ],
+    transitions: [],
+    bgm: null,
+    subtitles: [],
+  });
+  assert.deepEqual(
+    old.clips.map((c) => c.id),
+    ["clip-0", "clip-1", "clip-2"],
+  );
+  // 序列化写出 id，再解析后 id 不变、第二轮往返字节相同。
+  const out = serializeTimeline(old);
+  assert.match(out, /"id": "clip-0"/);
+  assert.match(out, /"id": "clip-2"/);
+  const reloaded = parseTimeline(JSON.parse(out));
+  assert.deepEqual(
+    reloaded.clips.map((c) => c.id),
+    ["clip-0", "clip-1", "clip-2"],
+  );
+  assert.equal(serializeTimeline(reloaded), out);
+  // 已有 id 原样保留；缺失的跳过已被占用的 clip-1。
+  const mixed = parseTimeline({
+    "agent-cut-project": 1,
+    title: "test",
+    aspect: "9:16",
+    fps: 30,
+    clips: [
+      { src: "a.webp", duration: 3, id: "intro" },
+      { src: "b.webp", duration: 3 },
+      { src: "c.webp", duration: 3, id: "clip-1" },
+    ],
+    transitions: [],
+    bgm: null,
+    subtitles: [],
+  });
+  assert.deepEqual(
+    mixed.clips.map((c) => c.id),
+    ["intro", "clip-2", "clip-1"],
+  );
+  // 新 id 取最大后缀 + 1，不复用在用的 id。
+  assert.equal(nextClipId(old), "clip-3");
+  assert.equal(nextClipId(mixed), "clip-3");
+});
+
+console.log(`\n${passed}/47 timeline-format assertions passed`);

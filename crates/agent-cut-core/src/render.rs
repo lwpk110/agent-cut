@@ -1012,6 +1012,7 @@ mod tests {
             tracks: vec![Track::main()],
             clips: vec![
                 Clip {
+                    id: "clip-0".into(),
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1020,6 +1021,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-1".into(),
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1130,6 +1132,7 @@ mod tests {
             ],
             clips: vec![
                 Clip {
+                    id: "clip-2".into(),
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1138,6 +1141,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-3".into(),
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1146,6 +1150,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-4".into(),
                     src: "pip.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "v2".into(),
@@ -1197,6 +1202,7 @@ mod tests {
         // t=0 of their own track, each with its own window.
         let mut t = two_track_sample();
         t.clips.push(Clip {
+            id: "clip-5".into(),
             src: "pip2.webp".into(),
             duration: Tick::from_seconds(2.0),
             track: "v2".into(),
@@ -1221,6 +1227,7 @@ mod tests {
         t.clips[2].start = Some(Tick::from_seconds(1.0));
         t.clips[2].duration = Tick::from_seconds(2.0);
         t.clips.push(Clip {
+            id: "clip-6".into(),
             src: "pip2.webp".into(),
             duration: Tick::from_seconds(1.0),
             track: "v2".into(),
@@ -1259,6 +1266,7 @@ mod tests {
         // clip stays in the output (it used to be dropped).
         let mut t = sample();
         t.clips.push(Clip {
+            id: "clip-7".into(),
             src: "c.webp".into(),
             duration: Tick::from_seconds(3.0),
             track: DEFAULT_TRACK_ID.into(),
@@ -1291,6 +1299,7 @@ mod tests {
             tracks: vec![Track::main()],
             clips: vec![
                 Clip {
+                    id: "clip-8".into(),
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1299,6 +1308,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-9".into(),
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1393,6 +1403,7 @@ mod tests {
         t.bgm = None;
         t.subtitles.clear();
         t.clips.push(Clip {
+            id: "clip-10".into(),
             src: "c.webp".into(),
             duration: Tick::from_seconds(1.0),
             track: DEFAULT_TRACK_ID.into(),
@@ -1433,6 +1444,7 @@ mod tests {
         t.clips[1].duration = Tick::from_seconds(2.0);
         t.transitions.clear();
         t.clips.push(Clip {
+            id: "clip-11".into(),
             src: "pip.webp".into(),
             duration: Tick::from_seconds(5.0),
             track: "v2".into(),
@@ -1441,6 +1453,7 @@ mod tests {
             extra: Default::default(),
         });
         t.clips.push(Clip {
+            id: "clip-12".into(),
             src: "pip2.webp".into(),
             duration: Tick::from_seconds(1.0),
             track: "v2".into(),
@@ -1473,6 +1486,7 @@ mod tests {
             muted: false,
         });
         t.clips.push(Clip {
+            id: "clip-13".into(),
             src: "top.webp".into(),
             duration: Tick::from_seconds(1.0),
             track: "v3".into(),
@@ -1533,6 +1547,7 @@ mod tests {
             ],
             clips: vec![
                 Clip {
+                    id: "clip-14".into(),
                     src: "pip.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "v2".into(),
@@ -1541,6 +1556,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-15".into(),
                     src: "pip2.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "v2".into(),
@@ -1549,6 +1565,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-16".into(),
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(6.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1629,6 +1646,7 @@ mod tests {
             ],
             clips: vec![
                 Clip {
+                    id: "clip-17".into(),
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1637,6 +1655,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-18".into(),
                     src: "b.webp".into(),
                     duration: Tick::from_seconds(3.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1645,6 +1664,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-19".into(),
                     src: "pip.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "v2".into(),
@@ -1653,6 +1673,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-20".into(),
                     src: "pip2.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "v2".into(),
@@ -1697,6 +1718,7 @@ mod tests {
         t.clips.insert(
             2,
             Clip {
+                id: "clip-21".into(),
                 src: "pip3.webp".into(),
                 duration: Tick::from_seconds(1.0),
                 track: "v2".into(),
@@ -1759,6 +1781,7 @@ mod tests {
             ],
             clips: vec![
                 Clip {
+                    id: "clip-22".into(),
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -1767,6 +1790,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-23".into(),
                     src: "tone.wav".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "a1".into(),
@@ -1835,6 +1859,7 @@ mod tests {
         t.bgm = None;
         t.clips[1].duration = Tick::from_seconds(1.0);
         t.clips.push(Clip {
+            id: "clip-24".into(),
             src: "tone2.wav".into(),
             duration: Tick::from_seconds(1.0),
             track: "a1".into(),
@@ -1862,6 +1887,7 @@ mod tests {
         t.clips[1].duration = Tick::from_seconds(1.0);
         t.clips[1].start = Some(Tick::from_seconds(1.0));
         t.clips.push(Clip {
+            id: "clip-25".into(),
             src: "tone2.wav".into(),
             duration: Tick::from_seconds(1.0),
             track: "a1".into(),
@@ -1893,6 +1919,7 @@ mod tests {
         t.bgm = None;
         t.clips = vec![
             Clip {
+                id: "clip-26".into(),
                 src: "tone.wav".into(),
                 duration: Tick::from_seconds(1.0),
                 track: "a1".into(),
@@ -1901,6 +1928,7 @@ mod tests {
                 extra: Default::default(),
             },
             Clip {
+                id: "clip-27".into(),
                 src: "tone2.wav".into(),
                 duration: Tick::from_seconds(1.0),
                 track: "a1".into(),
@@ -1909,6 +1937,7 @@ mod tests {
                 extra: Default::default(),
             },
             Clip {
+                id: "clip-28".into(),
                 src: "a.webp".into(),
                 duration: Tick::from_seconds(2.0),
                 track: DEFAULT_TRACK_ID.into(),
@@ -1948,6 +1977,7 @@ mod tests {
         t.bgm = None;
         t.clips[1].duration = Tick::from_seconds(5.0);
         t.clips.push(Clip {
+            id: "clip-29".into(),
             src: "tone2.wav".into(),
             duration: Tick::from_seconds(1.0),
             track: "a1".into(),
@@ -2000,6 +2030,7 @@ mod tests {
             ],
             clips: vec![
                 Clip {
+                    id: "clip-30".into(),
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -2008,6 +2039,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-31".into(),
                     src: "".into(),
                     duration: Tick::from_seconds(1.0),
                     track: "t1".into(),
@@ -2016,6 +2048,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-32".into(),
                     src: "card.webp".into(),
                     duration: Tick::from_seconds(1.0),
                     track: "t1".into(),
@@ -2344,6 +2377,7 @@ mod tests {
             ],
             clips: vec![
                 Clip {
+                    id: "clip-33".into(),
                     src: "card1.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "t1".into(),
@@ -2352,6 +2386,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-34".into(),
                     src: "card2.webp".into(),
                     duration: Tick::from_seconds(2.0),
                     track: "t1".into(),
@@ -2360,6 +2395,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 Clip {
+                    id: "clip-35".into(),
                     src: "a.webp".into(),
                     duration: Tick::from_seconds(6.0),
                     track: DEFAULT_TRACK_ID.into(),
@@ -2433,6 +2469,7 @@ mod tests {
         t.clips.insert(
             2,
             Clip {
+                id: "clip-36".into(),
                 src: "card3.webp".into(),
                 duration: Tick::from_seconds(1.0),
                 track: "t1".into(),
@@ -2466,6 +2503,7 @@ mod tests {
         t.clips.insert(
             1,
             Clip {
+                id: "clip-37".into(),
                 src: "".into(),
                 duration: Tick::from_seconds(2.0),
                 track: "t1".into(),
