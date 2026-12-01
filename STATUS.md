@@ -1,11 +1,11 @@
 # agent-cut 本机验证状态
 
-## 当前状态（截至 PUSH-102，2026-12-01 13:26 CST）
+## 当前状态（截至 PUSH-103，2026-12-01 14:26 CST）
 
 - 项目：Rust 核心 + 无框架 TypeScript 前端 + Tauri 2 打包五端的 Agent
-  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，180 个提交
-  （本轮 3 个提交后：功能提交 + 清单同步提交 + 发版结论补充提交），
-  默认分支 main，dev 预发布 `v0.1.0-dev` 覆盖重打。
+  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，182 个提交
+  （本轮 2 个提交后：功能提交 + 清单同步提交；发版结论补充提交待推），
+  默认分支 main，dev 预发布 `v0.1.0-dev` 待覆盖重打。
 - 进度：P1-3 收尾 15 项全部落地（PUSH-78~86 的 9 项：叠加轨 xfade、
   音频混音、标题卡、标题轨 xfade、自由落点 `start`、主轨空隙渲染、
   前端落点拖拽、`place_clip`、主轨落点；+ PUSH-89 拖拽幽灵块；
@@ -48,14 +48,22 @@
   另起一行，标“休眠转场（片段 a → b）”，带类型下拉框 + 时长
   输入 +「删除」按钮，三处控件都用 left / right id 寻址；改时
   长走行内输入 + 差量提交，休眠对的差量同样发 by-ids 命令）。
+  PUSH-103 转场时长输入框即时范围校验（修掉 PUSH-99 记下、PUSH-102
+  重申的已知限制：三处时长输入框没有即时校验）：新增 `timeline.ts`
+  纯函数 `validateTransitionDuration`（时长须 > 0 且短于两片中较短
+  一片，非法返回中文原因、合法返回 null；`addTransition` 与
+  `setTransitionDurationByIds` 改走它，规则只有一份；后端 `validate`
+  规则不动）；三处输入框旁各加 `.field-hint` 提示位，输入时立即判
+  断、非法时红框 + `aria-invalid` + 行内中文原因，不重建输入行、不
+  丢打字焦点；新建行非法时「＋ 添加转场」按钮同步禁用；已有转场行
+  / 休眠行非法值失焦时不提交、恢复改前值并提示（与后端拒绝的回滚
+  模式一致）。
 - 门禁（本轮已重跑）：core 185/185、MCP 29 单元 + 1 stdio、Tauri
-  19/19（开发库未丢失，无需恢复脚本）、clippy
+  19/19（Rust 侧零改动重跑；开发库未丢失，无需恢复脚本）、clippy
   干净；`cargo fmt` 通过；
-  前端断言 49/49、e2e 48/48；
-  发版链已闭合：Release run 46585643433 completed SUCCESS（5 个 job 全
-  success，含 Build Android APK）；CI run 46585594854（68a0f55b）、
-  46585571116（80a227d2）均 completed SUCCESS；新 Release id 464341158，
-  15 个资产（含 arm64-debug APK + latest.json）。
+  前端断言 50/50、e2e 52/52；
+  发版链待闭合：dev 预发布 `v0.1.0-dev` 待覆盖重打到清单同步提交，
+  Release run 与 CI run 结论待核查后补。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
   主轨行时才落主轨）；② Concat 计划 P0 的后续（等用户决定自动换轨后
   再排）；③ 稳定 Clip id 方案第三步只是验证（批量“移开再移回”转场
@@ -78,9 +86,7 @@
   文件会按 `left` / `right` 找不到 `index`、按数组位置理解转场——
   不要用旧版本打开 PUSH-101 保存过的文件；手写文件同时“片段 id 重复”与“转场已用 `left` / `right` 指那个重
   复 id”时，去重后转场静默改认第一个同 id 片段（见 PUSH-101 清单）；
-  新建时长输入框没有即时范围校验，填了非法值只在点添加时被拒绝，
-  被拒后输入值保留、须手动改回（见 PUSH-99 清单）；id 唯一性不校
-  验：手写文件里两个片段可以写同一个 id，`validate` 不拒绝（有意
+  id 唯一性不校验：手写文件里两个片段可以写同一个 id，`validate` 不拒绝（有意
   不加；PUSH-101 定了加载时去重重命名规则，见 PUSH-101 清单）；id
   派生只发生在 `Timeline::from_json` 入口（本轮全
   部解析都走它），直接用 serde 反序列化 `Timeline` 会拿到空串 id，
