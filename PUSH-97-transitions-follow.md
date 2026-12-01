@@ -1,8 +1,8 @@
 # PUSH-97 — 转场索引跟随片段走
 
 - 时间：2026-12-01 07:26 轮
-- 提交：（功能提交，API 核查已在远程 HEAD）
-- 发版：v0.1.0-dev 重打到（tag 待验证）；Release run（待核查）；CI run（待核查）。发版链待闭合。
+- 提交：a937bb71（功能提交，API 核查已在远程 HEAD）
+- 发版：v0.1.0-dev 重打到 2e66463f（tag 已验证）；Release run 46542649449 completed SUCCESS（5 个 job 全 success，含 Build Android APK）；CI run 46542376053（2e66463f）completed SUCCESS；CI run 46542323224（a937bb71）completed SUCCESS。发版 15 个资产（含 arm64-debug APK + latest.json），发版链闭合（2026-12-01 08:28 核查）。
 - 目标：删 / 移 / 复制 / 分割 / 换轨片段时，转场不再留在原边界
   序号上，改按片段对重算边界——转场跟随它连接的那对片段走，
   不再静默改连到另一对片段。修掉 PUSH-96 记在 STATUS.md 与
