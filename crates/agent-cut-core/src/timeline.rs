@@ -59,7 +59,16 @@ pub const DEFAULT_TRACK_ID: &str = "v1";
 /// See [`Timeline::track_windows`].
 ///
 /// 字幕策略：字幕起止必须在总时长内，越界直接报错，由调用方修数据，不静默钳制。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// 反序列化即归一化（PUSH-111）：`Timeline` 的 `Deserialize`
+/// 是手写的（经私有的派生影子 struct 解析字段），任何 serde
+/// 解析入口都会跑与 `from_json` 相同的归一化——先拒绝歧义转场
+/// （`left` / `right` 指重复 id，PUSH-110），再派生缺失的片段
+/// id 并重命名重复 id（PUSH-100/101），最后把旧 `index` 转场
+/// 解析为 id 对（PUSH-101）。直接 `serde_json::from_str::<Timeline>`
+/// 再也不会拿到空串 id；校验仍只在 `from_json` 跑，不在
+/// `Deserialize` 里跑。
+#[derive(Debug, Clone, Serialize)]
 pub struct Timeline {
     #[serde(rename = "agent-cut-project", default = "default_project_version")]
     pub project_version: u32,
@@ -138,6 +147,81 @@ pub struct Timeline {
     /// Unknown top-level fields, kept verbatim and written back on save.
     #[serde(flatten, default)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Private shadow struct for `Timeline` deserialization
+/// (PUSH-111): the same fields with the same serde
+/// attributes as `Timeline`, derived `Deserialize` only.
+/// `Timeline`'s manual `Deserialize` parses through this
+/// struct and then normalizes (see
+/// [`Timeline::normalize_clip_ids`]), so every serde entry
+/// point — not just `from_json` — rejects ambiguous
+/// transitions, assigns clip ids and resolves legacy
+/// indices. Serialization stays on the derived `Serialize`
+/// of `Timeline` itself, so the output format is unchanged.
+#[derive(Deserialize)]
+struct TimelineShadow {
+    #[serde(rename = "agent-cut-project", default = "default_project_version")]
+    project_version: u32,
+    title: String,
+    #[serde(default = "default_aspect")]
+    aspect: Aspect,
+    #[serde(default = "default_fps")]
+    fps: u32,
+    #[serde(default = "default_tracks")]
+    tracks: Vec<Track>,
+    clips: Vec<Clip>,
+    #[serde(default, deserialize_with = "deserialize_transitions")]
+    transitions: Vec<Transition>,
+    #[serde(default)]
+    bgm: Option<Bgm>,
+    #[serde(default)]
+    subtitles: Vec<Subtitle>,
+    #[serde(default)]
+    gap_color: Option<String>,
+    #[serde(default)]
+    title_card_color: Option<String>,
+    #[serde(default)]
+    subtitle_bg_color: Option<String>,
+    #[serde(default)]
+    subtitle_bg_opacity: Option<u8>,
+    #[serde(flatten, default)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl<'de> Deserialize<'de> for Timeline {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let shadow = TimelineShadow::deserialize(deserializer)?;
+        let mut t = Timeline {
+            project_version: shadow.project_version,
+            title: shadow.title,
+            aspect: shadow.aspect,
+            fps: shadow.fps,
+            tracks: shadow.tracks,
+            clips: shadow.clips,
+            transitions: shadow.transitions,
+            bgm: shadow.bgm,
+            subtitles: shadow.subtitles,
+            gap_color: shadow.gap_color,
+            title_card_color: shadow.title_card_color,
+            subtitle_bg_color: shadow.subtitle_bg_color,
+            subtitle_bg_opacity: shadow.subtitle_bg_opacity,
+            extra: shadow.extra,
+        };
+        // Normalization runs on every serde parse, so no
+        // entry point can hand out a timeline with empty
+        // clip ids or unresolved legacy indices. A
+        // normalization failure is a parse error here: the
+        // message is the `TimelineError` text, so callers
+        // that only print the error see the same words as
+        // before (only the typed variant is lost — see
+        // `Timeline::from_json`).
+        t.normalize_clip_ids().map_err(serde::de::Error::custom)?;
+        Ok(t)
+    }
 }
 
 /// A `#RRGGBB` hex color is valid when it is 7 chars: a `#`
@@ -318,9 +402,11 @@ pub struct Transition {
     /// number an old file stored (`index`, PUSH-96..100) or
     /// the array position of a dense entry (pre-PUSH-96).
     /// Parsed, never serialized, never read by any behaviour
-    /// — `Timeline::from_json` resolves it to `left` /
-    /// `right` right after the clip ids are assigned and then
-    /// clears it. A lone `Transition` parsed without `left` /
+    /// — deserialization resolves it to `left` / `right`
+    /// right after the clip ids are assigned and then
+    /// clears it (PUSH-111: inside `Timeline`'s manual
+    /// `Deserialize`, so no parse path can leave it behind).
+    /// A lone `Transition` parsed without `left` /
     /// `right` carries its `index` here until the timeline
     /// resolves it.
     #[serde(default, skip_serializing)]
@@ -367,8 +453,9 @@ struct RawTransition {
 /// PUSH-101): an entry with `left` / `right` keeps its id
 /// pair and any `index` is ignored; an entry without them
 /// keeps its `index` (or the array position for old dense
-/// files) in `Transition::index`, to be resolved to ids by
-/// `Timeline::from_json` once the clip ids are assigned.
+/// files) in `Transition::index`, to be resolved to ids
+/// during `Timeline` deserialization (PUSH-111) once the
+/// clip ids are assigned.
 /// New files always write `left` / `right` (see
 /// `Transition`).
 fn deserialize_transitions<'de, D>(deserializer: D) -> Result<Vec<Transition>, D::Error>
@@ -541,29 +628,45 @@ pub enum TimelineError {
 
 impl Timeline {
     pub fn from_json(text: &str) -> Result<Self, TimelineError> {
-        let mut t: Timeline = serde_json::from_str(text)?;
+        // PUSH-111: the serde parse already normalized the
+        // clip ids (see `Timeline`'s manual `Deserialize`):
+        // ambiguous transitions rejected, missing ids
+        // derived, duplicate ids renamed, legacy `index`
+        // transitions resolved to id pairs. What is left
+        // here is the version check and `validate` — and
+        // only `validate` still runs here, never inside
+        // `Deserialize`.
+        //
+        // Error shape note (PUSH-111): a normalization
+        // failure now surfaces as `TimelineError::Parse`
+        // carrying the same message text — the typed
+        // `AmbiguousTransitionClipId` / `TransitionOutOfRange`
+        // variants only existed inside `from_json` before,
+        // and every production caller prints the error, so
+        // the words the user sees are unchanged.
+        let t: Timeline = serde_json::from_str(text)?;
         if t.project_version != PROJECT_FORMAT_VERSION {
             return Err(TimelineError::UnsupportedProjectVersion(t.project_version));
         }
-        // PUSH-110: a transition naming a clip id that
-        // appears more than once is ambiguous — after the
-        // PUSH-101 rename it would silently point at the
-        // first occurrence. Reject the file now, before any
-        // renaming, and say which id to fix. Transitions
-        // that only carry an `index` are not affected: they
-        // resolve to the final (renamed) ids below.
-        t.reject_ambiguous_transition_clip_ids()?;
-        // PUSH-100: clips without an id get one derived from
-        // their position (`clip-{n}`), before validation runs,
-        // so every timeline in memory has an id on every clip.
-        t.assign_missing_clip_ids();
-        // PUSH-101: transitions stored as a legacy `index`
-        // resolve to their clip id pair now that the ids are
-        // assigned (and de-duplicated, so the pair always
-        // points at the final ids).
-        t.resolve_transition_indices()?;
         t.validate()?;
         Ok(t)
+    }
+
+    /// Normalize clip ids after any serde parse (PUSH-111):
+    /// the same three steps `from_json` used to run itself,
+    /// in the same order — reject a transition naming a
+    /// duplicated clip id first (PUSH-110, before any
+    /// renaming can mis-point it), then derive missing ids
+    /// and rename duplicates (PUSH-100/101), then resolve
+    /// legacy `index` transitions to id pairs (PUSH-101).
+    /// Called by `Timeline`'s manual `Deserialize`, so
+    /// every serde entry point normalizes; `validate` is
+    /// deliberately not part of it and still runs only in
+    /// `from_json`.
+    fn normalize_clip_ids(&mut self) -> Result<(), TimelineError> {
+        self.reject_ambiguous_transition_clip_ids()?;
+        self.assign_missing_clip_ids();
+        self.resolve_transition_indices()
     }
 
     pub fn validate(&self) -> Result<(), TimelineError> {
@@ -799,7 +902,9 @@ impl Timeline {
     /// the `index` is cleared — it never survives a load.
     /// Entries that already carry `left` / `right` only have
     /// a stray `index` cleared. An out-of-range index is a
-    /// load error, as before.
+    /// load error, as before. Runs inside `Timeline`'s manual
+    /// `Deserialize` (PUSH-111) via `normalize_clip_ids`,
+    /// so every serde parse resolves it.
     fn resolve_transition_indices(&mut self) -> Result<(), TimelineError> {
         for tr in self.transitions.iter_mut() {
             if !tr.left.is_empty() || !tr.right.is_empty() {
@@ -830,9 +935,10 @@ impl Timeline {
     /// silently point it at the first occurrence. Only
     /// transitions that actually carry `left` / `right` are
     /// checked — an `index`-only entry resolves to the final
-    /// ids later, so it is never ambiguous. Called by
-    /// `from_json` before `assign_missing_clip_ids` renames
-    /// anything.
+    /// ids later, so it is never ambiguous. Runs inside
+    /// `Timeline`'s manual `Deserialize` (PUSH-111) via
+    /// `normalize_clip_ids`, before `assign_missing_clip_ids`
+    /// renames anything.
     fn reject_ambiguous_transition_clip_ids(&self) -> Result<(), TimelineError> {
         let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for c in &self.clips {
@@ -855,7 +961,9 @@ impl Timeline {
     /// any id already in use (an explicit `clip-{n}` in the
     /// file, or one just derived for an earlier clip). An empty
     /// id counts as missing. Clips that already have an id keep
-    /// it, verbatim. Called by `from_json` before validation;
+    /// it, verbatim. Runs inside `Timeline`'s manual
+    /// `Deserialize` (PUSH-111) via `normalize_clip_ids`, so
+    /// every serde parse assigns ids before validation runs;
     /// a timeline built by hand (struct literal, commands)
     /// assigns ids at construction instead — see
     /// [`Timeline::next_clip_id`].
@@ -871,7 +979,7 @@ impl Timeline {
     /// Ambiguity (PUSH-110): the rename above is only safe
     /// when no transition names the repeated id. A transition
     /// whose `left` / `right` hits a duplicated id is
-    /// rejected earlier, in `from_json`, by
+    /// rejected earlier, during deserialization, by
     /// `reject_ambiguous_transition_clip_ids` — by the time
     /// this runs, every transition that names an id names a
     /// unique one, so renaming here can no longer mis-point
@@ -2303,10 +2411,20 @@ mod tests {
             "clips": [{"src": "a.webp", "duration": 3}, {"src": "b.webp", "duration": 3}],
             "transitions": [{"index": 2, "type": "cross-fade", "duration": 0.5}]
         }"#;
-        assert!(matches!(
-            Timeline::from_json(oob),
-            Err(TimelineError::TransitionOutOfRange(2, 3, 2))
-        ));
+        // PUSH-111: the out-of-range index is caught during
+        // deserialization now, so `from_json` reports it as
+        // a parse error — same message text, no typed variant.
+        let err = Timeline::from_json(oob).unwrap_err();
+        assert!(
+            matches!(err, TimelineError::Parse(_)),
+            "out-of-range index must be a parse error: {err}"
+        );
+        assert!(
+            err.to_string().contains(
+                "transition 2 joins clip 2 with clip 3, but the timeline has only 2 clips"
+            ),
+            "message names the boundary: {err}"
+        );
         // A transition naming a clip that is not on the
         // timeline is rejected, not silently dropped.
         let unknown = r#"{
@@ -2396,10 +2514,19 @@ mod tests {
             ],
             "transitions": [{"left": "clip-0", "right": "clip-2", "type": "cross-fade", "duration": 0.5}]
         }"#;
-        assert!(matches!(
-            Timeline::from_json(json),
-            Err(TimelineError::AmbiguousTransitionClipId(id)) if id == "clip-0"
-        ));
+        // PUSH-111: the ambiguity is caught during
+        // deserialization now, so `from_json` reports it as
+        // a parse error — same message text, naming the id.
+        let err = Timeline::from_json(json).unwrap_err();
+        assert!(
+            matches!(err, TimelineError::Parse(_)),
+            "ambiguous transition must be a parse error: {err}"
+        );
+        assert!(
+            err.to_string().contains("clip-0")
+                && err.to_string().contains("appears more than once"),
+            "message must name the duplicated id: {err}"
+        );
         // Same duplicate id, but the transition only carries
         // an index: it resolves to the final (renamed) ids,
         // so the file still loads — the index path is never
@@ -2434,5 +2561,135 @@ mod tests {
         let t = Timeline::from_json(no_transition).unwrap();
         assert_eq!(t.clips[0].id, "clip-0");
         assert_eq!(t.clips[1].id, "clip-3");
+    }
+
+    // -- Direct serde deserialization normalizes ids (PUSH-111) --------
+
+    #[test]
+    fn direct_serde_parse_derives_missing_clip_ids() {
+        // PUSH-111: a plain `serde_json::from_str::<Timeline>`
+        // — no `from_json` involved — derives `clip-{n}` for
+        // clips without an id, exactly like `from_json` did.
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [
+                {"src": "a.webp", "duration": 3},
+                {"src": "b.webp", "duration": 3}
+            ]
+        }"#;
+        let t: Timeline = serde_json::from_str(json).unwrap();
+        assert_eq!(t.clips[0].id, "clip-0");
+        assert_eq!(t.clips[1].id, "clip-1");
+    }
+
+    #[test]
+    fn direct_serde_parse_does_not_validate() {
+        // PUSH-111: `Deserialize` normalizes ids but never
+        // validates — an fps of 0 (or empty clips) parses
+        // fine here and is only rejected by `from_json`.
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 0,
+            "clips": [{"src": "a.webp", "duration": 3}]
+        }"#;
+        let t: Timeline = serde_json::from_str(json).unwrap();
+        assert_eq!(t.fps, 0);
+        assert!(matches!(
+            Timeline::from_json(json),
+            Err(TimelineError::BadFps(0))
+        ));
+        let empty = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30, "clips": []
+        }"#;
+        let t: Timeline = serde_json::from_str(empty).unwrap();
+        assert!(t.clips.is_empty());
+        assert!(matches!(
+            Timeline::from_json(empty),
+            Err(TimelineError::EmptyClips)
+        ));
+    }
+
+    #[test]
+    fn direct_serde_parse_renames_duplicate_ids_max_suffix_plus_one() {
+        // PUSH-111: duplicate ids are renamed on any serde
+        // parse, first occurrence keeps its id, and the fresh
+        // id is one past the largest `clip-N` suffix in the
+        // file — with `clip-2` already present the second
+        // `clip-0` becomes `clip-3`, not `clip-1` (the
+        // PUSH-110 lesson, same rule as `from_json`).
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [
+                {"id": "clip-0", "src": "a.webp", "duration": 3},
+                {"id": "clip-0", "src": "b.webp", "duration": 3},
+                {"id": "clip-2", "src": "c.webp", "duration": 3}
+            ]
+        }"#;
+        let t: Timeline = serde_json::from_str(json).unwrap();
+        assert_eq!(t.clips[0].id, "clip-0");
+        assert_eq!(t.clips[1].id, "clip-3");
+        assert_eq!(t.clips[2].id, "clip-2");
+    }
+
+    #[test]
+    fn direct_serde_parse_rejects_ambiguous_transition() {
+        // PUSH-111: a transition naming a duplicated clip id
+        // is rejected by the plain serde parse itself — the
+        // error names the id, before any renaming could
+        // mis-point it.
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [
+                {"id": "clip-0", "src": "a.webp", "duration": 3},
+                {"id": "clip-0", "src": "b.webp", "duration": 3},
+                {"id": "clip-2", "src": "c.webp", "duration": 3}
+            ],
+            "transitions": [{"left": "clip-0", "right": "clip-2", "type": "cross-fade", "duration": 0.5}]
+        }"#;
+        let err = serde_json::from_str::<Timeline>(json).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("clip-0") && msg.contains("appears more than once"),
+            "message must name the duplicated id: {msg}"
+        );
+    }
+
+    #[test]
+    fn direct_serde_parse_resolves_legacy_index_transitions() {
+        // PUSH-111: an index-only transition resolves to the
+        // id pair on a plain serde parse, and the `index` is
+        // cleared — no `from_json` needed.
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [
+                {"src": "a.webp", "duration": 3},
+                {"src": "b.webp", "duration": 3},
+                {"src": "c.webp", "duration": 3}
+            ],
+            "transitions": [{"index": 1, "type": "cross-fade", "duration": 0.5}]
+        }"#;
+        let t: Timeline = serde_json::from_str(json).unwrap();
+        assert_eq!(t.transitions[0].left, "clip-1");
+        assert_eq!(t.transitions[0].right, "clip-2");
+        assert_eq!(t.transitions[0].index, None);
+    }
+
+    #[test]
+    fn direct_serde_parse_duplicate_ids_without_transition_loads_renamed() {
+        // PUSH-111: duplicate ids with no transition naming
+        // them still load on a plain serde parse, renamed by
+        // the PUSH-101 rule — only a transition pointing at
+        // the duplicated id is rejected.
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [
+                {"id": "clip-0", "src": "a.webp", "duration": 3},
+                {"id": "clip-0", "src": "b.webp", "duration": 3},
+                {"id": "clip-2", "src": "c.webp", "duration": 3}
+            ]
+        }"#;
+        let t: Timeline = serde_json::from_str(json).unwrap();
+        assert_eq!(t.clips[0].id, "clip-0");
+        assert_eq!(t.clips[1].id, "clip-3");
+        assert_eq!(t.clips[2].id, "clip-2");
     }
 }
