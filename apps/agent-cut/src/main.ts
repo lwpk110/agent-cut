@@ -158,6 +158,7 @@ import {
   SAMPLE_TIMELINE,
   TRANSITION_TYPES,
   addTransition,
+  clipIdAt,
   clipIndexById,
   defaultClipDuration,
   formatSecs,
@@ -186,6 +187,7 @@ import {
   transitionBetween,
   transitionBoundary,
   validateLocally,
+  validateTransitionDuration,
 } from "./timeline";
 import type {
   IndexReport,
@@ -798,7 +800,9 @@ function renderExtraSummary(): void {
  *  避免打字中途丢焦点。
  *  类型不在下拉框里时（如旧文件里的非法值），多渲染一项原值选项
  *  并选中，值不丢、校验会报错提示。只有一个片段时没有边界，
- *  显示提示。 */
+ *  显示提示。三处时长输入框旁都有 `.field-hint` 提示位（PUSH-103
+ *  即时校验：输入时红框 + 原因、不重建输入行；新建行非法时「＋
+ *  添加转场」按钮禁用）。 */
 function renderTransitions(): void {
   if (!timeline) return;
   const box = el("transition-rows");
@@ -827,6 +831,7 @@ function renderTransitions(): void {
         <select data-add-transition-type="${b}" aria-label="边界 ${b + 1} 新建转场类型">${typeOptions}</select>
         <input type="number" min="0.1" step="0.001" value="${formatSecsNum(def)}"
           data-add-transition-duration="${b}" aria-label="边界 ${b + 1} 新建转场时长（秒）" /> 秒
+        <span class="field-hint"></span>
         <button type="button" data-add-transition="${b}" aria-label="在边界 ${b + 1} 添加转场">＋ 添加转场</button>
       </div>`;
     }
@@ -848,6 +853,7 @@ function renderTransitions(): void {
         <select data-transition-type="${i}" aria-label="转场 ${b + 1} 类型">${unknown}${options}</select>
         <input type="number" min="0.1" step="0.001" value="${formatSecsNum(tr.duration)}"
           data-transition="${i}" aria-label="转场 ${b + 1} 时长（秒）" /> 秒
+        <span class="field-hint"></span>
         <button type="button" data-remove-transition="${b}" aria-label="删除转场 ${b + 1}">删除</button>
       </div>`;
   });
@@ -874,10 +880,81 @@ function renderTransitions(): void {
         <select data-dormant-transition-type data-dormant-left="${esc(tr.left)}" data-dormant-right="${esc(tr.right)}" aria-label="${label}类型">${unknown}${options}</select>
         <input type="number" min="0.1" step="0.001" value="${formatSecsNum(tr.duration)}"
           data-dormant-transition data-dormant-left="${esc(tr.left)}" data-dormant-right="${esc(tr.right)}" aria-label="${label}时长（秒）" /> 秒
+        <span class="field-hint"></span>
         <button type="button" data-remove-dormant-transition data-dormant-left="${esc(tr.left)}" data-dormant-right="${esc(tr.right)}" aria-label="删除${label}">删除</button>
       </div>`;
     });
   box.innerHTML = boundaryRows.join("") + dormantRows.join("");
+  // 重建后按当前输入值刷一次即时校验提示（PUSH-103）：已填非法值
+  // 的行一出现就有红框 + 提示，不用等下一次输入。
+  refreshTransitionDurationHints();
+}
+
+/** 给一个转场时长输入框写即时校验提示（PUSH-103）：非法时红框
+ *  + `aria-invalid` + 同行 `.field-hint` 里写原因，合法时清空。 */
+function setDurationHint(input: HTMLInputElement, err: string | null): void {
+  input.classList.toggle("invalid", err !== null);
+  if (err !== null) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
+  const hint = input.closest(".sub-row")?.querySelector(".field-hint");
+  if (hint) hint.textContent = err ?? "";
+}
+
+/** 刷新三处转场时长输入框的即时校验提示（PUSH-103）：逐行按当前
+ *  输入值算（> 0 且 < 相邻两片中较短一片；休眠行按它连接的两片
+ *  算；新建行按边界两片算），非法时行内即时提示，新建行的
+ *  「＋ 添加转场」按钮同步禁用；合法时提示清空、按钮恢复。只改
+ *  提示位、红框与按钮置灰，不重建输入行、不动焦点。 */
+function refreshTransitionDurationHints(): void {
+  if (!timeline) return;
+  const tl = timeline;
+  const box = document.getElementById("transition-rows");
+  if (!box) return;
+  box.querySelectorAll<HTMLInputElement>("input[data-add-transition-duration]").forEach((input) => {
+    const b = Number(input.dataset.addTransitionDuration);
+    if (!Number.isInteger(b) || !tl.clips[b] || !tl.clips[b + 1]) return;
+    const err = validateTransitionDuration(
+      tl,
+      clipIdAt(tl, b),
+      clipIdAt(tl, b + 1),
+      Number(input.value),
+    );
+    setDurationHint(input, err);
+    const btn = input.closest(".sub-row")?.querySelector<HTMLButtonElement>("[data-add-transition]");
+    if (btn) btn.disabled = err !== null;
+  });
+  box.querySelectorAll<HTMLInputElement>("input[data-transition]").forEach((input) => {
+    const tr = tl.transitions[Number(input.dataset.transition)];
+    if (!tr) return;
+    setDurationHint(input, validateTransitionDuration(tl, tr.left, tr.right, Number(input.value)));
+  });
+  box.querySelectorAll<HTMLInputElement>("input[data-dormant-transition]").forEach((input) => {
+    setDurationHint(
+      input,
+      validateTransitionDuration(
+        tl,
+        input.dataset.dormantLeft ?? "",
+        input.dataset.dormantRight ?? "",
+        Number(input.value),
+      ),
+    );
+  });
+}
+
+/** 找出本次行内编辑里被改成非法的转场时长（PUSH-103）：逐条比对
+ *  改前 / 改后转场，时长变了且新值不满足“> 0 且 < 相邻两片”时
+ *  返回中文原因，否则 null。调用方（`commitPendingEdit`）据此在
+ *  失焦时直接回滚、不发命令——与后端拒绝的回滚模式一致。 */
+function findInvalidChangedTransitionDuration(before: Timeline, after: Timeline): string | null {
+  if (before.transitions.length !== after.transitions.length) return null;
+  for (let i = 0; i < after.transitions.length; i++) {
+    const prev = before.transitions[i];
+    const next = after.transitions[i];
+    if (prev.duration === next.duration) continue;
+    const err = validateTransitionDuration(after, next.left, next.right, next.duration);
+    if (err) return err;
+  }
+  return null;
 }
 
 function updateTotal(): void {
@@ -1194,6 +1271,15 @@ async function commitPendingEdit(): Promise<void> {
   const before = pendingEditSnapshot;
   pendingEditSnapshot = null;
   if (JSON.stringify(before) === JSON.stringify(timeline)) return;
+  // PUSH-103：行内改的转场时长若非法（> 0 且 < 相邻两片），失焦时
+  // 不提交、直接恢复改前值并提示——与后端拒绝的回滚模式一致
+  // （不发命令；浏览器预览与 Tauri 接管都走这里）。
+  const badDuration = findInvalidChangedTransitionDuration(before, timeline);
+  if (badDuration) {
+    showEditRejection(badDuration);
+    applySnapshot(before);
+    return;
+  }
   const commands = diffTimelineCommands(before, timeline);
   if (!coreHistoryReady) {
     pushUndoSnapshot(before);
@@ -3434,9 +3520,15 @@ function wireEvents(): void {
   // 与校验；只更新摘要文字，不重建输入行，避免打字中途丢焦点。
   // 休眠行（PUSH-102）的输入用 left / right id 寻址
   // （data-dormant-transition + data-dormant-left / right）。
+  // 新建行（PUSH-103）的时长输入没有对应的转场，不写时间线，只
+  // 刷即时校验提示、非法时禁用「＋ 添加转场」按钮。
   el("transition-rows").addEventListener("input", (e) => {
     if (!timeline) return;
     const input = e.target as HTMLInputElement;
+    if (input.dataset.addTransitionDuration !== undefined) {
+      refreshTransitionDurationHints();
+      return;
+    }
     if (input.dataset.dormantTransition !== undefined) {
       const tr = transitionBetween(
         timeline,
@@ -3450,6 +3542,7 @@ function wireEvents(): void {
       renderTrack();
       renderExtraSummary();
       scheduleValidation();
+      refreshTransitionDurationHints();
       return;
     }
     const idx = Number(input.dataset.transition);
@@ -3460,6 +3553,7 @@ function wireEvents(): void {
     renderTrack();
     renderExtraSummary();
     scheduleValidation();
+    refreshTransitionDurationHints();
   });
 
   // 片段轨道选择（事件委托）：下拉框改轨道是离散操作，发

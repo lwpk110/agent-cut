@@ -196,6 +196,7 @@
   在加载卡状态行、不改时间线）；浏览器预览下走 `timeline.ts` 的
   `addTransition` / `removeTransition` 同规则镜像（本地降级时先
   在快照副本上探一次，探通了再压栈、真改，失败的操作不进撤销栈）。
+  三处时长输入框自 PUSH-103 起有即时范围校验（见下）。
 - 按 id 对改 / 删转场（PUSH-102）：`set_transition_duration_by_ids
   {left, right, duration}`、`set_transition_type_by_ids{left, right,
   type}`、`remove_transition_by_ids{left, right}`——只认片段 id 对、
@@ -211,6 +212,16 @@
   `timeline.ts` 的 `setTransitionTypeByIds` /
   `removeTransitionByIds` 同规则镜像（先在快照副本上探一次），
   改时长走行内输入 + 差量提交（有 core 时发 by-ids 命令）。
+- 转场时长即时校验（PUSH-103）：三处时长输入框（已有转场边界行、
+  新建行、休眠行）输入时立即校验——时长须 > 0 且短于相邻两片中
+  较短一片（休眠行按它连接的两片算），非法时输入框红框 +
+  `aria-invalid` + 同行 `.field-hint` 写中文原因，不重建输入行、
+  不丢打字焦点；新建行非法时「＋ 添加转场」按钮同步禁用；已有
+  转场行 / 休眠行非法值失焦时不提交、恢复改前值并提示（与后端
+  拒绝的回滚模式一致）。校验逻辑是 `timeline.ts` 的纯函数
+  `validateTransitionDuration`（与后端 `validate` 的时长规则同源，
+  `addTransition` / `setTransitionDurationByIds` 也共用它）；真正
+  提交仍走后端 `validate` / 本地镜像，后端规则不动。
 - 同一标题轨上相邻两张标题卡先链后 xfade（PUSH-81）；纯文字标题卡
   打断卡片链。
 

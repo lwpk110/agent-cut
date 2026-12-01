@@ -86,6 +86,13 @@
 //     removeTransitionByIds 改时长 / 类型 / 删除；未知 id 与非法
 //     时长拒绝、时间线不动；删一条后其余原样不动；移回相邻后
 //     改过的值仍在、恢复生效。
+// 50. 转场时长即时校验（PUSH-103）：纯函数
+//     validateTransitionDuration——合法（> 0 且短于两片中较短一
+//     片）返回 null，0 / 负数 / 等于或长于较短一片 / 非数字返回
+//     中文原因，未知 id 返回“没有连接片段”；休眠对按它连接的两
+//     片算（与 addTransition / setTransitionDurationByIds 同规则）。
+//     行内提示、按钮禁用与失焦回滚是 main.ts 的 DOM 行为，见
+//     e2e/interaction.mjs 第 32 项。
 
 import assert from "node:assert/strict";
 import {
@@ -116,6 +123,7 @@ import {
   trackWindows,
   transitionBoundary,
   validateLocally,
+  validateTransitionDuration,
 } from "../src/timeline.ts";
 
 let passed = 0;
@@ -1331,4 +1339,52 @@ check("休眠转场按 id 对改 / 删：改时长 / 类型、删除后其余不
   assert.equal(validateLocally(t).ok, true);
 });
 
-console.log(`\n${passed}/49 timeline-format assertions passed`);
+check("转场时长即时校验：合法返回 null，非法与未知 id 返回中文原因", () => {
+  // 三片 [a 4 秒, b 2 秒, c 3 秒]、转场 a→b 0.5、b→c 0.5；
+  // a→b 的上限是较短一片 b 的 2 秒，b→c 的上限同样是 2 秒。
+  const t = parseTimeline({
+    title: "duration-hint",
+    aspect: "9:16",
+    fps: 30,
+    clips: [
+      { src: "a.webp", duration: 4 },
+      { src: "b.webp", duration: 2 },
+      { src: "c.webp", duration: 3 },
+    ],
+    transitions: [
+      { index: 0, type: "cross-fade", duration: 0.5 },
+      { index: 1, type: "cross-fade", duration: 0.5 },
+    ],
+    bgm: null,
+    subtitles: [],
+  });
+  // 合法：0.5 与 1.9（短于较短一片 2 秒）都返回 null。
+  assert.equal(validateTransitionDuration(t, "clip-0", "clip-1", 0.5), null);
+  assert.equal(validateTransitionDuration(t, "clip-0", "clip-1", 1.9), null);
+  assert.equal(validateTransitionDuration(t, "clip-1", "clip-2", 1.9), null);
+  // 非法：0、负数、等于较短一片（2 秒）、长于较短一片、非数字。
+  assert.match(validateTransitionDuration(t, "clip-0", "clip-1", 0), /大于 0/);
+  assert.match(validateTransitionDuration(t, "clip-0", "clip-1", -1), /大于 0/);
+  assert.match(validateTransitionDuration(t, "clip-0", "clip-1", 2), /小于相邻片段/);
+  assert.match(validateTransitionDuration(t, "clip-0", "clip-1", 3), /小于相邻片段/);
+  assert.match(validateTransitionDuration(t, "clip-0", "clip-1", Number.NaN), /大于 0/);
+  // 未知 id：没有连接片段。
+  assert.match(validateTransitionDuration(t, "clip-9", "clip-1", 1), /没有连接片段/);
+  assert.match(validateTransitionDuration(t, "clip-0", "nope", 1), /没有连接片段/);
+  // 休眠对按它连接的两片算：把 b 移到末尾成 [a, c, b]，a→b 与
+  // b→c 都休眠，校验仍按 a 4 秒 / b 2 秒算（2 秒非法、1.9 合法）。
+  const [b] = t.clips.splice(1, 1);
+  t.clips.push(b);
+  assert.deepEqual(
+    t.transitions.map((tr) => transitionBoundary(t, tr)),
+    [undefined, undefined],
+  );
+  assert.match(validateTransitionDuration(t, "clip-0", "clip-1", 2), /小于相邻片段/);
+  assert.equal(validateTransitionDuration(t, "clip-0", "clip-1", 1.9), null);
+  // 共用的镜像仍同规则：addTransition 与 setTransitionDurationByIds
+  // 的非法时长拒绝文案与即时校验一致。
+  assert.match(addTransition(t, 0, 3, "cross-fade"), /小于相邻片段/);
+  assert.match(setTransitionDurationByIds(t, "clip-1", "clip-2", 0), /大于 0/);
+});
+
+console.log(`\n${passed}/50 timeline-format assertions passed`);

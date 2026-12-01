@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 三十件事：
+// 三十二件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -126,16 +126,24 @@
 //     撤销回到 11 秒、重做回到 10.5 秒（放在最后）。
 // 30. 新建转场自选时长 / 类型（PUSH-99）：接第 29 项的 10.5 秒
 //     状态；再删第 2 条转场后总时长 11 秒，空边界行有时长输入与
-//     类型下拉框；时长填 3 秒点添加被拒绝、总时长仍 11 秒；改填
-//     1 秒、类型选淡入黑场再点添加，总时长 11 → 10 秒、转场数
-//     回到 3、类型是淡入黑场；撤销回到 11 秒、重做回到 10 秒
-//     （放在最后）。
+//     类型下拉框；时长填 3 秒即时提示、添加按钮禁用且点按无效
+//     （PUSH-103；旧行为点添加被后端拒绝已被按钮禁用取代）、总
+//     时长仍 11 秒；改填 1 秒、类型选淡入黑场再点添加，总时长
+//     11 → 10 秒、转场数回到 3、类型是淡入黑场；撤销回到 11 秒、
+//     重做回到 10 秒（放在最后）。
 // 31. 休眠转场在转场区可编辑可删（PUSH-102）：接第 30 项的 10 秒
 //     状态；把第 2 个片段下移成 [a, c, b, d]，三条转场都休眠、
 //     总时长 10 → 12 秒，转场区出现 3 行“休眠转场”；改第 1 行
 //     休眠转场类型为淡入白场，摘要同步、总时长仍 12 秒；点第 1
 //     行休眠转场的「删除」，转场数 3 → 2、总时长仍 12 秒；撤销
 //     回到 3 个转场（放在最后）。
+// 32. 转场时长即时校验（PUSH-103）：重载示例时间线；已有转场行
+//     输 3 秒即时红框 + 行内提示，改回 0.5 秒后提示清空，再输
+//     3 秒后失焦不提交、恢复 0.5 秒并提示被拒绝；删第 2 条转场
+//     后新建行输 3 秒提示出现、添加按钮禁用且点按无效，改回
+//     0.5 秒后按钮恢复、点添加回到 10.5 秒；把第 2 个片段下移
+//     成 [a, c, b, d]，首行休眠时长输 99 秒即时提示，失焦后恢
+//     复 0.5 秒并提示被拒绝、总时长仍 12 秒（放在最后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -1988,22 +1996,27 @@ async function main() {
       'select[data-add-transition-type="1"]',
       (e) => e.value,
     );
-    // 非法时长先被拒绝：填 3 秒点添加，提示原因、总时长仍 11 秒。
+    // 非法时长先被拦在按钮上（PUSH-103：填 3 秒即时提示、添加按钮
+    // 禁用，点按无事发生；旧行为“点添加被后端拒绝”已被按钮禁用取代）。
     await setNewTransitionDuration("3");
+    const newHintAfterBad30 = await page.$eval(
+      'input[data-add-transition-duration="1"]',
+      (input) => input.closest(".sub-row")?.querySelector(".field-hint")?.textContent ?? "",
+    );
+    const addBtnDisabled30 = await page.$eval('[data-add-transition="1"]', (b) => b.disabled);
     await page.click('[data-add-transition="1"]');
     await sleep(500);
-    const loadMsgAfterBadAdd = await page.$eval("#load-msg", (e) => e.textContent);
     const totalAfterBadAdd = await page.$eval("#total-duration", (e) => e.textContent);
     const addBtnAfterBadAdd = await page.$('[data-add-transition="1"]');
     record(
-      "新建转场自选时长：时长填 3 秒点添加被拒绝、总时长仍 11 秒",
+      "新建转场自选时长：时长填 3 秒即时提示、添加按钮禁用且点按无效、总时长仍 11 秒",
       newDurationDefault === "0.5" &&
         newTypeDefault === "cross-fade" &&
-        loadMsgAfterBadAdd.includes("被拒绝") &&
-        loadMsgAfterBadAdd.includes("小于相邻片段") &&
+        newHintAfterBad30.includes("小于相邻片段") &&
+        addBtnDisabled30 &&
         totalAfterBadAdd === "11 秒" &&
         addBtnAfterBadAdd !== null,
-      `新建行默认时长 ${newDurationDefault}、默认类型 ${newTypeDefault}；非法添加后提示：“${loadMsgAfterBadAdd}”，总时长 ${totalAfterBadAdd}，添加按钮仍在`,
+      `新建行默认时长 ${newDurationDefault}、默认类型 ${newTypeDefault}；非法时提示“${newHintAfterBad30}”、按钮禁用 ${addBtnDisabled30}、点按后总时长 ${totalAfterBadAdd}，添加按钮仍在`,
     );
     // 自选 1 秒淡入黑场：总时长 11 → 10 秒、转场数回到 3。
     await setNewTransitionDuration("1");
@@ -2099,6 +2112,190 @@ async function main() {
         totalAfterDormantDel === "12 秒" &&
         totalAfterDormantUndo === "12 秒",
       `删除后休眠行 ${dormantRowsAfterDel31.length} 行、总时长 ${totalAfterDormantDel}；撤销后总时长 ${totalAfterDormantUndo}`,
+    );
+
+    // 32. 转场时长即时校验（PUSH-103）：重载示例时间线（4 片各 3 秒、
+    //     3 条 0.5 秒转场、总时长 10.5 秒）。已有转场行：输 3 秒
+    //     （不短于 3 秒的片段）即时红框 + 行内提示，改回 0.5 秒
+    //     后提示清空；再输 3 秒后失焦，不提交、恢复 0.5 秒并提示
+    //     被拒绝。新建行：删第 2 条转场后空边界出现新建行，输 3 秒
+    //     时提示出现、「＋ 添加转场」禁用且点按无事发生，改回 0.5
+    //     秒后按钮恢复、点添加回到 10.5 秒。休眠行：把第 2 个片段
+    //     下移成 [a, c, b, d]，三条转场都休眠，首行休眠时长输 99
+    //     秒即时提示，失焦后恢复 0.5 秒并提示被拒绝。
+    const setDurationInput32 = (selector, value) =>
+      page.$eval(
+        selector,
+        (input, v) => {
+          const setter = Object.getOwnPropertyDescriptor(
+            window.HTMLInputElement.prototype,
+            "value",
+          ).set;
+          setter.call(input, v);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        },
+        value,
+      );
+    const durationHintState32 = (selector) =>
+      page.$eval(selector, (input) => {
+        const hint = input.closest(".sub-row")?.querySelector(".field-hint");
+        return {
+          value: input.value,
+          invalid: input.classList.contains("invalid"),
+          ariaInvalid: input.getAttribute("aria-invalid"),
+          hint: hint?.textContent ?? "",
+        };
+      });
+    // 失焦提交：这台 Firefox 上程序改值后 blur() 不触发 change
+    // （实测 change 计数为 0），按既有 hex 测试同一模式显式派发
+    // change 事件模拟失焦提交；真人打字改值后失焦时浏览器自会
+    // 触发 change，不受影响。
+    const blurDurationInput32 = (selector) =>
+      page.$eval(selector, (input) => {
+        input.blur();
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    const hintHasRule32 = (sel) =>
+      document
+        .querySelector(sel)
+        ?.closest(".sub-row")
+        ?.querySelector(".field-hint")
+        ?.textContent?.includes("小于相邻片段");
+
+    await page.click("#sample-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    // A. 已有转场行即时提示：输 3 秒 → 红框 + 行内提示；改回 0.5 秒 → 提示清空。
+    const boundaryInput32 = 'input[data-transition="0"]';
+    const boundaryInputEl32 = await page.$(boundaryInput32);
+    await boundaryInputEl32.scrollIntoView();
+    await page.click(boundaryInput32);
+    await setDurationInput32(boundaryInput32, "3");
+    await page.waitForFunction(hintHasRule32, { timeout: 5000 }, boundaryInput32);
+    const badState32 = await durationHintState32(boundaryInput32);
+    await setDurationInput32(boundaryInput32, "0.5");
+    await page.waitForFunction(
+      (sel) =>
+        document.querySelector(sel)?.closest(".sub-row")?.querySelector(".field-hint")
+          ?.textContent === "" && !document.querySelector(sel)?.classList.contains("invalid"),
+      { timeout: 5000 },
+      boundaryInput32,
+    );
+    const okState32 = await durationHintState32(boundaryInput32);
+    record(
+      "转场时长即时校验：已有转场行输 3 秒即时红框 + 提示，改回 0.5 秒后提示清空",
+      badState32.invalid &&
+        badState32.ariaInvalid === "true" &&
+        badState32.hint.includes("小于相邻片段") &&
+        okState32.hint === "" &&
+        !okState32.invalid &&
+        okState32.ariaInvalid === null,
+      `非法时红框 ${badState32.invalid}、aria-invalid ${badState32.ariaInvalid}、提示“${badState32.hint}”；合法时提示“${okState32.hint}”、红框 ${okState32.invalid}`,
+    );
+    // B. 已有转场行失焦回滚：再输 3 秒后失焦，不提交、恢复 0.5 秒、提示被拒绝，总时长仍 10.5 秒。
+    await setDurationInput32(boundaryInput32, "3");
+    await blurDurationInput32(boundaryInput32);
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#load-msg")?.textContent?.includes("操作被拒绝") &&
+        document.querySelector('input[data-transition="0"]')?.value === "0.5",
+      { timeout: 5000 },
+    );
+    const loadMsgAfterBlur32 = await page.$eval("#load-msg", (e) => e.textContent);
+    const totalAfterBlur32 = await page.$eval("#total-duration", (e) => e.textContent);
+    const rolledBack32 = await durationHintState32(boundaryInput32);
+    record(
+      "转场时长即时校验：已有转场行非法值失焦后不提交、恢复 0.5 秒并提示被拒绝",
+      loadMsgAfterBlur32.includes("操作被拒绝") &&
+        rolledBack32.value === "0.5" &&
+        rolledBack32.hint === "" &&
+        totalAfterBlur32 === "10.5 秒",
+      `提示“${loadMsgAfterBlur32}”，输入值回到 ${rolledBack32.value}，总时长 ${totalAfterBlur32}`,
+    );
+    // C. 新建行即时校验：删第 2 条转场，总时长 10.5 → 11 秒，空边界
+    //     出现新建行；时长输 3 秒 → 提示出现、「＋ 添加转场」禁用，
+    //     点按无事发生；改回 0.5 秒 → 按钮恢复，点添加回到 10.5 秒。
+    await page.click('[data-remove-transition="1"]');
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "11 秒",
+      { timeout: 5000 },
+    );
+    const newInput32 = 'input[data-add-transition-duration="1"]';
+    const newInputEl32 = await page.$(newInput32);
+    await newInputEl32.scrollIntoView();
+    await page.click(newInput32);
+    await setDurationInput32(newInput32, "3");
+    await page.waitForFunction(hintHasRule32, { timeout: 5000 }, newInput32);
+    const newBadState32 = await durationHintState32(newInput32);
+    const addBtnDisabled32 = await page.$eval('[data-add-transition="1"]', (b) => b.disabled);
+    await page.click('[data-add-transition="1"]');
+    const totalAfterDisabledAdd32 = await page.$eval("#total-duration", (e) => e.textContent);
+    const metaAfterDisabledAdd32 = await page.$eval("#meta-summary", (e) => e.textContent);
+    await setDurationInput32(newInput32, "0.5");
+    await page.waitForFunction(
+      (sel) => !document.querySelector(sel)?.disabled,
+      { timeout: 5000 },
+      '[data-add-transition="1"]',
+    );
+    const addBtnEnabled32 = await page.$eval('[data-add-transition="1"]', (b) => !b.disabled);
+    const newOkState32 = await durationHintState32(newInput32);
+    await page.click('[data-add-transition="1"]');
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    const metaAfterAdd32 = await page.$eval("#meta-summary", (e) => e.textContent);
+    record(
+      "转场时长即时校验：新建行输 3 秒提示出现、添加按钮禁用且点按无效；改回 0.5 秒后按钮恢复、点添加回到 10.5 秒",
+      newBadState32.hint.includes("小于相邻片段") &&
+        newBadState32.invalid &&
+        addBtnDisabled32 &&
+        totalAfterDisabledAdd32 === "11 秒" &&
+        metaAfterDisabledAdd32.includes("2 个转场") &&
+        addBtnEnabled32 &&
+        newOkState32.hint === "" &&
+        metaAfterAdd32.includes("3 个转场"),
+      `非法时提示“${newBadState32.hint}”、按钮禁用 ${addBtnDisabled32}、点按后总时长仍 ${totalAfterDisabledAdd32}；合法时按钮恢复 ${addBtnEnabled32}、添加后信息区“${metaAfterAdd32}”`,
+    );
+    // D. 休眠行即时校验：把第 2 个片段下移成 [a, c, b, d]，三条转场
+    //     都休眠、总时长 10.5 → 12 秒；首行休眠时长输 99 秒 → 即时
+    //     提示，失焦后恢复 0.5 秒并提示被拒绝、总时长仍 12 秒。
+    await page.click('[data-move-clip="1"][data-dir="1"]');
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "12 秒",
+      { timeout: 5000 },
+    );
+    const dormantRows32 = await page.$$eval("#transition-rows .sub-row", (els) =>
+      els.map((e) => e.textContent).filter((t) => t.includes("休眠转场")),
+    );
+    const dormantInput32 = "input[data-dormant-transition]";
+    const dormantInputEl32 = await page.$(dormantInput32);
+    await dormantInputEl32.scrollIntoView();
+    await page.click(dormantInput32);
+    await setDurationInput32(dormantInput32, "99");
+    await page.waitForFunction(hintHasRule32, { timeout: 5000 }, dormantInput32);
+    const dormantBadState32 = await durationHintState32(dormantInput32);
+    await blurDurationInput32(dormantInput32);
+    await page.waitForFunction(
+      (sel) =>
+        document.querySelector("#load-msg")?.textContent?.includes("操作被拒绝") &&
+        document.querySelector(sel)?.value === "0.5",
+      { timeout: 5000 },
+      dormantInput32,
+    );
+    const dormantRolledBack32 = await durationHintState32(dormantInput32);
+    const totalAfterDormantBlur32 = await page.$eval("#total-duration", (e) => e.textContent);
+    record(
+      "转场时长即时校验：休眠行输 99 秒即时提示，失焦后恢复 0.5 秒并提示被拒绝、总时长仍 12 秒",
+      dormantRows32.length === 3 &&
+        dormantBadState32.hint.includes("小于相邻片段") &&
+        dormantBadState32.invalid &&
+        dormantRolledBack32.value === "0.5" &&
+        dormantRolledBack32.hint === "" &&
+        totalAfterDormantBlur32 === "12 秒",
+      `休眠行 ${dormantRows32.length} 行；非法时提示“${dormantBadState32.hint}”；失焦后值回到 ${dormantRolledBack32.value}，总时长 ${totalAfterDormantBlur32}`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});

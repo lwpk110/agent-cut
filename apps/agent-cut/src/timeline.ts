@@ -321,6 +321,33 @@ export function followTransitionsOnSplit(t: Timeline, index: number, secondId: s
   if (tr) tr.left = secondId;
 }
 
+/** 转场时长即时校验（PUSH-103，后端 `validate` 时长规则的前端
+ *  镜像）：duration 必须 > 0 且短于它连接的两片中较短一片；非法
+ *  时返回中文原因，合法返回 null。只服务前端即时提示与失焦回滚；
+ *  真正提交仍走后端 validate / 本地镜像（`addTransition` /
+ *  `setTransitionDurationByIds` 也共用它，规则只有一份）。 */
+export function validateTransitionDuration(
+  t: Timeline,
+  left: string,
+  right: string,
+  duration: number,
+): string | null {
+  const li = clipIndexById(t, left);
+  const ri = clipIndexById(t, right);
+  if (li === undefined || ri === undefined) {
+    return `没有连接片段 ${left} → ${right} 的转场`;
+  }
+  if (
+    !Number.isFinite(duration) ||
+    !(duration > 0) ||
+    duration >= t.clips[li].duration ||
+    duration >= t.clips[ri].duration
+  ) {
+    return `转场时长必须大于 0 且小于相邻片段时长`;
+  }
+  return null;
+}
+
 /** 在边界 `index` 上加一条转场（PUSH-98，后端 `AddTransition`
  *  的前端镜像，只服务 Tauri 不可用的本地降级）：合法时写入并
  *  返回 null；非法时不改时间线、返回中文原因。合法条件：边界
@@ -348,8 +375,14 @@ export function addTransition(
   if (!isValidTransitionType(type)) {
     return `转场类型 ${type} 非法`;
   }
-  if (!(duration > 0) || duration >= left.duration || duration >= right.duration) {
-    return `转场时长必须大于 0 且小于相邻片段时长`;
+  const durationErr = validateTransitionDuration(
+    t,
+    clipIdAt(t, index),
+    clipIdAt(t, index + 1),
+    duration,
+  );
+  if (durationErr) {
+    return durationErr;
   }
   t.transitions.push({ left: clipIdAt(t, index), right: clipIdAt(t, index + 1), type, duration });
   // 按左片段当前位置排序（与后端 AddTransition 同规则），休眠
@@ -396,13 +429,9 @@ export function setTransitionDurationByIds(
   if (!tr) {
     return `没有连接片段 ${left} → ${right} 的转场`;
   }
-  const li = clipIndexById(t, left);
-  const ri = clipIndexById(t, right);
-  if (li === undefined || ri === undefined) {
-    return `没有连接片段 ${left} → ${right} 的转场`;
-  }
-  if (!(duration > 0) || duration >= t.clips[li].duration || duration >= t.clips[ri].duration) {
-    return `转场时长必须大于 0 且小于相邻片段时长`;
+  const durationErr = validateTransitionDuration(t, left, right, duration);
+  if (durationErr) {
+    return durationErr;
   }
   tr.duration = duration;
   return null;
