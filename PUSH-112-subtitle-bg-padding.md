@@ -1,8 +1,8 @@
 # PUSH-112 — 字幕底框加 12px 内边距
 
 - 时间：2026-12-01 23:26 轮
-- 提交：650fd9e2（功能提交）+ eed225ff（清单同步提交）+ （发版结论补充提交）。
-- 发版：v0.1.0-dev 已重打到 eed225ff（tag 已验证；旧 Release id 464935928 与 tag 已删）；Release run 46683748147 completed SUCCESS（attempt 1，5 个 job 全 success，含 Build Android APK，约 15 分钟跑完）；CI run 46683230292（650fd9e2）、46683662798（eed225ff）均 completed SUCCESS；新 Release id 465020138，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-02 00:07 核查）。仓库共 219 个提交（分页 recount：100 + 100 + 19，含清单同步提交）。
+- 提交：650fd9e2（功能提交）+ eed225ff（清单同步提交）+ 83c9f7ac（发版结论补充提交）。
+- 发版：v0.1.0-dev 已重打到 eed225ff（tag 已验证；旧 Release id 464935928 与 tag 已删）；Release run 46683748147 completed SUCCESS（attempt 1，5 个 job 全 success，含 Build Android APK，约 15 分钟跑完）；CI run 46683230292（650fd9e2）、46683662798（eed225ff）均 completed SUCCESS；新 Release id 465020138，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-02 00:07 核查）。仓库共 219 个提交（分页 recount：100 + 100 + 19，含清单同步提交；补充提交后 220，勘误提交后 221）。
 
 ## 背景
 
