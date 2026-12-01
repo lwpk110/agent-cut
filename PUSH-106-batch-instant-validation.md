@@ -1,8 +1,8 @@
 # PUSH-106 — 批量输入框即时校验
 
 - 时间：2026-12-01 17:26 轮
-- 提交：ed4331ed（功能提交）+ e84a51e6（清单同步提交）+ 9b02760d（发版结论补充提交）+ 勘误（如有，补齐用）。
-- 发版：v0.1.0-dev 已重打到 e84a51e6（tag 已验证；旧 Release id 464485021 与 tag 已删）；Release run 46617886337 completed SUCCESS（5 个 job 全 success，含 Build Android APK，约 15 分钟跑完）；CI run 46617858604（e84a51e6）、46617694109（ed4331ed）均 completed SUCCESS；新 Release id 464550956，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 17:50 核查）。仓库共 196 个提交（分页 recount：100 + 96，含清单同步提交；补充与勘误提交待后续）。
+- 提交：ed4331ed（功能提交）+ e84a51e6（清单同步提交）+ 9b02760d（发版结论补充提交）+ c72d768f（清单勘误提交，补补充提交 SHA）。
+- 发版：v0.1.0-dev 已重打到 e84a51e6（tag 已验证；旧 Release id 464485021 与 tag 已删）；Release run 46617886337 completed SUCCESS（5 个 job 全 success，含 Build Android APK，约 15 分钟跑完）；CI run 46617858604（e84a51e6）、46617694109（ed4331ed）均 completed SUCCESS；新 Release id 464550956，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 17:50 核查）。仓库共 199 个提交（分页 recount：100 + 99，含本勘误提交）。
 - 目标：修掉 PUSH-105 清单记下的“批量改时长 / 批量平移字幕等批量
   输入框的即时校验不在本轮范围”——即时校验从行内输入框扩展到
   批量条的三个输入框（批量改时长、按比例缩放、字幕批量平移），与
