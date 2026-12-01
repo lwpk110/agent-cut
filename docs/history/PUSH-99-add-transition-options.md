@@ -1,8 +1,8 @@
 # PUSH-99 — 新建转场时可自选时长与类型
 
 - 时间：2026-12-01 09:26 轮
-- 提交：84df7ed2（功能提交）+（清单同步提交）。
-- 发版：v0.1.0-dev 重打到（清单同步提交）（tag 待验证）；Release run（待核查）；CI run（待核查）；发版链待闭合。
+- 提交：84df7ed2（功能提交）+ 26381ece（清单同步提交）。
+- 发版：v0.1.0-dev 已重打到 26381ece（tag 已验证；旧 Release id 464142070 与 tag 已删）；Release run 46555043814 completed SUCCESS（5 个 job 全 success，含 Build Android APK，约 16 分钟跑完）；CI run 46554929935（26381ece）、46554872389（84df7ed2）均 completed SUCCESS；新 Release id 464168788，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 09:55 核查）。仓库共 171 个提交（分页 recount：100 + 71，含本补充提交）。
 - 目标：修掉 PUSH-98 记下的已知限制——新建转场默认时长取
   min（0.5 秒，较短一片的一半），不可在新建时自选时长。空边界
   行在「＋ 添加转场」按钮旁加时长输入框 + 类型下拉框，点添加时

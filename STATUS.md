@@ -3,8 +3,8 @@
 ## 当前状态（截至 PUSH-99，2026-12-01 09:26 CST）
 
 - 项目：Rust 核心 + 无框架 TypeScript 前端 + Tauri 2 打包五端的 Agent
-  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，170 个提交
-  （本轮 2 个提交后：功能提交 + 清单同步提交；发版结论补充提交待推），
+  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，171 个提交
+  （本轮 3 个提交后：功能提交 + 清单同步提交 + 发版结论补充提交），
   默认分支 main，dev 预发布 `v0.1.0-dev` 覆盖重打。
 - 进度：P1-3 收尾 15 项全部落地（PUSH-78~86 的 9 项：叠加轨 xfade、
   音频混音、标题卡、标题轨 xfade、自由落点 `start`、主轨空隙渲染、
@@ -31,7 +31,10 @@
 - 门禁（本轮已重跑）：core 178/178、MCP 28 单元 + 1 stdio、Tauri
   19/19、clippy 干净；`cargo fmt` 通过；
   前端断言 46/46、e2e 45/45；
-  发版链本轮重打待核查。
+  发版链已闭合：Release run 46555043814 completed SUCCESS（5 个 job 全
+  success，含 Build Android APK）；CI run 46554929935（26381ece）、
+  46554872389（84df7ed2）均 completed SUCCESS；新 Release id 464168788，
+  15 个资产（含 arm64-debug APK + latest.json）。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
   主轨行时才落主轨）；② Concat 计划 P0 的后续（等用户决定自动换轨后
   再排）；③ 稳定 Clip id 方案第一步：给 Clip 加稳定 id 字段（只加字段、
