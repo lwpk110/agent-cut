@@ -162,9 +162,6 @@ import {
   formatSecs,
   formatSecsNum,
   formatSecsShort,
-  followTransitionsOnDuplicate,
-  followTransitionsOnMove,
-  followTransitionsOnMoveToTrack,
   followTransitionsOnRemove,
   followTransitionsOnSplit,
   isValidGapColor,
@@ -183,6 +180,7 @@ import {
   trackLabel,
   trackWindows,
   transitionAt,
+  transitionBoundary,
   validateLocally,
 } from "./timeline";
 import type {
@@ -770,9 +768,18 @@ function renderMeta(): void {
  *  时只更新这一行，不重建转场输入行，避免打字中途丢焦点。 */
 function renderExtraSummary(): void {
   if (!timeline) return;
+  // 闭包里拿不到上面的非空收窄，先取一份局部引用。
+  const tl = timeline;
   el("extra-summary").textContent =
-    timeline.transitions.length > 0
-      ? `转场：${timeline.transitions.map((t) => `${t.index + 1}. ${t.type} ${formatSecsShort(t.duration)}`).join("； ")}`
+    tl.transitions.length > 0
+      ? `转场：${tl.transitions
+          .map((t) => {
+            // PUSH-101：转场按 id 对认，边界现算；休眠的对没有边
+            // 界，标“休眠”。
+            const b = transitionBoundary(tl, t);
+            return `${b !== undefined ? `${b + 1}. ` : "休眠 "}${t.type} ${formatSecsShort(t.duration)}`;
+          })
+          .join("； ")}`
       : "无转场";
 }
 
@@ -825,14 +832,15 @@ function renderTransitions(): void {
         ? `<option value="${esc(tr.type)}" selected>未知类型：${esc(tr.type)}</option>`
         : "";
     // 行号 i 只是 DOM 行的序号（data-transition-* 传它）；显示的
-    // “转场 N（片段 a → b）”按稀疏边界 tr.index 算，后端命令也
-    // 按 tr.index 发（PUSH-96）；删除按边界发 remove_transition。
+    // “转场 N（片段 a → b）”与后端命令都按当前边界 b 算（PUSH-101：
+    // 边界由 id 对现算，不再是存下来的序号）；删除按边界发
+    // remove_transition。
     return `<div class="sub-row">
-        <span>转场 ${tr.index + 1}（片段 ${tr.index + 1} → ${tr.index + 2}）</span>
-        <select data-transition-type="${i}" aria-label="转场 ${tr.index + 1} 类型">${unknown}${options}</select>
+        <span>转场 ${b + 1}（片段 ${b + 1} → ${b + 2}）</span>
+        <select data-transition-type="${i}" aria-label="转场 ${b + 1} 类型">${unknown}${options}</select>
         <input type="number" min="0.1" step="0.001" value="${formatSecsNum(tr.duration)}"
-          data-transition="${i}" aria-label="转场 ${tr.index + 1} 时长（秒）" /> 秒
-        <button type="button" data-remove-transition="${tr.index}" aria-label="删除转场 ${tr.index + 1}">删除</button>
+          data-transition="${i}" aria-label="转场 ${b + 1} 时长（秒）" /> 秒
+        <button type="button" data-remove-transition="${b}" aria-label="删除转场 ${b + 1}">删除</button>
       </div>`;
   }).join("");
 }
@@ -1086,13 +1094,16 @@ function diffTimelineCommands(before: Timeline, after: Timeline): unknown[] | nu
   });
   before.transitions.forEach((tr, i) => {
     const next = after.transitions[i];
-    // 发给后端的 index 是稀疏边界 tr.index，不是数组位置
-    // （PUSH-96；行内输入一次只改一个字段，数组顺序不变）。
+    // 发给后端的 index 是该对在改后时间线里的当前边界
+    // （PUSH-101：由 id 对现算；休眠的对没有边界，行内输入也改
+    // 不到它，这里直接跳过）。
+    const boundary = transitionBoundary(after, tr);
+    if (boundary === undefined) return;
     if (tr.duration !== next.duration) {
-      commands.push({ op: "set_transition_duration", index: tr.index, duration: next.duration });
+      commands.push({ op: "set_transition_duration", index: boundary, duration: next.duration });
     }
     if (tr.type !== next.type) {
-      commands.push({ op: "set_transition_type", index: tr.index, type: next.type });
+      commands.push({ op: "set_transition_type", index: boundary, type: next.type });
     }
   });
   before.subtitles.forEach((sub, i) => {
@@ -1404,8 +1415,8 @@ function renderTrack(): void {
 
 /** 把第 index（0 起）个片段移到轨道 trackId：
  *  Tauri 应用内发 move_clip_to_track 命令走后端 History（可撤销；
- *  PUSH-97 起换轨会丢弃涉及该片段的两条边界，不再拒绝）；
- *  浏览器预览下走本地快照栈，按同一跟随规则丢弃相邻转场。
+ *  PUSH-101 起换轨不丢弃转场，涉及该片段的对休眠、移回同轨恢复）；
+ *  浏览器预览下走本地快照栈，同样什么都不用做。
  *  移到当前轨道是无操作。 */
 async function moveClipToTrack(index: number, trackId: string): Promise<void> {
   if (!timeline) return;
@@ -1431,10 +1442,9 @@ async function moveClipToTrack(index: number, trackId: string): Promise<void> {
     renderTrack();
     return;
   }
-  // 本地降级按后端同规则（PUSH-97）：换轨丢弃涉及该片段的
-  // 两条边界（换轨后成跨轨转场），其余不动；不再拦住移动。
+  // 本地降级按后端同规则（PUSH-101）：换轨什么都不用做——转场
+  // 按 id 对自动跟随，涉及该片段的对休眠、移回即恢复；不再拦住移动。
   pushUndo();
-  followTransitionsOnMoveToTrack(t, index);
   clip.track = trackId;
   renderClips();
   renderMeta();
@@ -2142,8 +2152,8 @@ async function removeClipFromTimeline(index: number): Promise<void> {
   }
   pushUndo();
   stopPreview();
-  // 本地降级按后端同规则（PUSH-97）：删片段时涉及它的两条
-  // 转场边界丢弃、其余平移，与后端返回的状态一致。
+  // 本地降级按后端同规则（PUSH-101）：删片段时涉及它的转场丢
+  // 弃、其余原样不动（墓碑规则）。
   followTransitionsOnRemove(timeline, index);
   timeline.clips.splice(index, 1);
   renderClips();
@@ -2172,10 +2182,9 @@ async function moveClipInTimeline(index: number, dir: -1 | 1): Promise<void> {
   }
   pushUndo();
   stopPreview();
-  // 本地降级按后端同规则（PUSH-97）：转场跟随片段对走——
-  // 换位后仍同轨相邻的对保留转场并移到新边界，否则丢弃。
-  // 必须在交换 clips 之前算（映射按旧顺序算）。
-  followTransitionsOnMove(timeline, index, target);
+  // 本地降级按后端同规则（PUSH-101）：转场按 id 对自动跟随，换
+  // 位什么都不用重算——仍同轨相邻的对保持生效，不再相邻的休眠、
+  // 换回来即恢复。
   [timeline.clips[index], timeline.clips[target]] = [timeline.clips[target], timeline.clips[index]];
   renderClips();
   renderMeta();
@@ -2198,9 +2207,8 @@ async function duplicateClipInTimeline(index: number): Promise<void> {
   }
   pushUndo();
   stopPreview();
-  // 本地降级按后端同规则（PUSH-97）：副本不带转场——原片段
-  // 右边界丢弃、左边界保留、其余边界 +1。
-  followTransitionsOnDuplicate(timeline, index);
+  // 本地降级按后端同规则（PUSH-101）：副本不带转场，原片段的对
+  // 在副本插进来后暂时休眠（删掉副本即恢复），什么都不用重算。
   // PUSH-100：副本是另一片段，取新 id（与后端 DuplicateClip
   // 同规则），不沿用原片段的 id。
   timeline.clips.splice(index + 1, 0, {
@@ -2231,16 +2239,18 @@ async function splitClipInTimeline(index: number): Promise<void> {
   }
   pushUndo();
   stopPreview();
-  // 本地降级按后端同规则（PUSH-97）：左边界归前一半、右边界
-  // 移到后一半（index + 1），两半之间不产生新转场。
-  followTransitionsOnSplit(timeline, index);
+  // 本地降级按后端同规则（PUSH-101）：左边界归前一半、右边界改
+  // 认后一半（`followTransitionsOnSplit` 拿后一半的新 id 改），
+  // 两半之间不产生新转场。先算后一半的 id、再改认、再插后一半。
+  const secondId = nextClipId(timeline);
+  followTransitionsOnSplit(timeline, index, secondId);
   const half = timeline.clips[index].duration / 2;
   timeline.clips[index].duration = half;
   // PUSH-100：后一半是新片段，取新 id（与后端 SplitClip 同规则）；
   // 前一半保留原 id。
   timeline.clips.splice(index + 1, 0, {
     ...timeline.clips[index],
-    id: nextClipId(timeline),
+    id: secondId,
   });
   renderClips();
   renderMeta();
@@ -2416,7 +2426,8 @@ async function nudgeClipDuration(index: number, delta: number): Promise<void> {
  *  摘要并触发重校验。本次改动由本函数自己负责撤销：先把行内输入
  *  的待提交快照清掉，避免 document 的 change 监听又按差量发一遍。
  *  `index` 是转场行的数组位置（data-transition-type 传它），发给
- *  后端的 index 是该条的稀疏边界 `tr.index`（PUSH-96）。 */
+ *  后端的 index 是该对在当前时间线里的边界
+ *  （PUSH-101：`transitionBoundary` 现算）。 */
 async function setTransitionType(index: number, type: string): Promise<void> {
   if (!timeline) return;
   const tr = timeline.transitions[index];
@@ -2424,9 +2435,11 @@ async function setTransitionType(index: number, type: string): Promise<void> {
   if (!isValidTransitionType(type)) return;
   if (tr.type === type) return;
   pendingEditSnapshot = null;
+  const boundary = transitionBoundary(timeline, tr);
+  if (boundary === undefined) return;
   const outcome = await applyTimelineCommand({
     op: "set_transition_type",
-    index: tr.index,
+    index: boundary,
     type,
   });
   if (outcome.status === "applied" || outcome.status === "stale") return;
@@ -3035,7 +3048,10 @@ function wireEvents(): void {
   });
 
   el("sample-btn").addEventListener("click", () => {
-    const copy: Timeline = JSON.parse(JSON.stringify(SAMPLE_TIMELINE)) as Timeline;
+    // PUSH-101：示例也要过 parseTimeline——片段带上稳定 id，
+    // 否则 clipIdAt 的位置回退会让换位后 id 对仍按位置匹配，
+    // 转场休眠语义在界面上失效。
+    const copy = parseTimeline(JSON.parse(JSON.stringify(SAMPLE_TIMELINE)));
     setTimeline(copy, "已加载内置《长生纪年》测试时间线（示例数据）");
   });
 

@@ -1031,7 +1031,9 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
-                index: 0,
+                left: "clip-0".into(),
+                right: "clip-1".into(),
+                index: None,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1160,7 +1162,9 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
-                index: 0,
+                left: "clip-2".into(),
+                right: "clip-3".into(),
+                index: None,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1575,7 +1579,9 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
-                index: 0,
+                left: "clip-14".into(),
+                right: "clip-15".into(),
+                index: None,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1683,7 +1689,9 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
-                index: 2,
+                left: "clip-19".into(),
+                right: "clip-20".into(),
+                index: None,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1947,7 +1955,9 @@ mod tests {
             },
         ];
         t.transitions = vec![Transition {
-            index: 0,
+            left: "clip-26".into(),
+            right: "clip-27".into(),
+            index: None,
             kind: TransitionKind::CrossFade,
             duration: Tick::from_seconds(0.5),
         }];
@@ -2405,7 +2415,9 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
-                index: 0,
+                left: "clip-33".into(),
+                right: "clip-34".into(),
+                index: None,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -2513,7 +2525,9 @@ mod tests {
             },
         );
         t.transitions.push(Transition {
-            index: 1,
+            left: "clip-37".into(),
+            right: "clip-34".into(),
+            index: None,
             kind: TransitionKind::CrossFade,
             duration: Tick::from_seconds(0.5),
         });
@@ -2521,17 +2535,22 @@ mod tests {
         let joined = cmd.join(" ");
         assert_eq!(joined.matches("xfade=").count(), 0, "{joined}");
         assert_eq!(joined.matches("overlay=").count(), 2, "{joined}");
+        // PUSH-101: the sample's card1 → card2 transition is
+        // dormant now (the text title sits between the pair),
+        // so card1 runs its full 2 s; the pushed transition
+        // joins the text title to card2, so card2 starts at
+        // 2 + 2 - 0.5 = 3.5 s.
         assert!(
-            joined.contains("overlay=x=0:y=0:enable='between(t,0.000,1.500)'"),
+            joined.contains("overlay=x=0:y=0:enable='between(t,0.000,2.000)'"),
             "first card window: {joined}"
         );
         assert!(
-            joined.contains("overlay=x=0:y=0:enable='between(t,3.000,5.000)'"),
+            joined.contains("overlay=x=0:y=0:enable='between(t,3.500,5.500)'"),
             "second card window: {joined}"
         );
         let ass = build_ass(&t);
         assert!(
-            ass.contains("Dialogue: 0,0:00:01.50,0:00:03.00,Title,,0,0,0,,插曲"),
+            ass.contains("Dialogue: 0,0:00:02.00,0:00:03.50,Title,,0,0,0,,插曲"),
             "text title caption: {ass}"
         );
     }

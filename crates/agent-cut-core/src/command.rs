@@ -14,15 +14,16 @@
 //! The op names and mutation semantics match the MCP
 //! `edit_apply` operations and the frontend handlers in
 //! `apps/agent-cut/src/main.ts`, so those callers can switch
-//! to commands without changing behaviour: remove / move /
-//! duplicate / split remap `transitions` so each transition
-//! follows the clip pair it joins (PUSH-97 — see the per-op
-//! notes below; a transition whose pair stops being same-track
-//! adjacent is dropped, never silently re-pointed at another
-//! pair); split cuts at the exact midpoint with the same
-//! src and caption; scale multiplies clip durations and
-//! subtitle bounds by the same factor, rounding to the nearest
-//! tick. Bounds and value errors are reported, never clamped.
+//! to commands without changing behaviour: transitions are
+//! keyed by clip id pairs (PUSH-101 — see the per-op notes
+//! below), so they follow the pair on their own: a pair that
+//! stops being same-track adjacent goes dormant instead of
+//! being dropped, and revives when it is adjacent again; only
+//! deleting a clip discards its transitions. Split cuts at the
+//! exact midpoint with the same src and caption; scale
+//! multiplies clip durations and subtitle bounds by the same
+//! factor, rounding to the nearest tick. Bounds and value
+//! errors are reported, never clamped.
 //!
 //! The set is complete for the frontend: every edit the UI
 //! offers has a command, including clip captions, subtitles
@@ -60,28 +61,32 @@ pub enum Command {
         #[serde(default)]
         caption: Option<String>,
     },
-    /// Remove the clip at `index`. Transitions follow the
-    /// clips (PUSH-97): the two boundaries touching the
-    /// removed clip are dropped, the rest shift down by one.
+    /// Remove the clip at `index`. The transitions touching
+    /// the removed clip are discarded with it (PUSH-101
+    /// tombstone rule — deletion is the only edit that drops
+    /// transitions); the rest are untouched, keyed by clip
+    /// id pair.
     RemoveClip { index: usize },
     /// Move the clip at `index` to final position `to`.
-    /// Transitions follow the clip pair they join (PUSH-97):
-    /// a transition whose pair is still same-track adjacent
-    /// in the new order moves to the pair's new boundary,
-    /// otherwise it is dropped.
+    /// Transitions need no remap (PUSH-101): keyed by clip
+    /// id pair, they follow the pair on their own — a pair
+    /// that is still same-track adjacent in the new order
+    /// stays live at its new boundary, otherwise it goes
+    /// dormant and revives if the pair becomes adjacent
+    /// again.
     MoveClip { index: usize, to: usize },
     /// Move the clip at `index` onto the track with id `track`
-    /// (P1-3 step 2). The target track must exist; the two
-    /// transitions touching the clip (boundaries `index - 1`
-    /// and `index`) are dropped (PUSH-97: after the move the
-    /// pair would be cross-track, which `validate` rejects —
-    /// so the command drops them instead of failing; the
-    /// caller no longer has to remove the transition first).
-    /// Moving onto the clip's current track is a no-op (the
-    /// transitions stay). An explicit `start` travels with
-    /// the clip and is re-checked against the target track:
-    /// if it would overlap there, the move is rejected the
-    /// same way.
+    /// (P1-3 step 2). The target track must exist; the
+    /// transitions touching the clip go dormant while the pair
+    /// is cross-track (PUSH-101: they are kept, not dropped,
+    /// and revive if the clip moves back — the caller no
+    /// longer has to remove the transition first, and the
+    /// command no longer has to drop it to satisfy
+    /// `validate`). Moving onto the clip's current track is a
+    /// no-op (the transitions stay). An explicit `start`
+    /// travels with the clip and is re-checked against the
+    /// target track: if it would overlap there, the move is
+    /// rejected the same way.
     MoveClipToTrack { index: usize, track: String },
     /// Place the clip at `index` onto the track `track` at
     /// time `start` (P1-3 wrap-up: auto-track-switch, step 2
@@ -95,8 +100,7 @@ pub enum Command {
     /// explicit `start` like any other track (PUSH-84 renders
     /// its gaps as blank segments), so a clip lands there with
     /// `start` set. A clip joined to a neighbour by a
-    /// transition is rejected (remove the transition first,
-    /// same convention as `MoveClipToTrack`).
+    /// transition is rejected (remove the transition first).
     PlaceClip {
         index: usize,
         track: String,
@@ -122,16 +126,17 @@ pub enum Command {
     /// off first); an empty non-main track deletes cleanly.
     DeleteTrack { track: String },
     /// Copy the clip at `index` right after itself.
-    /// Transitions follow the clips (PUSH-97): the copy
-    /// carries no transition — the original's right boundary
-    /// is dropped (the old pair is no longer adjacent), the
-    /// left boundary stays, the rest shift up by one.
+    /// Transitions need no remap (PUSH-101): the copy carries
+    /// no transition of its own, and the original's pair goes
+    /// dormant while the copy sits between the two clips —
+    /// deleting the copy revives it.
     DuplicateClip { index: usize },
     /// Split the clip at `index` into two exact halves.
-    /// Transitions follow the clips (PUSH-97): the left
+    /// Transitions follow the clips (PUSH-101): the left
     /// boundary stays with the first half, the right boundary
-    /// moves to the second half, no new transition is created
-    /// between the two halves, the rest shift up by one.
+    /// is re-pointed at the second half (its `left` becomes
+    /// the second half's new id), no new transition is
+    /// created between the two halves.
     SplitClip { index: usize },
     /// Set one clip's duration.
     SetClipDuration {
@@ -152,9 +157,12 @@ pub enum Command {
     },
     /// Set one transition's duration. `index` is the
     /// boundary: the transition joining clips `index` and
-    /// `index + 1` (PUSH-96: sparse — there is no transition
-    /// at a boundary without an entry, and setting one is
-    /// rejected, not created).
+    /// `index + 1` (PUSH-101: resolved by the clips' stable
+    /// ids, so a dormant pair at that boundary is still
+    /// found — a cross-track but adjacent pair has a boundary
+    /// and can be edited; a non-adjacent pair has none).
+    /// There is no transition at a boundary without an entry,
+    /// and setting one is rejected, not created.
     SetTransitionDuration {
         index: usize,
         #[serde(with = "tick_seconds")]
@@ -173,10 +181,11 @@ pub enum Command {
         kind: TransitionKind,
     },
     /// Add a transition at boundary `index` (PUSH-98): it
-    /// joins clips `index` and `index + 1`. The pair must be
-    /// same-track adjacent and the boundary must not already
-    /// have a transition; the duration must be shorter than
-    /// both clips (checked by the final `validate`). `type`
+    /// joins clips `index` and `index + 1`, stored as their
+    /// clip id pair (PUSH-101). The pair must be same-track
+    /// adjacent and the boundary must not already have a
+    /// transition; the duration must be shorter than both
+    /// clips (checked by the final `validate`). `type`
     /// defaults to cross-fade when omitted (same default as
     /// a parsed transition without a `type`).
     AddTransition {
@@ -433,18 +442,11 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
         Command::RemoveClip { index } => {
             let _ = clip_at(timeline, *index, "remove_clip")?;
             let removed = timeline.clips.remove(*index);
-            // PUSH-97: transitions follow the clips — the two
-            // boundaries touching the removed clip go with it,
-            // the rest shift down by one past the gap.
-            timeline.remap_transitions(|b| {
-                if b == *index || (*index > 0 && b == *index - 1) {
-                    None
-                } else if b > *index {
-                    Some(b - 1)
-                } else {
-                    Some(b)
-                }
-            });
+            // PUSH-101 tombstone rule: deleting a clip
+            // discards the transitions touching it — the only
+            // edit that drops transitions. The rest are keyed
+            // by clip id pair, so they need no re-mapping.
+            timeline.drop_transitions_for_clip(&removed.id);
             Ok(format!("删除第 {} 个片段 {}", index + 1, removed.src))
         }
         Command::MoveClip { index, to } => {
@@ -455,40 +457,15 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             if *to >= len {
                 return Err(reject(format!("move_clip: to {to} 超出片段数 {len}")));
             }
-            // New position of each old clip, computed before
-            // the move (PUSH-97): a transition follows the
-            // clip pair it joins — if the pair is still
-            // same-track adjacent in the new order, the
-            // transition moves to the pair's new boundary
-            // (the lower of the two new positions); otherwise
-            // it is dropped. Clips have a stable id since
-            // PUSH-100, but the mapping here is still
-            // positional, computed from the old order — step 2
-            // will key transitions by clip id pairs instead.
-            let mut new_pos = vec![0usize; len];
-            let mut order: Vec<usize> = (0..len).collect();
-            let moved = order.remove(*index);
-            order.insert(*to, moved);
-            for (pos, old) in order.iter().enumerate() {
-                new_pos[*old] = pos;
-            }
+            // PUSH-101: transitions are keyed by clip id pair,
+            // so nothing is remapped here — a pair that stays
+            // same-track adjacent stays live at its new
+            // boundary, a pair that stops being adjacent goes
+            // dormant and revives when it is adjacent again.
+            // (PUSH-97 computed an old→new position map here;
+            // the map is gone with the boundary keying.)
             let clip = timeline.clips.remove(*index);
             timeline.clips.insert(*to, clip);
-            // The mapping is computed first (it reads the
-            // clips), then applied — a closure borrowing the
-            // clips cannot run inside `remap_transitions`
-            // itself, which needs `&mut Timeline`.
-            let new_boundary: Vec<Option<usize>> = (0..len.saturating_sub(1))
-                .map(|b| {
-                    let (l, r) = (new_pos[b], new_pos[b + 1]);
-                    if l.abs_diff(r) == 1 && timeline.clips[l].track == timeline.clips[r].track {
-                        Some(l.min(r))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            timeline.remap_transitions(|b| new_boundary.get(b).copied().flatten());
             Ok(format!("移动片段 {} → {}", index + 1, to + 1))
         }
         Command::MoveClipToTrack { index, track } => {
@@ -501,21 +478,11 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             if !timeline.tracks.iter().any(|t| t.id == *track) {
                 return Err(reject(format!("move_clip_to_track: 轨道 {track} 不存在")));
             }
-            // PUSH-97: changing track drops the two boundaries
-            // touching the clip (they would become cross-track
-            // transitions, which `validate` rejects); moving
-            // onto the clip's current track changes nothing,
-            // so the transitions stay and the command is a
-            // no-op.
-            if timeline.clips[*index].track != *track {
-                timeline.remap_transitions(|b| {
-                    if b == *index || (*index > 0 && b == *index - 1) {
-                        None
-                    } else {
-                        Some(b)
-                    }
-                });
-            }
+            // PUSH-101: changing track drops nothing — the
+            // pair goes dormant while it is cross-track (kept,
+            // renders as a hard cut) and revives if the clip
+            // moves back; moving onto the clip's current track
+            // changes nothing, so the command is a no-op.
             timeline.clips[*index].track = track.clone();
             Ok(format!("第 {} 个片段移至轨道 {track}", index + 1))
         }
@@ -668,19 +635,12 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             // ids yet), but it would bake in an ambiguity.
             clip.id = timeline.next_clip_id();
             timeline.clips.insert(index + 1, clip);
-            // PUSH-97: the copy carries no transition — the
-            // original's right boundary goes with the old pair
-            // (no longer adjacent), the left boundary stays
-            // with the original, the rest shift up by one.
-            timeline.remap_transitions(|b| {
-                if b == *index {
-                    None
-                } else if b > *index {
-                    Some(b + 1)
-                } else {
-                    Some(b)
-                }
-            });
+            // PUSH-101: the copy carries no transition of its
+            // own, and nothing is remapped — the original's
+            // pair goes dormant while the copy sits between
+            // the two clips, and revives when the copy is
+            // deleted. (PUSH-97 dropped the right boundary
+            // here; the tombstone rule keeps it.)
             Ok(format!("复制第 {} 个片段", index + 1))
         }
         Command::SplitClip { index } => {
@@ -699,14 +659,25 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             // gets a fresh id; the first half keeps the
             // original's id (it is the continuation of that
             // clip — it keeps the start and the left boundary).
-            second.id = timeline.next_clip_id();
+            let orig_id = timeline.clips[*index].id.clone();
+            let second_id = timeline.next_clip_id();
+            second.id = second_id.clone();
             timeline.clips.insert(index + 1, second);
-            // PUSH-97: the left boundary stays with the first
-            // half, the right boundary moves to the second half
-            // (boundary `index + 1` now joins it to the next
-            // clip), no new transition is created between the
-            // two halves, the rest shift up by one.
-            timeline.remap_transitions(|b| if b >= *index { Some(b + 1) } else { Some(b) });
+            // PUSH-101: the transition that joined the
+            // original clip to the next one now joins the
+            // second half to the next one — re-point its
+            // `left` at the second half's id. The left boundary
+            // stays with the first half, no new transition is
+            // created between the two halves.
+            if let Some(next_id) = timeline.clips.get(index + 2).map(|c| c.id.clone()) {
+                if let Some(tr) = timeline
+                    .transitions
+                    .iter_mut()
+                    .find(|t| t.left == orig_id && t.right == next_id)
+                {
+                    tr.left = second_id;
+                }
+            }
             Ok(format!("拆分第 {} 个片段为两段", index + 1))
         }
         Command::SetClipDuration { index, duration } => {
@@ -734,7 +705,11 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             Ok(format!("全部片段时长设为 {duration}"))
         }
         Command::SetTransitionDuration { index, duration } => {
-            let Some(entry) = timeline.transitions.iter_mut().find(|t| t.index == *index) else {
+            // PUSH-101: the boundary is resolved by the clips'
+            // ids, so a dormant pair at that boundary is still
+            // found (a cross-track but adjacent pair has a
+            // boundary and can be edited).
+            let Some(entry) = timeline.transition_at_mut(*index) else {
                 return Err(reject(format!(
                     "set_transition_duration: 边界 {index} 处没有转场"
                 )));
@@ -743,7 +718,7 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             Ok(format!("第 {} 个转场时长设为 {duration}", index + 1))
         }
         Command::SetTransitionType { index, kind } => {
-            let Some(entry) = timeline.transitions.iter_mut().find(|t| t.index == *index) else {
+            let Some(entry) = timeline.transition_at_mut(*index) else {
                 return Err(reject(format!(
                     "set_transition_type: 边界 {index} 处没有转场"
                 )));
@@ -776,13 +751,23 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
                 )));
             }
             timeline.transitions.push(Transition {
-                index: *index,
+                left: timeline.clips[*index].id.clone(),
+                right: timeline.clips[index + 1].id.clone(),
+                index: None,
                 kind: *kind,
                 duration: *duration,
             });
-            // Keep the array ordered by boundary, so the saved
-            // file and the MCP summary read in boundary order.
-            timeline.transitions.sort_by_key(|t| t.index);
+            // Keep the array ordered by the left clip's current
+            // position, so the saved file and the MCP summary
+            // read in boundary order (PUSH-101: the order key
+            // is the pair's left clip, not a stored number).
+            let order: Vec<String> = timeline.clips.iter().map(|c| c.id.clone()).collect();
+            timeline.transitions.sort_by_key(|t| {
+                order
+                    .iter()
+                    .position(|id| id == &t.left)
+                    .unwrap_or(usize::MAX)
+            });
             Ok(format!(
                 "第 {} 个边界添加转场（{:?}，{duration}）",
                 index + 1,
@@ -790,7 +775,13 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             ))
         }
         Command::RemoveTransition { index } => {
-            let Some(pos) = timeline.transitions.iter().position(|t| t.index == *index) else {
+            // PUSH-101: resolved by the clips' ids, like the
+            // other boundary-addressed transition commands.
+            let Some(pos) = timeline.transitions.iter().position(|t| {
+                *index + 1 < timeline.clips.len()
+                    && t.left == timeline.clips[*index].id
+                    && t.right == timeline.clips[index + 1].id
+            }) else {
                 return Err(reject(format!(
                     "remove_transition: 边界 {index} 处没有转场"
                 )));
@@ -1156,7 +1147,9 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
-                index: 0,
+                left: "clip-1".into(),
+                right: "clip-2".into(),
+                index: None,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1434,10 +1427,10 @@ mod tests {
 
     #[test]
     fn move_clip_to_track_moves_and_commits() {
-        // PUSH-97: moving a transition-joined clip across
-        // tracks no longer fails — the joined transition is
-        // dropped by the command itself (the caller no longer
-        // has to clear transitions first), and the move commits.
+        // PUSH-101: moving a transition-joined clip across
+        // tracks no longer fails — the joined transition goes
+        // dormant instead of being dropped (it revives if the
+        // clip moves back), and the move commits.
         let mut t = two_track_timeline();
         let commit = apply(
             &mut t,
@@ -1450,10 +1443,19 @@ mod tests {
         .expect("a real change commits");
         assert_eq!(t.clips[0].track, "v2");
         assert_eq!(t.clips[1].track, "v1");
-        assert!(t.transitions.is_empty(), "joined transition is dropped");
+        assert_eq!(
+            t.transitions.len(),
+            1,
+            "joined transition is dormant, not dropped"
+        );
         assert!(commit.description.contains("v2"));
-        // Main-track total duration now counts only the clip
-        // left on v1: 3s, not 3+3.
+        assert_eq!(
+            transition_pairs(&t),
+            vec![("clip-1", "clip-2")],
+            "still the same pair"
+        );
+        // Dormant means no overlap: total is the main track
+        // only — 3 s, not 3+3.
         assert_eq!(t.total_duration(), Tick::from_seconds(3.0));
         // Moving onto the same track is a no-op: no commit,
         // and the transitions stay untouched.
@@ -1468,8 +1470,9 @@ mod tests {
         .unwrap()
         .is_none());
         assert_eq!(same.transitions.len(), 1);
-        assert_eq!(same.transitions[0].index, 0);
-        // Undo restores the clip to v1.
+        assert_eq!(transition_pairs(&same), vec![("clip-1", "clip-2")]);
+        // Undo restores the clip to v1 — and the transition
+        // revives with it.
         let moved = two_track_timeline();
         let mut h = History::new(moved);
         h.apply(Command::MoveClipToTrack {
@@ -1478,10 +1481,11 @@ mod tests {
         })
         .unwrap();
         assert_eq!(h.current().clips[1].track, "v2");
-        assert!(h.current().transitions.is_empty());
+        assert_eq!(h.current().transitions.len(), 1);
         assert!(h.undo());
         assert_eq!(h.current().clips[1].track, "v1");
         assert_eq!(h.current().transitions.len(), 1);
+        assert_eq!(boundary_indexes(h.current()), vec![0]);
     }
 
     #[test]
@@ -2044,10 +2048,10 @@ mod tests {
     /// boundaries 0/1/2 (0.5s cross-fades).
     fn four_clip_timeline() -> Timeline {
         let mut t = base_timeline();
-        for src in ["c.webp", "d.webp"] {
+        for (i, src) in ["c.webp", "d.webp"].iter().enumerate() {
             t.clips.push(Clip {
-                id: "clip-5".into(),
-                src: src.into(),
+                id: format!("clip-{}", i + 3),
+                src: src.to_string(),
                 duration: Tick::from_seconds(3.0),
                 track: DEFAULT_TRACK_ID.into(),
                 start: None,
@@ -2055,9 +2059,12 @@ mod tests {
                 extra: Default::default(),
             });
         }
-        for index in [1, 2] {
+        // Transitions join clip-2 → clip-3 and clip-3 → clip-4.
+        for (left, right) in [("clip-2", "clip-3"), ("clip-3", "clip-4")] {
             t.transitions.push(Transition {
-                index,
+                left: left.into(),
+                right: right.into(),
+                index: None,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             });
@@ -2066,49 +2073,87 @@ mod tests {
     }
 
     /// The boundaries the timeline's transitions sit on, in
-    /// array order.
+    /// array order. A dormant transition has no boundary and
+    /// is skipped — use [`transition_pairs`] to see those.
     fn boundary_indexes(t: &Timeline) -> Vec<usize> {
-        t.transitions.iter().map(|tr| tr.index).collect()
+        t.transitions
+            .iter()
+            .filter_map(|tr| t.transition_boundary(tr))
+            .collect()
+    }
+
+    /// The clip id pairs the timeline's transitions join, in
+    /// array order — live and dormant alike.
+    fn transition_pairs(t: &Timeline) -> Vec<(&str, &str)> {
+        t.transitions
+            .iter()
+            .map(|tr| (tr.left.as_str(), tr.right.as_str()))
+            .collect()
     }
 
     #[test]
     fn remove_clip_drops_touching_transitions_and_shifts_rest() {
-        // PUSH-97: removing B drops A→B and B→C, C→D shifts 2 → 1.
+        // PUSH-101 tombstone rule: removing B drops A→B and
+        // B→C (the only edit that drops transitions); C→D
+        // survives, now at boundary 1.
         let mut t = four_clip_timeline();
         apply(&mut t, Command::RemoveClip { index: 1 }).unwrap();
         assert_eq!(t.clips.len(), 3);
+        assert_eq!(transition_pairs(&t), vec![("clip-3", "clip-4")]);
         assert_eq!(boundary_indexes(&t), vec![1]);
         assert_eq!(t.total_duration(), Tick::from_seconds(8.5));
         // Removing the first clip drops only boundary 0.
         let mut t = four_clip_timeline();
         apply(&mut t, Command::RemoveClip { index: 0 }).unwrap();
+        assert_eq!(
+            transition_pairs(&t),
+            vec![("clip-2", "clip-3"), ("clip-3", "clip-4")]
+        );
         assert_eq!(boundary_indexes(&t), vec![0, 1]);
         // Removing the last clip drops only boundary 2.
         let mut t = four_clip_timeline();
         apply(&mut t, Command::RemoveClip { index: 3 }).unwrap();
+        assert_eq!(
+            transition_pairs(&t),
+            vec![("clip-1", "clip-2"), ("clip-2", "clip-3")]
+        );
         assert_eq!(boundary_indexes(&t), vec![0, 1]);
         assert_eq!(t.total_duration(), Tick::from_seconds(8.0));
     }
 
     #[test]
     fn move_clip_transition_follows_its_pair() {
-        // PUSH-97: [A,B,C,D] with transitions 0/1/2, move A
-        // to position 2 → [B,C,A,D]: only B→C is still
-        // adjacent (new boundary 0); A→B and C→D are dropped.
+        // PUSH-101: [A,B,C,D] with transitions A→B, B→C,
+        // C→D — moving clips never drops a transition, it only
+        // changes which pairs are live. Move A to position 2
+        // → [B,C,A,D]: B→C stays live (new boundary 0), A→B
+        // and C→D go dormant (kept, reviving if the pair is
+        // adjacent again).
         let mut t = four_clip_timeline();
         apply(&mut t, Command::MoveClip { index: 0, to: 2 }).unwrap();
+        assert_eq!(transition_pairs(&t).len(), 3);
         assert_eq!(boundary_indexes(&t), vec![0]);
-        // Move D to the front → [D,A,B,C]: A→B moves 0 → 1,
-        // B→C moves 1 → 2, C→D is dropped.
+        // Move A back to the front: all three pairs live again.
+        apply(&mut t, Command::MoveClip { index: 2, to: 0 }).unwrap();
+        assert_eq!(transition_pairs(&t).len(), 3);
+        assert_eq!(boundary_indexes(&t), vec![0, 1, 2]);
+        // Move D to the front → [D,A,B,C]: A→B lives at 1,
+        // B→C lives at 2, C→D goes dormant (D is at the front
+        // now, C at the end).
         let mut t = four_clip_timeline();
         apply(&mut t, Command::MoveClip { index: 3, to: 0 }).unwrap();
+        assert_eq!(transition_pairs(&t).len(), 3);
         assert_eq!(boundary_indexes(&t), vec![1, 2]);
-        // Swapping adjacent clips keeps their transition:
-        // [B,A,C,D] — A→B is still adjacent at boundary 0,
-        // B→C is dropped, C→D stays at 2.
+        // Swapping adjacent clips: [B,A,C,D] — the pair A→B
+        // is reversed, so it goes dormant; B→C is no longer
+        // adjacent either; only C→D stays live at 2.
         let mut t = four_clip_timeline();
         apply(&mut t, Command::MoveClip { index: 0, to: 1 }).unwrap();
-        assert_eq!(boundary_indexes(&t), vec![0, 2]);
+        assert_eq!(transition_pairs(&t).len(), 3);
+        assert_eq!(boundary_indexes(&t), vec![2]);
+        // Swap back: everything revives.
+        apply(&mut t, Command::MoveClip { index: 0, to: 1 }).unwrap();
+        assert_eq!(boundary_indexes(&t), vec![0, 1, 2]);
         // Moving a clip to where it already is changes
         // nothing: no commit, transitions untouched.
         let mut t = four_clip_timeline();
@@ -2120,42 +2165,68 @@ mod tests {
 
     #[test]
     fn duplicate_clip_drops_right_transition_and_shifts_rest() {
-        // PUSH-97: duplicating B inserts the copy at 2 —
-        // A→B (boundary 0) stays, B→C (boundary 1) is dropped
-        // (B and C are no longer adjacent), C→D shifts 2 → 3.
+        // PUSH-101: duplicating B inserts the copy at 2 — all
+        // three pairs are kept. A→B stays live at boundary 0
+        // (A and B are still adjacent); B→C goes dormant (the
+        // copy sits between B and C); C→D stays live at
+        // boundary 3.
         let mut t = four_clip_timeline();
         apply(&mut t, Command::DuplicateClip { index: 1 }).unwrap();
         assert_eq!(t.clips.len(), 5);
+        assert_eq!(transition_pairs(&t).len(), 3);
         assert_eq!(boundary_indexes(&t), vec![0, 3]);
-        // Duplicating the first clip drops boundary 0.
+        // Deleting the copy revives B→C at boundary 1.
+        apply(&mut t, Command::RemoveClip { index: 2 }).unwrap();
+        assert_eq!(boundary_indexes(&t), vec![0, 1, 2]);
+        // Duplicating the first clip: A→B goes dormant (the
+        // copy sits between A and B), B→C and C→D stay live.
         let mut t = four_clip_timeline();
         apply(&mut t, Command::DuplicateClip { index: 0 }).unwrap();
+        assert_eq!(transition_pairs(&t).len(), 3);
         assert_eq!(boundary_indexes(&t), vec![2, 3]);
     }
 
     #[test]
     fn split_clip_moves_right_transition_to_second_half() {
-        // PUSH-97: splitting B — A→B (boundary 0) stays with
-        // the first half, B→C moves 1 → 2 (second half → C),
-        // and no transition appears between the two halves.
+        // PUSH-101: splitting B — A→B (boundary 0) stays with
+        // the first half, B→C is re-pointed at the second half
+        // (boundary 2), and no transition appears between the
+        // two halves.
         let mut t = four_clip_timeline();
         apply(&mut t, Command::SplitClip { index: 1 }).unwrap();
         assert_eq!(t.clips.len(), 5);
         assert_eq!(boundary_indexes(&t), vec![0, 2, 3]);
         assert_eq!(t.clips[1].duration, Tick::from_seconds(1.5));
         assert_eq!(t.clips[2].duration, Tick::from_seconds(1.5));
-        // Splitting the first clip moves boundary 0 → 1.
+        // The re-pointed pair joins the second half (the new
+        // clip-5) to C (clip-3).
+        assert_eq!(
+            transition_pairs(&t),
+            vec![
+                ("clip-1", "clip-2"),
+                ("clip-5", "clip-3"),
+                ("clip-3", "clip-4"),
+            ]
+        );
+        // Splitting the first clip re-points boundary 0 → 1.
         let mut t = four_clip_timeline();
         apply(&mut t, Command::SplitClip { index: 0 }).unwrap();
         assert_eq!(boundary_indexes(&t), vec![1, 2, 3]);
+        assert_eq!(
+            transition_pairs(&t)[0],
+            ("clip-5", "clip-2"),
+            "first half keeps clip-1, second half clip-5 joins B"
+        );
     }
 
     #[test]
     fn move_clip_to_track_drops_only_touching_transitions() {
-        // PUSH-97: [A,B,C] with transitions 0/1, moving the
-        // middle clip off the track drops both boundaries;
-        // moving an end clip drops only its one boundary and
-        // the other stays put.
+        // PUSH-101: [A,B,C] with transitions A→B, B→C — moving
+        // the middle clip off the track keeps both pairs (they
+        // go dormant while cross-track, and revive if the clip
+        // moves back). Both pairs stay globally adjacent, so
+        // both still have a boundary — but neither overlaps:
+        // the main track total is 3 + 3 = 6 s, not 5 s.
         let mut t = two_track_timeline();
         t.clips.push(Clip {
             id: "clip-6".into(),
@@ -2167,7 +2238,9 @@ mod tests {
             extra: Default::default(),
         });
         t.transitions.push(Transition {
-            index: 1,
+            left: "clip-2".into(),
+            right: "clip-6".into(),
+            index: None,
             kind: TransitionKind::CrossFade,
             duration: Tick::from_seconds(0.5),
         });
@@ -2179,7 +2252,21 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(t.transitions.is_empty());
+        assert_eq!(transition_pairs(&t).len(), 2);
+        assert_eq!(boundary_indexes(&t), vec![0, 1]);
+        assert_eq!(t.total_duration(), Tick::from_seconds(6.0));
+        // Moving B back revives both: 9 - 0.5 - 0.5 = 8 s.
+        apply(
+            &mut t,
+            Command::MoveClipToTrack {
+                index: 1,
+                track: "v1".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(t.total_duration(), Tick::from_seconds(8.0));
+        // Moving an end clip away: A→B goes dormant, B→C
+        // stays live — total 6 - 0.5 = 5.5 s.
         let mut t = two_track_timeline();
         t.clips.push(Clip {
             id: "clip-7".into(),
@@ -2191,7 +2278,9 @@ mod tests {
             extra: Default::default(),
         });
         t.transitions.push(Transition {
-            index: 1,
+            left: "clip-2".into(),
+            right: "clip-7".into(),
+            index: None,
             kind: TransitionKind::CrossFade,
             duration: Tick::from_seconds(0.5),
         });
@@ -2203,7 +2292,8 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(boundary_indexes(&t), vec![1]);
+        assert_eq!(transition_pairs(&t).len(), 2);
+        assert_eq!(t.total_duration(), Tick::from_seconds(5.5));
     }
 
     #[test]
@@ -2224,7 +2314,7 @@ mod tests {
         .unwrap()
         .expect("a real change commits");
         assert_eq!(t.transitions.len(), 1);
-        assert_eq!(t.transitions[0].index, 0);
+        assert_eq!(transition_pairs(&t), vec![("clip-1", "clip-2")]);
         assert_eq!(t.transitions[0].kind, TransitionKind::CrossFade);
         assert_eq!(t.total_duration(), Tick::from_seconds(5.5));
         assert!(commit.description.contains("添加转场"));
@@ -2232,7 +2322,7 @@ mod tests {
         // ordered by boundary when the new entry lands after
         // an existing one.
         let mut t = four_clip_timeline();
-        t.transitions.retain(|tr| tr.index == 0);
+        t.transitions.retain(|tr| tr.left == "clip-1");
         apply(
             &mut t,
             Command::AddTransition {
@@ -2280,9 +2370,12 @@ mod tests {
             }
         )
         .is_err());
-        // Cross-track pair: move clip 1 to v2 (PUSH-97 drops
-        // the joined transition), then boundary 0 joins two
-        // tracks and refuses a new transition.
+        // Cross-track pair: move clip 1 to v2 — the joined
+        // transition goes dormant (PUSH-101 keeps it), so
+        // boundary 0 already has a transition and refuses a
+        // new one; and a genuinely cross-track boundary with
+        // no transition still refuses, because the pair is
+        // not same-track adjacent.
         let mut t = two_track_timeline();
         apply(
             &mut t,
@@ -2292,7 +2385,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(t.transitions.is_empty());
+        assert_eq!(t.transitions.len(), 1, "dormant, not dropped");
         assert!(apply(
             &mut t,
             Command::AddTransition {

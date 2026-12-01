@@ -1,28 +1,26 @@
 // Timeline JSON 格式（与后端 Rust 结构、Python 原型保持一致，字段名不改）：
 // { "agent-cut-project": 1, title, aspect, fps,
 //   tracks[{id, kind, name, visible, muted}],
-//   clips[{src, duration, track, caption}],
-//   transitions[{index, type, duration}], bgm{src, volume} | null,
+//   clips[{src, duration, track, caption, id}],
+//   transitions[{left, right, type, duration}], bgm{src, volume} | null,
 //   subtitles[{start, end, text}] }
 //
 // 多轨道（P1-3）：时间线有一组轨道（video / audio / title），
 // 每个片段写明所在轨道 id。旧文件没有 tracks 时默认一条主视频轨
 // （"v1"，名 "V1"），片段没有 track 时默认落主轨；总时长只计主轨
 // （第一条 video 轨，否则第一条轨道），叠加轨不拉长总时长；转场
-// 只能连同一轨道上相邻的两个片段，跨轨转场校验拒绝。
+// 只在同一轨道上相邻的两个片段之间生效，跨轨的对只是休眠。
 //
-// 转场（PUSH-96：稀疏结构）：每条转场带 `index`——左片段的全局
-// 序号，连接片段 `index` 与 `index + 1`；数组位置不再有含义，
-// 同轨相邻片段对无论在全局顺序的什么位置都能拥有转场。旧文件
-// （稠密数组，条目无 `index`）加载时按数组位置补 `index`，语义
-// 不变；保存时一律写出 `index`。
+// 转场（PUSH-101：按片段 id 对认）：每条转场带 `left` / `right`——
+// 左右两片段的稳定 id；只有两片在全局顺序里紧挨着且同轨时转场才
+// 生效。旧文件（条目带 `index`、或稠密数组无 `index`）加载时按
+// index（缺失时数组位置）找左右两片的 id 派生，`index` 越界时抛
+// 错；保存时一律写出 left / right，不写 index。
 //
-// 转场跟随（PUSH-97）：删 / 移 / 复制 / 分割片段时转场按片段对
-// 重算边界，而不是留在原边界序号上——删除丢弃涉及被删片段的两
-// 条边界、其余平移；移动时转场跟随片段对走，两片段在新顺序里
-// 仍同轨相邻时移到新边界，否则丢弃；换轨丢弃涉及该片段的两条
-// 边界；复制时副本不带转场，原右边界丢弃、左边界保留、其余 +1；
-// 分割时左边界归前一半、右边界归后一半，两半之间不产生新转场。
+// 转场跟随（PUSH-101）：转场按 id 对自动跟随片段对走——删 / 移 /
+// 换轨 / 复制片段时什么都不用重算：暂时不相邻（或跨轨）的对休眠、
+// 保留，恢复相邻即恢复；只有删除片段会丢弃涉及它的转场；分割时
+// 右边界改认后一半（左边界归前一半），两半之间不产生新转场。
 // `place_clip` 不变：带转场连接的片段仍先拒绝、请先移除转场再落点。
 //
 // 添加 / 删除转场（PUSH-98）：`addTransition` / `removeTransition`
@@ -216,8 +214,8 @@ export interface Clip {
   /** 稳定 id（PUSH-100，稳定 Clip id 方案第一步）：每片段一个；
    *  旧文件缺失时 `parseTimeline` 按位置派生 `clip-{n}`，保存时
    *  恒写出；可选字段——手写时间线对象可以不写，解析后一定有。
-   *  转场本轮仍按边界序号认（第二步再改按 id 对认），id 不参与
-   *  任何行为。 */
+   *  自 PUSH-101 起转场按这 id 对认（`Transition.left` /
+   *  `right`），重复 id 加载时重命名去重。 */
   id?: string;
   src: string;
   duration: number;
@@ -233,17 +231,57 @@ export interface Clip {
 }
 
 export interface Transition {
-  /** 左片段的全局序号：连接片段 `index` 与 `index + 1`
-   *  （PUSH-96：稀疏结构，数组位置不再有含义）。 */
-  index: number;
+  /** 左片段的稳定 id、右片段的稳定 id：转场连接这两片
+   *  （PUSH-101：按 id 对认，不再按边界序号认）。只有两片在全局
+   *  顺序里紧挨着且同轨时转场才生效；暂时不相邻（或跨轨）时转场
+   *  休眠——保留在数组里、渲染为硬切，恢复相邻即恢复；只有删掉
+   *  其中一片时转场才丢弃。 */
+  left: string;
+  right: string;
   type: string;
   duration: number;
 }
 
+/** 片段 `i` 的稳定 id：有就用，没有（未经 parseTimeline 的手写
+ *  对象）时按位置取 `clip-{i}`，与 parseTimeline 的派生规则一致。 */
+export function clipIdAt(t: Timeline, i: number): string {
+  return t.clips[i]?.id ?? `clip-${i}`;
+}
+
+/** id 为 `id` 的片段在 clips 里的全局序号，没有时 undefined。 */
+export function clipIndexById(t: Timeline, id: string): number | undefined {
+  const i = t.clips.findIndex((_, j) => clipIdAt(t, j) === id);
+  return i < 0 ? undefined : i;
+}
+
 /** 按边界找转场：连接片段 `index` 与 `index + 1` 的那条，
- *  没有时返回 undefined（PUSH-96：数组位置不再是边界）。 */
+ *  没有时返回 undefined（PUSH-101：按两片的 id 对解析，
+ *  不再按 `tr.index`；休眠的对（暂时不相邻或跨轨）在该边界上
+ *  同样能找到——只要两片仍是这条边界的两片）。 */
 export function transitionAt(t: Timeline, index: number): Transition | undefined {
-  return t.transitions.find((tr) => tr.index === index);
+  const left = t.clips[index];
+  const right = t.clips[index + 1];
+  if (!left || !right) return undefined;
+  return transitionBetween(t, clipIdAt(t, index), clipIdAt(t, index + 1));
+}
+
+/** 按片段 id 对找转场（不论该对当前相邻与否）。 */
+export function transitionBetween(
+  t: Timeline,
+  left: string,
+  right: string,
+): Transition | undefined {
+  return t.transitions.find((tr) => tr.left === left && tr.right === right);
+}
+
+/** 转场当前所在的边界：左片段的全局序号（右片段紧跟其后时），
+ *  休眠（两片暂时不相邻）时返回 undefined。跨轨但全局相邻的对
+ *  仍有边界——界面上能看到、可编辑与删除。 */
+export function transitionBoundary(t: Timeline, tr: Transition): number | undefined {
+  const li = clipIndexById(t, tr.left);
+  const ri = clipIndexById(t, tr.right);
+  if (li === undefined || ri === undefined) return undefined;
+  return ri === li + 1 ? li : undefined;
 }
 
 /** 下一个未用的稳定片段 id（PUSH-100，后端 `Timeline::next_clip_id`
@@ -261,74 +299,26 @@ export function nextClipId(t: Timeline): string {
   return `clip-${n}`;
 }
 
-/** 转场跟随（PUSH-97）：删 / 移 / 换轨 / 复制 / 分割片段时按
- *  后端 core 同规则重算转场边界（`Timeline::remap_transitions`
- *  的前端镜像）。后端可用时以后端返回的状态为准，这里只服务
- *  Tauri 不可用的本地降级（main.ts 的 fallback 分支）；数组
- *  顺序保持不变，被丢弃的条目直接去掉。Clip 自 PUSH-100 起有
- *  稳定 id，但跟随仍按旧→新位置映射算（第二步再改按 id 对认）。
- *  `followTransitionsOnMove` 的映射按调用时的旧顺序算，必须在
- *  改 clips 之前调用。 */
-export function remapTransitions(
-  t: Timeline,
-  map: (boundary: number) => number | null,
-): void {
-  const kept: Transition[] = [];
-  for (const tr of t.transitions) {
-    const next = map(tr.index);
-    if (next !== null) kept.push({ ...tr, index: next });
-  }
-  t.transitions = kept;
-}
+/** 转场跟随（PUSH-101）：转场按片段 id 对认，不再按边界序号
+ *  映射——删 / 移 / 换轨 / 复制片段时转场自动跟随片段对走，休眠
+ *  与恢复都不需要重算；这里只剩删除与分割两件事要做（都只服务
+ *  Tauri 不可用的本地降级，main.ts 的 fallback 分支；后端可用时
+ *  以后端返回的状态为准）。 */
 
-/** 删除片段：涉及被删片段的两条边界丢弃，其余按删除后位置平移。 */
+/** 删除片段：涉及被删片段的转场随它丢弃（墓碑规则——删除是唯一
+ *  丢弃转场的编辑），其余原样不动。调用方在删 clips 之前调用。 */
 export function followTransitionsOnRemove(t: Timeline, index: number): void {
-  remapTransitions(t, (b) =>
-    b === index || (index > 0 && b === index - 1) ? null : b > index ? b - 1 : b,
-  );
+  const id = clipIdAt(t, index);
+  t.transitions = t.transitions.filter((tr) => tr.left !== id && tr.right !== id);
 }
 
-/** 移动片段：转场跟随片段对走——左右两片段在新顺序里仍同轨
- *  相邻时转场移到新边界（两新位置中较小者），否则丢弃。 */
-export function followTransitionsOnMove(t: Timeline, index: number, to: number): void {
-  const len = t.clips.length;
-  const order = t.clips.map((_, i) => i);
-  const moved = order.splice(index, 1)[0];
-  order.splice(to, 0, moved);
-  const newPos = new Array<number>(len).fill(0);
-  order.forEach((old, pos) => {
-    newPos[old] = pos;
-  });
-  remapTransitions(t, (b) => {
-    if (b + 1 >= len) return null;
-    const l = newPos[b];
-    const r = newPos[b + 1];
-    // 轨道随片段走：比较旧片段对自身的轨道（合法时间线里
-    // 有转场的对本就同轨，这里只是按语义守住这条）。
-    const leftTrack = t.clips[b].track ?? DEFAULT_TRACK_ID;
-    const rightTrack = t.clips[b + 1].track ?? DEFAULT_TRACK_ID;
-    if (Math.abs(l - r) === 1 && leftTrack === rightTrack) return Math.min(l, r);
-    return null;
-  });
-}
-
-/** 换轨：丢弃涉及该片段的两条边界（换轨后成跨轨转场），其余不动。 */
-export function followTransitionsOnMoveToTrack(t: Timeline, index: number): void {
-  remapTransitions(t, (b) =>
-    b === index || (index > 0 && b === index - 1) ? null : b,
-  );
-}
-
-/** 复制片段：副本不带转场——原片段右边界丢弃（原片段与下一
- *  片段不再相邻），左边界保留，其余边界 +1。 */
-export function followTransitionsOnDuplicate(t: Timeline, index: number): void {
-  remapTransitions(t, (b) => (b === index ? null : b > index ? b + 1 : b));
-}
-
-/** 分割片段：左边界归前一半（不动），右边界归后一半（移到
- *  index + 1），两半之间不产生新转场，其余边界 +1。 */
-export function followTransitionsOnSplit(t: Timeline, index: number): void {
-  remapTransitions(t, (b) => (b >= index ? b + 1 : b));
+/** 分割片段：左边界归前一半（不动），右边界改认后一半——原对
+ *  `(原片, 下一片)` 的 `left` 改为后一半的新 id `secondId`；两半
+ *  之间不产生新转场。调用方先算好 `secondId`（与后端 SplitClip
+ *  同规则：`nextClipId(t)`），再调本函数、再插后一半。 */
+export function followTransitionsOnSplit(t: Timeline, index: number, secondId: string): void {
+  const tr = transitionAt(t, index);
+  if (tr) tr.left = secondId;
 }
 
 /** 在边界 `index` 上加一条转场（PUSH-98，后端 `AddTransition`
@@ -336,7 +326,8 @@ export function followTransitionsOnSplit(t: Timeline, index: number): void {
  *  返回 null；非法时不改时间线、返回中文原因。合法条件：边界
  *  连接片段 `index` 与 `index + 1`（须有后一片）、两片段同轨、
  *  该边界尚无转场、类型合法、时长 > 0 且短于两片段。新条目按
- *  边界插进数组（与后端保存顺序一致）。 */
+ *  左片段位置插进数组（与后端保存顺序一致，PUSH-101 存的是
+ *  两片的 id 对）。 */
 export function addTransition(
   t: Timeline,
   index: number,
@@ -360,8 +351,15 @@ export function addTransition(
   if (!(duration > 0) || duration >= left.duration || duration >= right.duration) {
     return `转场时长必须大于 0 且小于相邻片段时长`;
   }
-  t.transitions.push({ index, type, duration });
-  t.transitions.sort((a, b) => a.index - b.index);
+  t.transitions.push({ left: clipIdAt(t, index), right: clipIdAt(t, index + 1), type, duration });
+  // 按左片段当前位置排序（与后端 AddTransition 同规则），休眠
+  // 条目也按左片段位置排。
+  const order = t.clips.map((_, i) => clipIdAt(t, i));
+  t.transitions.sort((a, b) => {
+    const pa = order.indexOf(a.left);
+    const pb = order.indexOf(b.left);
+    return (pa < 0 ? Number.MAX_SAFE_INTEGER : pa) - (pb < 0 ? Number.MAX_SAFE_INTEGER : pb);
+  });
   return null;
 }
 
@@ -369,7 +367,14 @@ export function addTransition(
  *  的前端镜像，只服务 Tauri 不可用的本地降级）：有转场时删掉
  *  并返回 null；没有时不改时间线、返回中文原因。 */
 export function removeTransition(t: Timeline, index: number): string | null {
-  const pos = t.transitions.findIndex((tr) => tr.index === index);
+  const left = t.clips[index];
+  const right = t.clips[index + 1];
+  const pos =
+    left && right
+      ? t.transitions.findIndex(
+          (tr) => tr.left === clipIdAt(t, index) && tr.right === clipIdAt(t, index + 1),
+        )
+      : -1;
   if (pos < 0) {
     return `边界 ${index} 处没有转场`;
   }
@@ -728,36 +733,41 @@ export function validateLocally(t: Timeline): ValidationResult {
       errors.push(`片段 ${i + 1} 的轨道 "${trackId}" 不存在`);
     }
   });
-  // 转场（PUSH-96：稀疏结构，每条按 `index` 边界校验；重复边界、
-  // 越界、跨轨都拒绝，时长须短于它连接的两个片段）。
-  const seenBoundaries = new Set<number>();
+  // 转场（PUSH-101：按片段 id 对认；重复 id 对、未知片段、时长
+  // 不短于两片都拒绝；暂时不相邻或跨轨的对只是休眠，不拒绝——
+  // 时长校验与片段对本身有关，相邻与否都做）。
+  const seenPairs = new Set<string>();
   t.transitions.forEach((tr) => {
-    const n = tr.index + 1;
+    const li = clipIndexById(t, tr.left);
+    const ri = clipIndexById(t, tr.right);
+    const label =
+      li !== undefined && ri !== undefined
+        ? `转场（片段 ${li + 1} → 片段 ${ri + 1}）`
+        : `转场（${tr.left} → ${tr.right}）`;
     if (!isValidTransitionType(tr.type)) {
       errors.push(
-        `转场 ${n} 的类型 "${tr.type}" 不支持（可选：cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve）`,
+        `${label}的类型 "${tr.type}" 不支持（可选：cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve）`,
       );
     }
-    if (seenBoundaries.has(tr.index)) {
-      errors.push(`转场 ${n} 的边界重复（已有另一条转场连接片段 ${n} 与 ${n + 1}）`);
+    const pairKey = `${tr.left}→${tr.right}`;
+    if (seenPairs.has(pairKey)) {
+      errors.push(`${label}重复（已有另一条转场连接同一对片段）`);
     }
-    seenBoundaries.add(tr.index);
-    if (!Number.isInteger(tr.index) || tr.index < 0 || tr.index + 1 >= t.clips.length) {
-      errors.push(`转场 ${n} 越界：没有片段 ${n + 1} 可连接`);
+    seenPairs.add(pairKey);
+    if (li === undefined) {
+      errors.push(`转场连接的片段 "${tr.left}" 不存在`);
+      return;
+    }
+    if (ri === undefined) {
+      errors.push(`转场连接的片段 "${tr.right}" 不存在`);
       return;
     }
     if (!Number.isFinite(tr.duration) || tr.duration <= 0) {
-      errors.push(`转场 ${n} 的时长必须大于 0，当前 ${Number.isFinite(tr.duration) ? formatSecs(tr.duration) : tr.duration}`);
+      errors.push(`${label}的时长必须大于 0，当前 ${Number.isFinite(tr.duration) ? formatSecs(tr.duration) : tr.duration}`);
     } else {
-      const a = t.clips[tr.index].track ?? DEFAULT_TRACK_ID;
-      const b = t.clips[tr.index + 1].track ?? DEFAULT_TRACK_ID;
-      if (a !== b) {
-        errors.push(`转场 ${n} 连接了不同轨道的片段（${a} → ${b}），请先去掉转场再跨轨移动`);
-      } else {
-        const limit = Math.min(t.clips[tr.index].duration, t.clips[tr.index + 1].duration);
-        if (tr.duration >= limit) {
-          errors.push(`转场 ${n} 的时长 ${formatSecs(tr.duration)} 必须小于相邻片段时长（${formatSecs(limit)}）`);
-        }
+      const limit = Math.min(t.clips[li].duration, t.clips[ri].duration);
+      if (tr.duration >= limit) {
+        errors.push(`${label}的时长 ${formatSecs(tr.duration)} 必须小于相邻片段时长（${formatSecs(limit)}）`);
       }
     }
   });
@@ -938,9 +948,12 @@ export function parseTimeline(raw: unknown): Timeline {
   }
   const KNOWN_CLIP = new Set(["id", "src", "duration", "track", "start", "caption"]);
 
-  // 片段 id（PUSH-100）：有就原样保留，缺失（旧文件）或空串时按
-  // 位置派生 `clip-{n}`，跳过已被占用的 id（与后端
-  // `assign_missing_clip_ids` 同规则），所以解析后每片段都有 id。
+  // 片段 id（PUSH-100 派生、PUSH-101 去重，与后端
+  // `assign_missing_clip_ids` 同规则）：有就原样保留，缺失
+  // （旧文件）或空串时按位置派生 `clip-{n}`，跳过已被占用的 id
+  // （含文件中靠后的显式 id）；重复 id 的后出现者重命名为新的
+  // `clip-{n}`（取最大后缀 + 1），第一个出现者保留原 id。加载
+  // 永不因重复 id 拒绝旧文件。所以解析后每片段都有唯一的 id。
   const parsedClips: Clip[] = clips.map((c) => {
     const clip = c as Record<string, unknown>;
     const clipExtra: Record<string, unknown> = {};
@@ -962,13 +975,34 @@ export function parseTimeline(raw: unknown): Timeline {
     };
   });
   {
-    const taken = new Set(parsedClips.map((c) => c.id));
-    parsedClips.forEach((c, i) => {
-      if (c.id) return;
-      let n = i;
+    const taken = new Set(parsedClips.map((c) => c.id).filter((id) => id));
+    const seen = new Set<string>();
+    const freshId = (): string => {
+      let n = 0;
+      for (const id of taken) {
+        const m = /^clip-(\d+)$/.exec(id ?? "");
+        if (m) n = Math.max(n, Number(m[1]) + 1);
+      }
       while (taken.has(`clip-${n}`)) n++;
-      c.id = `clip-${n}`;
-      taken.add(c.id);
+      return `clip-${n}`;
+    };
+    parsedClips.forEach((c, i) => {
+      if (!c.id) {
+        let n = i;
+        while (taken.has(`clip-${n}`)) n++;
+        c.id = `clip-${n}`;
+        taken.add(c.id);
+        seen.add(c.id);
+        return;
+      }
+      if (seen.has(c.id)) {
+        // 重复 id：重命名这次出现（第一个出现者保留原 id）。
+        c.id = freshId();
+        taken.add(c.id);
+        seen.add(c.id);
+        return;
+      }
+      seen.add(c.id);
     });
   }
 
@@ -982,12 +1016,30 @@ export function parseTimeline(raw: unknown): Timeline {
     transitions: transitions.map((tr, pos) => {
       const t = tr as Record<string, unknown>;
       const rawType = typeof t.type === "string" ? t.type : "cross-fade";
-      // 稀疏结构（PUSH-96）：`index` 缺失时按数组位置补——
-      // 旧稠密文件就这么读入，语义不变；保存时一律写出 index。
+      const duration = typeof t.duration === "number" ? t.duration : 0.5;
+      // PUSH-101：新文件写 `left` / `right`（两片的稳定 id），原
+      // 样保留；旧文件写 `index`（PUSH-96..100）或什么都不写（稠
+      // 密文件），按 index（缺失时数组位置）找左右两片的 id 派生
+      // ——片段 id 已在上面派生 / 去重好，转场一定指向最终的 id。
+      // `index` 越界、只给一边 id 时抛错（与后端 `from_json`
+      // 拒绝一致）；保存时一律写 left / right，不写 index。
+      const left = typeof t.left === "string" ? t.left : undefined;
+      const right = typeof t.right === "string" ? t.right : undefined;
+      if (left !== undefined || right !== undefined) {
+        if (left === undefined || right === undefined) {
+          throw new Error("转场必须同时给出 left 与 right，或给出 index。");
+        }
+        return { left, right, type: normalizeTransitionType(rawType), duration };
+      }
+      const idx = typeof t.index === "number" ? t.index : pos;
+      if (!Number.isInteger(idx) || idx < 0 || idx + 1 >= parsedClips.length) {
+        throw new Error(`转场 ${idx + 1} 越界：没有片段 ${idx + 2} 可连接。`);
+      }
       return {
-        index: typeof t.index === "number" ? t.index : pos,
+        left: parsedClips[idx].id as string,
+        right: parsedClips[idx + 1].id as string,
         type: normalizeTransitionType(rawType),
-        duration: typeof t.duration === "number" ? t.duration : 0.5,
+        duration,
       };
     }),
     bgm,
@@ -1062,24 +1114,28 @@ export const SAMPLE_TIMELINE: Timeline = {
   tracks: [defaultMainTrack()],
   clips: [
     {
+      id: "clip-0",
       src: "/home/hatch/workspace/imagine_media/media-generation-qingxi-town-vol1-0-72368ec6-b2cd-4805-9754-394568e627ac.webp",
       duration: 3,
       track: "v1",
       caption: "青溪雪夜",
     },
     {
+      id: "clip-1",
       src: "/home/hatch/workspace/imagine_media/media-generation-shen-qingya-vol1-0-694693cc-8b91-4d4b-b3ed-ed52572c70f0.webp",
       duration: 3,
       track: "v1",
       caption: "沈青崖，25 岁木匠",
     },
     {
+      id: "clip-2",
       src: "/home/hatch/workspace/imagine_media/media-generation-su-wanqing-vol1-0-b607a15d-c809-4d4b-b3ed-ed52572c70f0.webp",
       duration: 3,
       track: "v1",
       caption: "苏晚晴，掌心写字",
     },
     {
+      id: "clip-3",
       src: "/home/hatch/workspace/imagine_media/media-generation-oil-lamp-scene-vol1-0-be57980b-1d33-4992-bea2-f443146d2662.webp",
       duration: 3,
       track: "v1",
@@ -1087,9 +1143,9 @@ export const SAMPLE_TIMELINE: Timeline = {
     },
   ],
   transitions: [
-    { index: 0, type: "cross-fade", duration: 0.5 },
-    { index: 1, type: "cross-fade", duration: 0.5 },
-    { index: 2, type: "cross-fade", duration: 0.5 },
+    { left: "clip-0", right: "clip-1", type: "cross-fade", duration: 0.5 },
+    { left: "clip-1", right: "clip-2", type: "cross-fade", duration: 0.5 },
+    { left: "clip-2", right: "clip-3", type: "cross-fade", duration: 0.5 },
   ],
   bgm: null,
   subtitles: [

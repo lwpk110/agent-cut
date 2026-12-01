@@ -358,7 +358,9 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
-                index: 0,
+                left: "clip-0".into(),
+                right: "clip-1".into(),
+                index: None,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1281,7 +1283,9 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
-                index: 0,
+                left: "clip-15".into(),
+                right: "clip-16".into(),
+                index: None,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1539,7 +1543,9 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
-                index: 0,
+                left: "clip-23".into(),
+                right: "clip-24".into(),
+                index: None,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1613,7 +1619,9 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
-                index: 0,
+                left: "clip-26".into(),
+                right: "clip-27".into(),
+                index: None,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.2),
             }],

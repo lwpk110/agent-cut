@@ -72,13 +72,18 @@ pub struct Timeline {
     pub tracks: Vec<Track>,
     pub clips: Vec<Clip>,
     /// Sparse transitions (PUSH-96): one entry per boundary
-    /// that has a transition, keyed by the left clip's global
-    /// index (`Transition::index` joins clips `index` and
-    /// `index + 1`). Old dense files — entries without an
-    /// `index` — load with the array position as the index
-    /// (see `deserialize_transitions`), so every file
-    /// written before PUSH-96 loads unchanged; new files
-    /// always write `index`.
+    /// that has a transition, keyed by the ids of the two
+    /// clips it joins (`Transition::left` / `right`, PUSH-101).
+    /// A transition is live only while its pair is globally
+    /// adjacent and on the same track; otherwise it is dormant
+    /// (kept, renders as a hard cut, revives when the pair is
+    /// adjacent again — see `Transition`). Old files — entries
+    /// with an `index` (PUSH-96..100) or without one (dense,
+    /// pre-PUSH-96) — load with the index (or array position)
+    /// resolved to the clip id pair (see
+    /// `deserialize_transitions` and
+    /// `resolve_transition_indices`); new files always write
+    /// `left` / `right` and no `index`.
     #[serde(default, deserialize_with = "deserialize_transitions")]
     pub transitions: Vec<Transition>,
     #[serde(default)]
@@ -271,11 +276,12 @@ pub struct Clip {
     /// plan): every clip has one. Old files without `id` get
     /// `clip-{n}` derived from the clip's position on load (see
     /// `Timeline::assign_missing_clip_ids`), and it is always
-    /// written back on serialize. Nothing reads it yet —
-    /// transitions still key by boundary index (step 2 will key
-    /// them by clip id pairs) — so this field changes no
-    /// behaviour. `id` is a plain field, not part of `extra`:
-    /// a file that already carries an `id` keeps it verbatim.
+    /// written back on serialize. Since PUSH-101 transitions
+    /// key by clip id pairs (`Transition::left` / `right`),
+    /// so this field is what a transition holds on to — see
+    /// the tombstone rule in `Transition`. `id` is a plain
+    /// field, not part of `extra`: a file that already carries
+    /// an `id` keeps it verbatim.
     #[serde(default)]
     pub id: String,
     /// Unknown clip fields, kept verbatim and written back on save.
@@ -283,20 +289,42 @@ pub struct Clip {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+/// A transition joins two clips (PUSH-101: keyed by the
+/// clips' stable ids, not by a boundary number). It is live
+/// only while its pair is globally adjacent and on the same
+/// track — then render xfade-joins them and `track_windows`
+/// subtracts the overlap. While the pair is temporarily
+/// non-adjacent (a clip moved away, a copy inserted between
+/// them, one of them on another track) the transition is
+/// dormant: it is kept verbatim, renders as a hard cut, and
+/// revives on its own when the pair is adjacent again. Only
+/// deleting one of the two clips discards it (see
+/// `Timeline::drop_transitions_for_clip`). A dormant
+/// transition still has its duration validated (shorter than
+/// both clips), so a bad duration can never hide until the
+/// pair revives.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Transition {
-    /// Global index of the left clip: this transition joins
-    /// clips `index` and `index + 1` (PUSH-96: sparse — the
-    /// entry lives at its boundary, not at its array
-    /// position, so an overlay / title pair at the end of
-    /// the global order can have a transition without filler
-    /// entries for the boundaries before it). Serialized
-    /// first, as `"index"`. A lone `Transition` parsed
-    /// without `index` defaults to 0; the timeline-level
-    /// `deserialize_transitions` fills in the array
-    /// position for old dense files instead.
+    /// Id of the left clip: this transition joins the clip
+    /// with this id to the clip with `right`. Serialized
+    /// first, as `"left"`. Defaults to `""` when parsed
+    /// without it (an old `index` entry — see `index` below).
     #[serde(default)]
-    pub index: usize,
+    pub left: String,
+    /// Id of the right clip. Serialized second, as `"right"`.
+    #[serde(default)]
+    pub right: String,
+    /// Legacy migration-only field (PUSH-101): the boundary
+    /// number an old file stored (`index`, PUSH-96..100) or
+    /// the array position of a dense entry (pre-PUSH-96).
+    /// Parsed, never serialized, never read by any behaviour
+    /// — `Timeline::from_json` resolves it to `left` /
+    /// `right` right after the clip ids are assigned and then
+    /// clears it. A lone `Transition` parsed without `left` /
+    /// `right` carries its `index` here until the timeline
+    /// resolves it.
+    #[serde(default, skip_serializing)]
+    pub index: Option<usize>,
     /// Transition kind, serialized as the `type` string in
     /// timeline.json. Canonical names use hyphens
     /// (`cross-fade`, `fade-black`, `fade-white`, `wipe-left`,
@@ -316,42 +344,84 @@ pub struct Transition {
 }
 
 /// One transition entry as it appears in timeline.json:
-/// `index` is optional — old dense files omit it, and then
-/// the entry joins the clips at its array position.
+/// new files carry `left` / `right` (clip ids); old files
+/// carry `index` (PUSH-96..100) or neither (dense files,
+/// pre-PUSH-96 — then the array position is the boundary).
+/// Exactly one of the two forms may appear: `left` without
+/// `right` (or vice versa) is a parse error.
 #[derive(Deserialize)]
 struct RawTransition {
     #[serde(default)]
     index: Option<usize>,
+    #[serde(default)]
+    left: Option<String>,
+    #[serde(default)]
+    right: Option<String>,
     #[serde(rename = "type", default = "default_transition_kind")]
     kind: TransitionKind,
     #[serde(with = "tick_seconds")]
     duration: Tick,
 }
 
-/// Timeline-level transitions deserializer (PUSH-96): each
-/// entry's `index`, when present, is its boundary; when
-/// absent (every file written before PUSH-96) the array
-/// position is the boundary, so dense files load with
-/// exactly their old meaning. New files always write
-/// `index` (see `Transition::index`).
+/// Timeline-level transitions deserializer (PUSH-96, reworked
+/// PUSH-101): an entry with `left` / `right` keeps its id
+/// pair and any `index` is ignored; an entry without them
+/// keeps its `index` (or the array position for old dense
+/// files) in `Transition::index`, to be resolved to ids by
+/// `Timeline::from_json` once the clip ids are assigned.
+/// New files always write `left` / `right` (see
+/// `Transition`).
 fn deserialize_transitions<'de, D>(deserializer: D) -> Result<Vec<Transition>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let raw = Vec::<RawTransition>::deserialize(deserializer)?;
-    Ok(raw
-        .into_iter()
+    raw.into_iter()
         .enumerate()
-        .map(|(pos, r)| Transition {
-            index: r.index.unwrap_or(pos),
-            kind: r.kind,
-            duration: r.duration,
+        .map(|(pos, r)| match (r.left, r.right) {
+            (Some(left), Some(right)) => Ok(Transition {
+                left,
+                right,
+                index: None,
+                kind: r.kind,
+                duration: r.duration,
+            }),
+            (None, None) => Ok(Transition {
+                left: String::new(),
+                right: String::new(),
+                index: Some(r.index.unwrap_or(pos)),
+                kind: r.kind,
+                duration: r.duration,
+            }),
+            _ => Err(serde::de::Error::custom(
+                "transition must have both left and right, or an index",
+            )),
         })
-        .collect())
+        .collect()
 }
 
 fn default_transition_kind() -> TransitionKind {
     TransitionKind::CrossFade
+}
+
+/// A fresh `clip-{n}` id no id in `taken` uses (PUSH-101):
+/// `n` is one past the largest numeric `clip-N` suffix in
+/// `taken` (`0` when there is none), skipping any id already
+/// taken. Shared by `Timeline::next_clip_id` and the
+/// duplicate-id rename in `assign_missing_clip_ids`, so both
+/// hand out ids by the same rule.
+fn fresh_clip_id(taken: &std::collections::HashSet<String>) -> String {
+    let mut n = taken
+        .iter()
+        .filter_map(|id| id.strip_prefix("clip-"))
+        .filter_map(|s| s.parse::<usize>().ok())
+        .max()
+        .map(|m| m + 1)
+        .unwrap_or(0);
+    while taken.contains(&format!("clip-{n}")) {
+        n += 1;
+    }
+    format!("clip-{n}")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -421,8 +491,8 @@ pub enum TimelineError {
     BadClipDuration(usize, Tick),
     #[error("clip {0} has empty src")]
     EmptyClipSrc(usize),
-    #[error("transition {0} duration {1} must be > 0 and shorter than neighbouring clips")]
-    BadTransition(usize, Tick),
+    #[error("transition {0} → {1} duration {2} must be > 0 and shorter than neighbouring clips")]
+    BadTransition(String, String, Tick),
     #[error("bgm volume {0} must be between 0 and 1")]
     BadBgmVolume(f64),
     #[error("subtitle {0} must have start < end (got {1}..{2})")]
@@ -445,10 +515,10 @@ pub enum TimelineError {
         "transition {0} joins clip {1} with explicit start {2}, but its sequential position is {3}"
     )]
     TransitionWithExplicitStart(usize, usize, Tick, Tick),
-    #[error("transition {0} joins clips on different tracks")]
-    CrossTrackTransition(usize),
-    #[error("duplicate transition at boundary {0}")]
-    DuplicateTransition(usize),
+    #[error("duplicate transition for clip pair {0} → {1}")]
+    DuplicateTransition(String, String),
+    #[error("transition joins unknown clip \"{0}\"")]
+    TransitionUnknownClip(String),
     #[error("transition {0} joins clip {0} with clip {1}, but the timeline has only {2} clips")]
     TransitionOutOfRange(usize, usize, usize),
     #[error("gap color \"{0}\" must be a #RRGGBB hex color")]
@@ -475,6 +545,11 @@ impl Timeline {
         // their position (`clip-{n}`), before validation runs,
         // so every timeline in memory has an id on every clip.
         t.assign_missing_clip_ids();
+        // PUSH-101: transitions stored as a legacy `index`
+        // resolve to their clip id pair now that the ids are
+        // assigned (and de-duplicated, so the pair always
+        // points at the final ids).
+        t.resolve_transition_indices()?;
         t.validate()?;
         Ok(t)
     }
@@ -538,38 +613,48 @@ impl Timeline {
                 return Err(TimelineError::UnknownClipTrack(i, c.track.clone()));
             }
         }
-        // Sparse transitions (PUSH-96): each entry is keyed
-        // by its boundary `index` — it joins clips `index`
-        // and `index + 1`, wherever they sit in the global
-        // order. Two entries on one boundary, a boundary
-        // past the last clip, and a cross-track join are all
-        // rejected; a transition shorter than both clips it
-        // joins is the only other requirement, matching the
-        // prototype rule.
+        // Transitions (PUSH-101): keyed by the clip id pair
+        // they join. Two entries on one pair, a pair naming
+        // a clip that is not on the timeline, and a duration
+        // not shorter than both clips are all rejected — those
+        // are properties of the pair itself, so they hold
+        // whether the pair is live or dormant. A pair that is
+        // only temporarily non-adjacent (or cross-track) is
+        // dormant, not an error: it renders as a hard cut and
+        // revives when the pair is same-track adjacent again,
+        // so it must survive validation untouched.
         for (i, t) in self.transitions.iter().enumerate() {
-            if self.transitions[..i].iter().any(|u| u.index == t.index) {
-                return Err(TimelineError::DuplicateTransition(t.index));
+            if self.transitions[..i]
+                .iter()
+                .any(|u| u.left == t.left && u.right == t.right)
+            {
+                return Err(TimelineError::DuplicateTransition(
+                    t.left.clone(),
+                    t.right.clone(),
+                ));
             }
         }
         for t in &self.transitions {
+            let Some(li) = self.clip_index_by_id(&t.left) else {
+                return Err(TimelineError::TransitionUnknownClip(t.left.clone()));
+            };
+            let Some(ri) = self.clip_index_by_id(&t.right) else {
+                return Err(TimelineError::TransitionUnknownClip(t.right.clone()));
+            };
             if !t.duration.is_positive() {
-                return Err(TimelineError::BadTransition(t.index, t.duration));
-            }
-            if t.index + 1 >= self.clips.len() {
-                return Err(TimelineError::TransitionOutOfRange(
-                    t.index,
-                    t.index + 1,
-                    self.clips.len(),
+                return Err(TimelineError::BadTransition(
+                    t.left.clone(),
+                    t.right.clone(),
+                    t.duration,
                 ));
             }
-            if self.clips[t.index].track != self.clips[t.index + 1].track {
-                return Err(TimelineError::CrossTrackTransition(t.index));
-            }
-            let limit = self.clips[t.index]
-                .duration
-                .min(self.clips[t.index + 1].duration);
+            let limit = self.clips[li].duration.min(self.clips[ri].duration);
             if t.duration >= limit {
-                return Err(TimelineError::BadTransition(t.index, t.duration));
+                return Err(TimelineError::BadTransition(
+                    t.left.clone(),
+                    t.right.clone(),
+                    t.duration,
+                ));
             }
         }
         // Explicit starts (PUSH-82, main track since PUSH-84):
@@ -642,10 +727,88 @@ impl Timeline {
     }
 
     /// The transition joining clips `index` and `index + 1`,
-    /// if one exists (PUSH-96: sparse lookup by boundary —
-    /// the array position means nothing anymore).
+    /// if one exists (PUSH-101: resolved by the clips' stable
+    /// ids — the pair stored on the transition — not by array
+    /// position). A dormant pair (temporarily non-adjacent or
+    /// cross-track) still answers here: it is the transition
+    /// joining those two clips, it just does not render until
+    /// the pair is same-track adjacent again. Render and
+    /// `track_windows` only ever ask about same-track
+    /// consecutive clips, so a dormant entry can never leak
+    /// into an xfade chain.
     pub fn transition_at(&self, index: usize) -> Option<&Transition> {
-        self.transitions.iter().find(|t| t.index == index)
+        let left = self.clips.get(index)?;
+        let right = self.clips.get(index + 1)?;
+        self.transition_between(&left.id, &right.id)
+    }
+
+    /// The transition joining clips `index` and `index + 1`,
+    /// mutably (same pair resolution as [`transition_at`]).
+    pub fn transition_at_mut(&mut self, index: usize) -> Option<&mut Transition> {
+        let left = self.clips.get(index)?.id.clone();
+        let right = self.clips.get(index + 1)?.id.clone();
+        self.transitions
+            .iter_mut()
+            .find(|t| t.left == left && t.right == right)
+    }
+
+    /// The transition joining the clip pair (`left`, `right`),
+    /// if one is stored — regardless of whether the pair is
+    /// live or dormant right now.
+    pub fn transition_between(&self, left: &str, right: &str) -> Option<&Transition> {
+        self.transitions
+            .iter()
+            .find(|t| t.left == left && t.right == right)
+    }
+
+    /// Global index of the clip with this id, if it is on the
+    /// timeline.
+    pub fn clip_index_by_id(&self, id: &str) -> Option<usize> {
+        self.clips.iter().position(|c| c.id == id)
+    }
+
+    /// Current boundary of a transition: the global index of
+    /// its left clip when the pair is adjacent (the right clip
+    /// immediately follows the left one), `None` while the
+    /// pair is dormant. A cross-track but globally adjacent
+    /// pair still has a boundary — it can be seen, edited and
+    /// removed in the UI; only a non-adjacent pair has none.
+    pub fn transition_boundary(&self, tr: &Transition) -> Option<usize> {
+        let li = self.clip_index_by_id(&tr.left)?;
+        let ri = self.clip_index_by_id(&tr.right)?;
+        (ri == li + 1).then_some(li)
+    }
+
+    /// Resolve legacy `index` transitions to clip id pairs
+    /// (PUSH-101): after `assign_missing_clip_ids` ran, every
+    /// transition that still carries an `index` (an old file's
+    /// boundary, or a dense entry's array position) takes its
+    /// `left` / `right` from the clips at that boundary, and
+    /// the `index` is cleared — it never survives a load.
+    /// Entries that already carry `left` / `right` only have
+    /// a stray `index` cleared. An out-of-range index is a
+    /// load error, as before.
+    fn resolve_transition_indices(&mut self) -> Result<(), TimelineError> {
+        for tr in self.transitions.iter_mut() {
+            if !tr.left.is_empty() || !tr.right.is_empty() {
+                tr.index = None;
+                continue;
+            }
+            let Some(i) = tr.index else {
+                continue;
+            };
+            if i + 1 >= self.clips.len() {
+                return Err(TimelineError::TransitionOutOfRange(
+                    i,
+                    i + 1,
+                    self.clips.len(),
+                ));
+            }
+            tr.left = self.clips[i].id.clone();
+            tr.right = self.clips[i + 1].id.clone();
+            tr.index = None;
+        }
+        Ok(())
     }
 
     /// Give every clip without an id one (PUSH-100): `clip-{n}`
@@ -657,22 +820,46 @@ impl Timeline {
     /// a timeline built by hand (struct literal, commands)
     /// assigns ids at construction instead — see
     /// [`Timeline::next_clip_id`].
+    ///
+    /// Uniqueness (PUSH-101): a hand-written file may repeat
+    /// an id — `validate` deliberately does not reject that
+    /// (it would refuse files that used to load), so loading
+    /// renames the later occurrences to fresh `clip-{n}` ids
+    /// instead. The first occurrence keeps its id; the rename
+    /// happens before transitions resolve their `index`, so a
+    /// migrated transition always points at the final ids.
     pub fn assign_missing_clip_ids(&mut self) {
-        let mut taken: std::collections::HashSet<String> =
-            self.clips.iter().map(|c| c.id.clone()).collect();
+        // Ids already in the file, for derivation to skip —
+        // including ids that appear later in the array (PUSH-100:
+        // a missing id next to an explicit `clip-1` skips it
+        // instead of colliding with it).
+        let mut taken: std::collections::HashSet<String> = self
+            .clips
+            .iter()
+            .filter(|c| !c.id.trim().is_empty())
+            .map(|c| c.id.clone())
+            .collect();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (i, clip) in self.clips.iter_mut().enumerate() {
-            if !clip.id.trim().is_empty() {
-                continue;
-            }
-            let mut n = i;
-            loop {
-                let candidate = format!("clip-{n}");
-                if !taken.contains(&candidate) {
-                    taken.insert(candidate.clone());
-                    clip.id = candidate;
-                    break;
+            if clip.id.trim().is_empty() {
+                let mut n = i;
+                loop {
+                    let candidate = format!("clip-{n}");
+                    if !taken.contains(&candidate) {
+                        taken.insert(candidate.clone());
+                        seen.insert(candidate.clone());
+                        clip.id = candidate;
+                        break;
+                    }
+                    n += 1;
                 }
-                n += 1;
+            } else if !seen.insert(clip.id.clone()) {
+                // Duplicate id: rename this later occurrence
+                // to a fresh id (same rule as `next_clip_id`),
+                // never rewrite the first occurrence.
+                let fresh = fresh_clip_id(&taken);
+                taken.insert(fresh.clone());
+                clip.id = fresh;
             }
         }
     }
@@ -684,41 +871,19 @@ impl Timeline {
     /// an id that is still on the timeline, and existing ids
     /// are never rewritten.
     pub fn next_clip_id(&self) -> String {
-        let mut n = self
-            .clips
-            .iter()
-            .filter_map(|c| c.id.strip_prefix("clip-"))
-            .filter_map(|s| s.parse::<usize>().ok())
-            .max()
-            .map(|m| m + 1)
-            .unwrap_or(0);
-        while self.clips.iter().any(|c| c.id == format!("clip-{n}")) {
-            n += 1;
-        }
-        format!("clip-{n}")
+        let taken: std::collections::HashSet<String> =
+            self.clips.iter().map(|c| c.id.clone()).collect();
+        fresh_clip_id(&taken)
     }
 
-    /// Re-map every transition boundary through `map`
-    /// (PUSH-97): `Some(new)` keeps the transition at the new
-    /// boundary, `None` drops it. Clip edits call this so a
-    /// transition follows the clip pair it joins instead of
-    /// staying at a stale number — remove / move / duplicate /
-    /// split each pass its own mapping, and `apply` still runs
-    /// the final `validate` as the backstop (a mapping that
-    /// produced a duplicate or out-of-range boundary would be
-    /// rejected there, not silently kept). Array order is
-    /// preserved; dropped entries are gone.
-    pub fn remap_transitions(&mut self, map: impl Fn(usize) -> Option<usize>) {
-        let mut kept = Vec::with_capacity(self.transitions.len());
-        for tr in self.transitions.drain(..) {
-            if let Some(new_index) = map(tr.index) {
-                kept.push(Transition {
-                    index: new_index,
-                    ..tr
-                });
-            }
-        }
-        self.transitions = kept;
+    /// Drop every transition touching the clip with this id
+    /// (PUSH-101 tombstone rule): deleting a clip discards its
+    /// transitions. No other edit drops transitions — keyed by
+    /// clip id pair, they follow the pair on their own, going
+    /// dormant while the pair is temporarily non-adjacent and
+    /// reviving when it is adjacent again.
+    pub fn drop_transitions_for_clip(&mut self, id: &str) {
+        self.transitions.retain(|t| t.left != id && t.right != id);
     }
 
     /// `(index, clip)` pairs sitting on the given track, in
@@ -1204,10 +1369,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_cross_track_transition() {
-        // The transition joins clip 0 (v1) and clip 1 (v2): the
-        // join is meaningless, so it is rejected, not rendered
-        // as a sequential cut.
+    fn cross_track_transition_is_dormant_not_an_error() {
+        // PUSH-101: the transition joins clip 0 (v1) and clip
+        // 1 (v2) — the pair is cross-track, so the transition
+        // is dormant: it loads, validates, and renders as a
+        // hard cut (no overlap deducted from the total), and
+        // it revives if the pair becomes same-track adjacent
+        // again. It used to be rejected (PUSH-96..100); the
+        // rejection had to go, or `move_clip_to_track` could
+        // not keep transitions.
         let json = r#"{
             "title": "x", "aspect": "9:16", "fps": 30,
             "tracks": [
@@ -1220,10 +1390,15 @@ mod tests {
             ],
             "transitions": [{"type": "cross-fade", "duration": 0.5}]
         }"#;
-        assert!(matches!(
-            Timeline::from_json(json),
-            Err(TimelineError::CrossTrackTransition(0))
-        ));
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.transitions.len(), 1);
+        assert_eq!(t.transitions[0].left, "clip-0");
+        assert_eq!(t.transitions[0].right, "clip-1");
+        // The pair is globally adjacent, so it still has a
+        // boundary — but no track's windows join the two
+        // clips, so nothing is deducted.
+        assert_eq!(t.transition_boundary(&t.transitions[0]), Some(0));
+        assert_eq!(t.total_duration(), Tick::from_seconds(3.0));
     }
 
     #[test]
@@ -1280,7 +1455,9 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
-                index: 0,
+                left: "clip-1".into(),
+                right: "clip-2".into(),
+                index: None,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1334,7 +1511,7 @@ mod tests {
         t.transitions[0].duration = Tick::from_seconds(3.0);
         assert!(matches!(
             t.validate(),
-            Err(TimelineError::BadTransition(0, _))
+            Err(TimelineError::BadTransition(_, _, _))
         ));
     }
 
@@ -1556,7 +1733,9 @@ mod tests {
                 },
             ],
             transitions: vec![Transition {
-                index: 0,
+                left: "clip-5".into(),
+                right: "clip-6".into(),
+                index: None,
                 kind: TransitionKind::CrossFade,
                 duration: Tick::from_seconds(0.5),
             }],
@@ -1976,7 +2155,11 @@ mod tests {
         }"#;
         let t = Timeline::from_json(json).unwrap();
         assert_eq!(t.transitions.len(), 1);
-        assert_eq!(t.transitions[0].index, 2);
+        // PUSH-101: the legacy index migrated to the clip id
+        // pair (clips are clip-0..clip-3 by position).
+        assert_eq!(t.transitions[0].left, "clip-2");
+        assert_eq!(t.transitions[0].right, "clip-3");
+        assert_eq!(t.transitions[0].index, None);
         assert!(t.transition_at(0).is_none());
         assert!(t.transition_at(1).is_none());
         assert_eq!(
@@ -1995,19 +2178,29 @@ mod tests {
         // Total is the main track only: 3 + 3, no main
         // transition to deduct.
         assert_eq!(t.total_duration(), Tick::from_seconds(6.0));
-        // Saving writes the sparse entry back with its index.
+        // Saving writes the id pair back, and no `index`.
         let out = serde_json::to_string(&t).unwrap();
-        assert!(out.contains("\"index\":2"), "sparse index written: {out}");
+        assert!(
+            out.contains("\"left\":\"clip-2\""),
+            "id pair written: {out}"
+        );
+        assert!(
+            out.contains("\"right\":\"clip-3\""),
+            "id pair written: {out}"
+        );
+        assert!(!out.contains("\"index\""), "no index written: {out}");
         let back = Timeline::from_json(&out).unwrap();
-        assert_eq!(back.transitions[0].index, 2);
+        assert_eq!(back.transitions[0].left, "clip-2");
+        assert_eq!(back.transitions[0].right, "clip-3");
         assert_eq!(back.track_windows("v2")[1].1, Tick::from_seconds(1.5));
     }
 
     #[test]
     fn dense_transitions_file_loads_with_position_as_index() {
-        // An old file: the transition entry carries no
+        // An old file: the transition entries carry no
         // `index`, so the array position is the boundary —
-        // exactly the old dense meaning.
+        // exactly the old dense meaning. PUSH-101: the
+        // positions migrate to clip id pairs on load.
         let json = r#"{
             "title": "x", "aspect": "9:16", "fps": 30,
             "clips": [
@@ -2022,24 +2215,27 @@ mod tests {
         }"#;
         let t = Timeline::from_json(json).unwrap();
         assert_eq!(t.transitions.len(), 2);
-        assert_eq!(t.transitions[0].index, 0);
+        assert_eq!(t.transitions[0].left, "clip-0");
+        assert_eq!(t.transitions[0].right, "clip-1");
         assert_eq!(t.transitions[0].kind, TransitionKind::CrossFade);
-        assert_eq!(t.transitions[1].index, 1);
+        assert_eq!(t.transitions[1].left, "clip-1");
+        assert_eq!(t.transitions[1].right, "clip-2");
         assert_eq!(t.transitions[1].kind, TransitionKind::WipeLeft);
         assert_eq!(t.total_duration(), Tick::from_seconds(8.0));
-        // Saving migrates the file to the sparse form: both
-        // entries gain an explicit index.
+        // Saving migrates the file to the id-pair form: both
+        // entries gain left/right, and no `index` survives.
         let out = serde_json::to_string(&t).unwrap();
-        assert!(out.contains("\"index\":0"), "migrated: {out}");
-        assert!(out.contains("\"index\":1"), "migrated: {out}");
+        assert!(out.contains("\"left\":\"clip-0\""), "migrated: {out}");
+        assert!(out.contains("\"right\":\"clip-2\""), "migrated: {out}");
+        assert!(!out.contains("\"index\""), "migrated: {out}");
         let back = Timeline::from_json(&out).unwrap();
-        assert_eq!(back.transitions[0].index, 0);
-        assert_eq!(back.transitions[1].index, 1);
+        assert_eq!(back.transitions[0].left, "clip-0");
+        assert_eq!(back.transitions[1].right, "clip-2");
     }
 
     #[test]
     fn sparse_transition_validation_rejects_bad_boundaries() {
-        // Duplicate boundary: two entries on boundary 0.
+        // Duplicate pair: two entries joining the same clips.
         let dup = r#"{
             "title": "x", "aspect": "9:16", "fps": 30,
             "clips": [{"src": "a.webp", "duration": 3}, {"src": "b.webp", "duration": 3}],
@@ -2050,10 +2246,10 @@ mod tests {
         }"#;
         assert!(matches!(
             Timeline::from_json(dup),
-            Err(TimelineError::DuplicateTransition(0))
+            Err(TimelineError::DuplicateTransition(_, _))
         ));
         // Out of range: boundary 2 on a 2-clip timeline has
-        // no clip after it.
+        // no clip after it — the legacy index cannot resolve.
         let oob = r#"{
             "title": "x", "aspect": "9:16", "fps": 30,
             "clips": [{"src": "a.webp", "duration": 3}, {"src": "b.webp", "duration": 3}],
@@ -2063,25 +2259,76 @@ mod tests {
             Timeline::from_json(oob),
             Err(TimelineError::TransitionOutOfRange(2, 3, 2))
         ));
-        // Cross-track at a sparse boundary: boundary 1 joins
-        // the main clip 1 with the overlay clip 2.
-        let cross = r#"{
+        // A transition naming a clip that is not on the
+        // timeline is rejected, not silently dropped.
+        let unknown = r#"{
             "title": "x", "aspect": "9:16", "fps": 30,
-            "tracks": [
-                {"id": "v1", "kind": "video"},
-                {"id": "v2", "kind": "video"}
-            ],
+            "clips": [{"src": "a.webp", "duration": 3}, {"src": "b.webp", "duration": 3}],
+            "transitions": [{"left": "clip-0", "right": "clip-9", "type": "cross-fade", "duration": 0.5}]
+        }"#;
+        assert!(matches!(
+            Timeline::from_json(unknown),
+            Err(TimelineError::TransitionUnknownClip(_))
+        ));
+        // A transition with only one side of the pair is a
+        // parse error, not a migration.
+        let half = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [{"src": "a.webp", "duration": 3}, {"src": "b.webp", "duration": 3}],
+            "transitions": [{"left": "clip-0", "type": "cross-fade", "duration": 0.5}]
+        }"#;
+        assert!(Timeline::from_json(half).is_err());
+    }
+
+    #[test]
+    fn non_adjacent_transition_pair_is_dormant_and_valid() {
+        // PUSH-101 tombstone rule at the timeline level: a
+        // transition whose pair is not adjacent (here clip-0
+        // → clip-2, with clip-1 between them) is kept and
+        // validates — it renders as a hard cut and revives if
+        // the pair becomes adjacent again.
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
             "clips": [
-                {"src": "a.webp", "duration": 3, "track": "v1"},
-                {"src": "b.webp", "duration": 3, "track": "v1"},
-                {"src": "c.webp", "duration": 2, "track": "v2"},
-                {"src": "d.webp", "duration": 2, "track": "v2"}
+                {"src": "a.webp", "duration": 3},
+                {"src": "b.webp", "duration": 3},
+                {"src": "c.webp", "duration": 3}
+            ],
+            "transitions": [{"left": "clip-0", "right": "clip-2", "type": "cross-fade", "duration": 0.5}]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.transitions.len(), 1);
+        assert!(t.transition_at(0).is_none());
+        assert!(t.transition_at(1).is_none());
+        assert_eq!(t.transition_boundary(&t.transitions[0]), None);
+        // No overlap deducted: 3 + 3 + 3.
+        assert_eq!(t.total_duration(), Tick::from_seconds(9.0));
+    }
+
+    #[test]
+    fn duplicate_clip_ids_are_renamed_on_load() {
+        // PUSH-101 uniqueness rule: the first occurrence keeps
+        // its id, later ones are renamed to fresh clip-{n}
+        // ids — loading never rejects a file that used to load.
+        // The renamed clip keeps its place; a legacy-index
+        // transition migrates to the final (renamed) ids.
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [
+                {"id": "clip-0", "src": "a.webp", "duration": 3},
+                {"id": "clip-0", "src": "b.webp", "duration": 3},
+                {"src": "c.webp", "duration": 3}
             ],
             "transitions": [{"index": 1, "type": "cross-fade", "duration": 0.5}]
         }"#;
-        assert!(matches!(
-            Timeline::from_json(cross),
-            Err(TimelineError::CrossTrackTransition(1))
-        ));
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.clips[0].id, "clip-0");
+        assert_eq!(t.clips[1].id, "clip-1");
+        assert_eq!(t.clips[2].id, "clip-2");
+        // The transition joined clips 1 → 2 by index, so it
+        // now joins the renamed clip-1 → clip-2.
+        assert_eq!(t.transitions[0].left, "clip-1");
+        assert_eq!(t.transitions[0].right, "clip-2");
+        assert_eq!(t.transition_boundary(&t.transitions[0]), Some(1));
     }
 }

@@ -31,8 +31,8 @@
 // 22. 旧文件（无 tracks、无 clip track）迁移到主轨 v1。
 // 23. 总时长只计主轨：叠加轨片段不拉长总时长；主轨间转场重叠仍扣除；
 //     跨轨转场不参与主轨重叠扣除。
-// 24. 校验：跨轨转场拒绝、片段轨道不存在拒绝、轨道 id 重复拒绝、
-//     轨道类型非法时解析抛错。
+// 24. 校验：跨轨转场休眠不拒绝（PUSH-101）、片段轨道不存在拒绝、
+//     轨道 id 重复拒绝、轨道类型非法时解析抛错。
 // 25. 校验：标题轨纯文字片段 src 可空须有 caption，其他轨 src 空仍拒绝。
 // 26. 新增轨道建议 id 与默认名：按类型前缀取最小未用序号。
 // 27. trackWindows：顺序放置 / 显式 start / 转场重叠的窗口位置。
@@ -60,12 +60,12 @@
 //     负数 / 小数 / 非数字。
 // 43. 稀疏转场（PUSH-96）：叠加轨转场在全局顺序末尾仍生效——
 //     片段 [主轨、主轨、叠加、叠加]、转场 index 2；旧稠密文件
-//     （无 index）按数组位置读入、保存时写出 index；重复边界、
-//     越界、跨轨边界都拒绝。
-// 44. 转场跟随片段走（PUSH-97）：删除丢弃相邻两条边界、其余
-//     平移；移动时转场跟随片段对移到新边界、不再相邻则丢弃；
-//     换轨丢弃相邻两条边界；复制时副本不带转场、原右边界丢弃；
-//     分割时左边界归前一半、右边界归后一半。
+//     （无 index）按数组位置读入、保存时写出 left / right
+//     （PUSH-101）；重复 id 对拒绝、越界 index 解析抛错、跨轨
+//     的对休眠不拒绝。
+// 44. 转场跟随片段走（PUSH-101：按 id 对认）：删除丢弃涉及被删
+//     片段的转场；移动 / 换轨 / 复制时转场保留、暂时不相邻的休
+//     眠、恢复相邻即恢复；分割时左边界归前一半、右边界改认后一半。
 // 45. 添加 / 删除转场（PUSH-98）：无转场的边界可新建（默认类型
 //     交叉淡化、时长 0.5 秒，总时长减去重叠）；已有转场的边界再
 //     添加、跨轨边界、越界边界、时长不短于片段时都拒绝、不改时间
@@ -77,6 +77,10 @@
 // 47. 稳定 Clip id（PUSH-100）：旧文件（无 id）解析后每片得
 //     clip-{n} 且互不相同；序列化写出 id、再解析后 id 不变；
 //     已有 id 原样保留；nextClipId 取最大后缀 + 1 且不复用。
+// 48. 转场按片段 id 对认（PUSH-101）：旧文件 index 转场迁移为
+//     id 对、保存写出 left / right 不写 index；重复 id 加载时
+//     重命名、迁移后的转场指向重命名后的 id；删片段丢弃转场、
+//     移开再移回转场不丢、暂时不相邻时保留、分割改认后一半。
 
 import assert from "node:assert/strict";
 import {
@@ -87,9 +91,6 @@ import {
   formatSecs,
   formatSecsNum,
   formatSecsShort,
-  followTransitionsOnDuplicate,
-  followTransitionsOnMove,
-  followTransitionsOnMoveToTrack,
   followTransitionsOnRemove,
   followTransitionsOnSplit,
   isValidGapColor,
@@ -105,6 +106,7 @@ import {
   suggestTrack,
   totalDuration,
   trackWindows,
+  transitionBoundary,
   validateLocally,
 } from "../src/timeline.ts";
 
@@ -185,6 +187,9 @@ check("未知 clip 字段往返保留", () => {
     ...structuredClone(base),
     "agent-cut-project": 1,
     clips: [{ src: "a.webp", duration: 3, effect: "glow", "effect-strength": 0.8 }],
+    // 单片段没有转场可连（PUSH-101：带转场的单片段文件解析即抛错，
+    // 与后端 from_json 拒绝一致）。
+    transitions: [],
   };
   const t = parseTimeline(raw);
   assert.equal(t.clips[0].extra?.effect, "glow");
@@ -250,7 +255,7 @@ check("非法转场类型校验报错并点名该类型", () => {
   assert.equal(t.transitions[0].type, "spin");
   const v = validateLocally(t);
   assert.equal(v.ok, false);
-  assert.match(v.errors.join("；"), /转场 1 的类型 "spin" 不支持/);
+  assert.match(v.errors.join("；"), /片段 1 → 片段 2.*类型 "spin" 不支持/);
 });
 
 function msTimeline() {
@@ -428,7 +433,9 @@ check("总时长只计主轨：叠加轨 10 秒不拉长总时长，主轨间转
   assert.equal(totalDuration(cross), 6);
 });
 
-check("校验：跨轨转场 / 未知轨道 / 重复轨道 id 拒绝，非法轨道类型解析抛错", () => {
+check("校验：跨轨转场休眠不拒绝、未知轨道 / 重复轨道 id 拒绝，非法轨道类型解析抛错", () => {
+  // PUSH-101：跨轨的对只是休眠——加载、校验都通过，渲染为硬切
+  // （总时长只计主轨一片：3 秒，不扣重叠）；移回同轨即恢复。
   const cross = parseTimeline({
     title: "cross",
     aspect: "9:16",
@@ -445,9 +452,10 @@ check("校验：跨轨转场 / 未知轨道 / 重复轨道 id 拒绝，非法轨
     bgm: null,
     subtitles: [],
   });
-  const v1 = validateLocally(cross);
-  assert.equal(v1.ok, false);
-  assert.match(v1.errors.join("；"), /转场 1 连接了不同轨道的片段/);
+  assert.equal(validateLocally(cross).ok, true);
+  assert.equal(totalDuration(cross), 3);
+  // 全局相邻所以仍有边界（界面上能看到、可删除）。
+  assert.equal(transitionBoundary(cross, cross.transitions[0]), 0);
 
   const unknown = twoTrackTimeline();
   unknown.clips[0].track = "v9";
@@ -856,7 +864,10 @@ check("稀疏转场：叠加轨转场在全局顺序末尾仍生效，旧稠密�
     subtitles: [],
   });
   assert.equal(validateLocally(sparse).ok, true);
-  assert.equal(sparse.transitions[0].index, 2);
+  // PUSH-101：旧 index 迁移为 id 对（片段按位置得 clip-0..3）。
+  assert.equal(sparse.transitions[0].left, "clip-2");
+  assert.equal(sparse.transitions[0].right, "clip-3");
+  assert.equal(transitionBoundary(sparse, sparse.transitions[0]), 2);
   // 叠加轨窗口：第二片被转场重叠提前到 1.5 开始。
   const wins = trackWindows(sparse, "v2");
   assert.deepEqual(
@@ -868,11 +879,15 @@ check("稀疏转场：叠加轨转场在全局顺序末尾仍生效，旧稠密�
   );
   // 总时长只计主轨：3 + 3 = 6。
   assert.equal(totalDuration(sparse), 6);
-  // 保存时写出 index，往返后仍在边界 2。
+  // 保存时写出 left / right，不写 index，往返后仍在边界 2。
   const out = JSON.parse(serializeTimeline(sparse));
-  assert.equal(out.transitions[0].index, 2);
-  assert.equal(parseTimeline(out).transitions[0].index, 2);
-  // 旧稠密文件（无 index）按数组位置读入、保存时写出 index。
+  assert.equal(out.transitions[0].left, "clip-2");
+  assert.equal(out.transitions[0].right, "clip-3");
+  assert.equal("index" in out.transitions[0], false);
+  assert.equal(parseTimeline(out).transitions[0].left, "clip-2");
+  const back = parseTimeline(out);
+  assert.equal(transitionBoundary(back, back.transitions[0]), 2);
+  // 旧稠密文件（无 index）按数组位置读入、保存时写出 left / right。
   const dense = parseTimeline({
     title: "dense",
     aspect: "9:16",
@@ -889,14 +904,18 @@ check("稀疏转场：叠加轨转场在全局顺序末尾仍生效，旧稠密�
     bgm: null,
     subtitles: [],
   });
-  assert.equal(dense.transitions[0].index, 0);
+  assert.equal(dense.transitions[0].left, "clip-0");
+  assert.equal(dense.transitions[0].right, "clip-1");
   assert.equal(dense.transitions[0].type, "cross-fade");
-  assert.equal(dense.transitions[1].index, 1);
+  assert.equal(dense.transitions[1].left, "clip-1");
+  assert.equal(dense.transitions[1].right, "clip-2");
   assert.equal(validateLocally(dense).ok, true);
   const denseOut = JSON.parse(serializeTimeline(dense));
-  assert.equal(denseOut.transitions[0].index, 0);
-  assert.equal(denseOut.transitions[1].index, 1);
-  // 非法边界都拒绝：重复边界、越界、跨轨边界。
+  assert.equal(denseOut.transitions[0].left, "clip-0");
+  assert.equal(denseOut.transitions[1].right, "clip-2");
+  assert.equal("index" in denseOut.transitions[0], false);
+  // 非法情况：重复 id 对拒绝、越界 index 解析抛错、未知片段拒绝；
+  // 跨轨的对休眠，通过。
   const dup = parseTimeline({
     ...structuredClone(sparse),
     transitions: [
@@ -905,23 +924,31 @@ check("稀疏转场：叠加轨转场在全局顺序末尾仍生效，旧稠密�
     ],
   });
   assert.equal(validateLocally(dup).ok, false);
-  assert.match(validateLocally(dup).errors.join(" "), /边界重复/);
-  const oob = parseTimeline({
+  assert.match(validateLocally(dup).errors.join(" "), /重复/);
+  assert.throws(
+    () =>
+      parseTimeline({
+        ...structuredClone(sparse),
+        transitions: [{ index: 3, type: "cross-fade", duration: 0.5 }],
+      }),
+    /越界/,
+  );
+  const unknown = parseTimeline({
     ...structuredClone(sparse),
-    transitions: [{ index: 3, type: "cross-fade", duration: 0.5 }],
+    transitions: [{ left: "clip-0", right: "clip-9", type: "cross-fade", duration: 0.5 }],
   });
-  assert.equal(validateLocally(oob).ok, false);
-  assert.match(validateLocally(oob).errors.join(" "), /越界/);
+  assert.equal(validateLocally(unknown).ok, false);
+  assert.match(validateLocally(unknown).errors.join(" "), /不存在/);
   const cross = parseTimeline({
     ...structuredClone(sparse),
     transitions: [{ index: 1, type: "cross-fade", duration: 0.5 }],
   });
-  assert.equal(validateLocally(cross).ok, false);
-  assert.match(validateLocally(cross).errors.join(" "), /不同轨道/);
+  assert.equal(validateLocally(cross).ok, true);
+  assert.equal(totalDuration(cross), 6);
 });
 
-check("转场跟随片段走：删除 / 移动 / 换轨 / 复制 / 分割按片段对重算边界", () => {
-  // 四片主轨时间线 [a, b, c, d]、转场在边界 0/1/2。
+check("转场跟随片段走：删除丢弃、移动 / 换轨 / 复制休眠恢复、分割改认后一半", () => {
+  // 四片主轨时间线 [a, b, c, d]、转场在三对上（解析后 id 为 clip-0..3）。
   const four = () =>
     parseTimeline({
       title: "follow",
@@ -941,41 +968,64 @@ check("转场跟随片段走：删除 / 移动 / 换轨 / 复制 / 分割按片�
       bgm: null,
       subtitles: [],
     });
-  const boundaries = (t) => t.transitions.map((tr) => tr.index);
-  // 删除 b：边界 0/1 丢弃，边界 2 平移到 1；删后仍校验通过。
+  const boundaries = (t) =>
+    t.transitions.map((tr) => transitionBoundary(t, tr));
+  const pairs = (t) => t.transitions.map((tr) => `${tr.left}→${tr.right}`);
+  // 删除 b：涉及 b 的两条丢弃，只剩 c→d（新边界 1）；删后仍校验通过。
   const removed = four();
   followTransitionsOnRemove(removed, 1);
   removed.clips.splice(1, 1);
+  assert.deepEqual(pairs(removed), ["clip-2→clip-3"]);
   assert.deepEqual(boundaries(removed), [1]);
   assert.equal(validateLocally(removed).ok, true);
-  // 移动 a 到位置 2：[b, c, a, d]，只有 b→c 仍相邻（新边界 0）。
+  // 移动 a 到位置 2：[b, c, a, d]，三对都保留；只有 b→c 仍相邻
+  // （新边界 0），a→b 与 c→d 休眠；移回 a 后三条全恢复。
   const moved = four();
-  followTransitionsOnMove(moved, 0, 2);
   const [a] = moved.clips.splice(0, 1);
   moved.clips.splice(2, 0, a);
-  assert.deepEqual(boundaries(moved), [0]);
+  assert.deepEqual(pairs(moved), ["clip-0→clip-1", "clip-1→clip-2", "clip-2→clip-3"]);
+  assert.deepEqual(boundaries(moved), [undefined, 0, undefined]);
   assert.equal(validateLocally(moved).ok, true);
-  // 相邻换位保留转场：[b, a, c, d]，a→b 仍在边界 0，c→d 在 2。
+  assert.equal(totalDuration(moved), 11.5);
+  moved.clips.splice(2, 1);
+  moved.clips.splice(0, 0, a);
+  assert.deepEqual(boundaries(moved), [0, 1, 2]);
+  // 相邻换位 [b, a, c, d]：a→b 反向、b→c 不再相邻，都休眠；
+  // 只有 c→d 仍在边界 2；换回来即恢复。
   const swapped = four();
-  followTransitionsOnMove(swapped, 0, 1);
   [swapped.clips[0], swapped.clips[1]] = [swapped.clips[1], swapped.clips[0]];
-  assert.deepEqual(boundaries(swapped), [0, 2]);
+  assert.deepEqual(pairs(swapped), ["clip-0→clip-1", "clip-1→clip-2", "clip-2→clip-3"]);
+  assert.deepEqual(boundaries(swapped), [undefined, undefined, 2]);
   assert.equal(validateLocally(swapped).ok, true);
-  // 换轨：移走 b 丢弃边界 0/1；移走 a 只丢弃边界 0。
+  [swapped.clips[0], swapped.clips[1]] = [swapped.clips[1], swapped.clips[0]];
+  assert.deepEqual(boundaries(swapped), [0, 1, 2]);
+  // 换轨不丢转场：b 移到 v2 后两对仍在（跨轨休眠），移回即恢复。
   const tracked = four();
-  followTransitionsOnMoveToTrack(tracked, 1);
-  assert.deepEqual(boundaries(tracked), [2]);
-  const trackedEnd = four();
-  followTransitionsOnMoveToTrack(trackedEnd, 0);
-  assert.deepEqual(boundaries(trackedEnd), [1, 2]);
-  // 复制 b：副本不带转场，边界 1 丢弃、边界 2 移到 3。
+  tracked.tracks.push({ id: "v2", kind: "video", name: "V2" });
+  tracked.clips[1].track = "v2";
+  assert.deepEqual(pairs(tracked), ["clip-0→clip-1", "clip-1→clip-2", "clip-2→clip-3"]);
+  assert.equal(validateLocally(tracked).ok, true);
+  tracked.clips[1].track = "v1";
+  assert.deepEqual(boundaries(tracked), [0, 1, 2]);
+  // 复制 b：副本（新 id）插在 b 之后，三对都保留；b→c 休眠
+  // （副本隔在中间），a→b 仍在边界 0、c→d 在边界 3；删掉副本即恢复。
   const dup = four();
-  followTransitionsOnDuplicate(dup, 1);
-  assert.deepEqual(boundaries(dup), [0, 3]);
-  // 分割 b：左边界 0 不动、右边界 1 移到 2、边界 2 移到 3。
+  const copyId = nextClipId(dup);
+  dup.clips.splice(2, 0, { ...dup.clips[1], id: copyId });
+  assert.deepEqual(pairs(dup), ["clip-0→clip-1", "clip-1→clip-2", "clip-2→clip-3"]);
+  assert.deepEqual(boundaries(dup), [0, undefined, 3]);
+  assert.equal(validateLocally(dup).ok, true);
+  dup.clips.splice(2, 1);
+  assert.deepEqual(boundaries(dup), [0, 1, 2]);
+  // 分割 b：左边界 0 不动、右边界改认后一半（边界 2）、边界 3 不动。
   const split = four();
-  followTransitionsOnSplit(split, 1);
+  const secondId = nextClipId(split);
+  followTransitionsOnSplit(split, 1, secondId);
+  split.clips[1].duration = 1.5;
+  split.clips.splice(2, 0, { ...split.clips[1], id: secondId, duration: 1.5 });
+  assert.deepEqual(pairs(split), ["clip-0→clip-1", `${secondId}→clip-2`, "clip-2→clip-3"]);
   assert.deepEqual(boundaries(split), [0, 2, 3]);
+  assert.equal(validateLocally(split).ok, true);
 });
 
 check("添加 / 删除转场：新建、拒绝、删除按边界走", () => {
@@ -996,8 +1046,8 @@ check("添加 / 删除转场：新建、拒绝、删除按边界走", () => {
   const added = two();
   assert.equal(addTransition(added, 0, 0.5, "cross-fade"), null);
   assert.deepEqual(
-    added.transitions.map((tr) => [tr.index, tr.type, tr.duration]),
-    [[0, "cross-fade", 0.5]],
+    added.transitions.map((tr) => [tr.left, tr.right, tr.type, tr.duration]),
+    [["clip-0", "clip-1", "cross-fade", 0.5]],
   );
   assert.equal(totalDuration(added), 5.5);
   assert.equal(validateLocally(added).ok, true);
@@ -1043,8 +1093,8 @@ check("新建转场自选时长 / 类型：自定义值生效、非法时长拒�
   const added = two();
   assert.equal(addTransition(added, 0, 1, "fade-black"), null);
   assert.deepEqual(
-    added.transitions.map((tr) => [tr.index, tr.type, tr.duration]),
-    [[0, "fade-black", 1]],
+    added.transitions.map((tr) => [tr.left, tr.right, tr.type, tr.duration]),
+    [["clip-0", "clip-1", "fade-black", 1]],
   );
   assert.equal(totalDuration(added), 5);
   assert.equal(validateLocally(added).ok, true);
@@ -1114,4 +1164,99 @@ check("稳定 Clip id：旧文件派生 id、往返保留、已有 id 不动、�
   assert.equal(nextClipId(mixed), "clip-3");
 });
 
-console.log(`\n${passed}/47 timeline-format assertions passed`);
+check("转场按片段 id 对认：旧文件迁移、重复 id 重命名、休眠与恢复、分割改认", () => {
+  // 旧文件（index 转场 + 稀疏 index 2）迁移为 id 对；保存写出
+  // left / right，不写 index；往返后仍是同一对。
+  const migrated = parseTimeline({
+    title: "migrate",
+    aspect: "9:16",
+    fps: 30,
+    tracks: [
+      { id: "v1", kind: "video", name: "V1" },
+      { id: "v2", kind: "video", name: "V2" },
+    ],
+    clips: [
+      { src: "a.webp", duration: 3, track: "v1" },
+      { src: "b.webp", duration: 3, track: "v1" },
+      { src: "c.webp", duration: 2, track: "v2" },
+      { src: "d.webp", duration: 2, track: "v2" },
+    ],
+    transitions: [{ index: 2, type: "cross-fade", duration: 0.5 }],
+    bgm: null,
+    subtitles: [],
+  });
+  assert.equal(migrated.transitions[0].left, "clip-2");
+  assert.equal(migrated.transitions[0].right, "clip-3");
+  const saved = JSON.parse(serializeTimeline(migrated));
+  assert.equal(saved.transitions[0].left, "clip-2");
+  assert.equal(saved.transitions[0].right, "clip-3");
+  assert.equal("index" in saved.transitions[0], false);
+  const reloaded = parseTimeline(saved);
+  assert.equal(reloaded.transitions[0].left, "clip-2");
+  assert.equal(reloaded.transitions[0].right, "clip-3");
+  // 重复 id 加载时重命名：第二个 clip-0 变成 clip-1；index 转场
+  // 迁移时指向重命名后的 id。
+  const renamed = parseTimeline({
+    title: "rename",
+    aspect: "9:16",
+    fps: 30,
+    clips: [
+      { id: "clip-0", src: "a.webp", duration: 3 },
+      { id: "clip-0", src: "b.webp", duration: 3 },
+      { src: "c.webp", duration: 3 },
+    ],
+    transitions: [{ index: 1, type: "cross-fade", duration: 0.5 }],
+    bgm: null,
+    subtitles: [],
+  });
+  assert.deepEqual(
+    renamed.clips.map((c) => c.id),
+    ["clip-0", "clip-1", "clip-2"],
+  );
+  assert.equal(renamed.transitions[0].left, "clip-1");
+  assert.equal(renamed.transitions[0].right, "clip-2");
+  // 删片段丢弃转场、移开再移回不丢：三片 [a, b, c]、转场 a→b、b→c。
+  const three = () =>
+    parseTimeline({
+      title: "dormant",
+      aspect: "9:16",
+      fps: 30,
+      clips: [
+        { src: "a.webp", duration: 3 },
+        { src: "b.webp", duration: 3 },
+        { src: "c.webp", duration: 3 },
+      ],
+      transitions: [
+        { index: 0, type: "cross-fade", duration: 0.5 },
+        { index: 1, type: "cross-fade", duration: 0.5 },
+      ],
+      bgm: null,
+      subtitles: [],
+    });
+  const moved = three();
+  const [a] = moved.clips.splice(0, 1);
+  moved.clips.splice(1, 0, a);
+  // [b, a, c]：a→b 反向休眠、b→c 不再相邻休眠；两条都在数组里。
+  assert.equal(moved.transitions.length, 2);
+  assert.deepEqual(
+    moved.transitions.map((tr) => transitionBoundary(moved, tr)),
+    [undefined, undefined],
+  );
+  assert.equal(validateLocally(moved).ok, true);
+  assert.equal(totalDuration(moved), 9);
+  moved.clips.splice(1, 1);
+  moved.clips.splice(0, 0, a);
+  assert.deepEqual(
+    moved.transitions.map((tr) => transitionBoundary(moved, tr)),
+    [0, 1],
+  );
+  assert.equal(totalDuration(moved), 8);
+  // 删 b：两条都丢弃。
+  const cut = three();
+  followTransitionsOnRemove(cut, 1);
+  cut.clips.splice(1, 1);
+  assert.deepEqual(cut.transitions, []);
+  assert.equal(totalDuration(cut), 6);
+});
+
+console.log(`\n${passed}/48 timeline-format assertions passed`);

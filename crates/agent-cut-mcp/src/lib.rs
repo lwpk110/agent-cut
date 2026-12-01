@@ -63,7 +63,7 @@ pub fn list_tools() -> Vec<Tool> {
                 json!({
                     "timeline_json": {
                         "type": "string",
-                        "description": "时间线 JSON。字段：title、aspect（\"9:16\" 或 \"16:9\"）、fps、clips[{src, duration, caption?}]、transitions[{index, type, duration}]（index 是左片段全局序号，连接片段 index 与 index+1；旧文件缺 index 时按数组位置读；type 可选 cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；旧文件里的 fade 等同 cross-fade）、bgm?、subtitles[{start, end, text}]。"
+                        "description": "时间线 JSON。字段：title、aspect（\"9:16\" 或 \"16:9\"）、fps、clips[{src, duration, caption?}]、transitions[{left, right, type, duration}]（left / right 是两片段的稳定 id；旧文件用 index 时按 index 找左右两片读、缺 index 时按数组位置读；type 可选 cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；旧文件里的 fade 等同 cross-fade）、bgm?、subtitles[{start, end, text}]。"
                     }
                 }),
                 &["timeline_json"],
@@ -153,7 +153,7 @@ pub fn list_tools() -> Vec<Tool> {
         },
         Tool {
             name: "edit_apply",
-            description: "批量编辑时间线：一次传入多个操作，按顺序执行，一批算一步。操作名（op 字段）：add_clip{src, duration, caption?}、remove_clip{index}、move_clip{index, to}、move_clip_to_track{index, track}（把片段移到指定轨道 id；目标轨道必须存在，换轨丢弃相邻转场）、place_clip{index, track, start}（把片段放到某轨道某时间点；首选轨道放不下时自动换到同种空轨道，都没有则新建一轨；主轨也可落点，空隙渲染为空白段；带转场的片段先移除转场）、add_track{kind, name?}（新增空轨道，kind 为 video / audio / title，id 按 v / a / t + 最小未用序号自动编，name 不给时默认 V2 / A1 这类）、rename_track{track, name}（轨道改名，空名拒绝）、delete_track{track}（删轨道；主轨与有片段的轨道删不掉）、duplicate_clip{index}、split_clip{index}（中点切两段）、set_clip_duration{index, duration}、set_all_clip_durations{duration}（全部片段设为同一时长）、set_transition_duration{index, duration}、set_transition_type{index, type}（cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；fade 等同 cross-fade）、add_transition{index, duration, type?}（在边界上新建转场；两片段须同轨相邻、该边界尚无转场，时长须短于两片段，type 缺省为 cross-fade）、remove_transition{index}（删掉边界上的转场；该边界没有转场时拒绝）、scale_clips{factor}（片段与字幕同倍数缩放）、shift_subtitles{seconds}、set_bgm{src, volume?}、clear_bgm{}。序号均为 0 起。任一操作失败或最终校验不通过时整批不做、原时间线不变；不静默截断或修正。返回新的时间线 JSON 与紧凑摘要。只改内存里的时间线，不写文件、不渲染、不联网。",
+            description: "批量编辑时间线：一次传入多个操作，按顺序执行，一批算一步。操作名（op 字段）：add_clip{src, duration, caption?}、remove_clip{index}、move_clip{index, to}、move_clip_to_track{index, track}（把片段移到指定轨道 id；目标轨道必须存在，换轨不丢弃转场，相邻转场休眠、移回同轨恢复）、place_clip{index, track, start}（把片段放到某轨道某时间点；首选轨道放不下时自动换到同种空轨道，都没有则新建一轨；主轨也可落点，空隙渲染为空白段；带转场的片段先移除转场）、add_track{kind, name?}（新增空轨道，kind 为 video / audio / title，id 按 v / a / t + 最小未用序号自动编，name 不给时默认 V2 / A1 这类）、rename_track{track, name}（轨道改名，空名拒绝）、delete_track{track}（删轨道；主轨与有片段的轨道删不掉）、duplicate_clip{index}、split_clip{index}（中点切两段）、set_clip_duration{index, duration}、set_all_clip_durations{duration}（全部片段设为同一时长）、set_transition_duration{index, duration}、set_transition_type{index, type}（cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；fade 等同 cross-fade）、add_transition{index, duration, type?}（在边界上新建转场；两片段须同轨相邻、该边界尚无转场，时长须短于两片段，type 缺省为 cross-fade）、remove_transition{index}（删掉边界上的转场；该边界没有转场时拒绝）、scale_clips{factor}（片段与字幕同倍数缩放）、shift_subtitles{seconds}、set_bgm{src, volume?}、clear_bgm{}。序号均为 0 起。任一操作失败或最终校验不通过时整批不做、原时间线不变；不静默截断或修正。返回新的时间线 JSON 与紧凑摘要。只改内存里的时间线，不写文件、不渲染、不联网。",
             input_schema: object_schema(
                 json!({
                     "timeline_json": {
@@ -377,7 +377,9 @@ pub fn add_media_file_json(library: &mut MediaLibrary, path: &str) -> Result<Val
 /// Fields: title, aspect, fps, clip_count,
 /// total_duration_secs, clips[{index, track, src, duration,
 /// start, end, caption}], transition_count,
-/// transitions[{index, type, duration}], subtitle_count,
+/// transitions[{left, right, boundary, type, duration}]
+/// (`boundary` is the pair's current boundary, null while the
+/// pair is dormant — PUSH-101), subtitle_count,
 /// bgm{src, volume} | null.
 /// Clip start/end are the real per-track windows from
 /// [`Timeline::track_windows`] (PUSH-95): an explicit `start`,
@@ -441,7 +443,12 @@ pub fn timeline_summary(timeline: &agent_cut_core::timeline::Timeline) -> Value 
         .iter()
         .map(|tr| {
             json!({
-                "index": tr.index,
+                // PUSH-101: a transition is its clip id pair;
+                // `boundary` is the pair's current boundary
+                // (null while the pair is dormant).
+                "left": tr.left,
+                "right": tr.right,
+                "boundary": timeline.transition_boundary(tr),
                 "type": tr.kind,
                 "duration": tr.duration.to_seconds(),
             })
@@ -863,11 +870,12 @@ mod tests {
         // One call: set clip 1 to 4 s, duplicate clip 0, move
         // the copy to the end, set the surviving transition to
         // fade-black. 3 clips -> 4 clips [a3, b4, c3, a3].
-        // PUSH-97: the transitions follow the clips through
-        // the batch — duplicating a drops the a→b transition
-        // (boundary 0) and shifts b→c 1 → 2; moving the copy
-        // to the end moves b→c 2 → 1. One 0.5 s transition
-        // survives, so total = 3+4+3+3 - 0.5 = 12.5 s.
+        // PUSH-101: the transitions follow the clips by id
+        // pair through the batch — duplicating a makes a→b
+        // dormant (the copy sits between them) and leaves b→c
+        // live; moving the copy to the end makes a→b live
+        // again. Both 0.5 s transitions survive, so total =
+        // 3+4+3+3 - 0.5 - 0.5 = 12.0 s.
         let ops = json!([
             {"op": "set_clip_duration", "index": 1, "duration": 4},
             {"op": "duplicate_clip", "index": 0},
@@ -877,7 +885,7 @@ mod tests {
         let out = edit_apply_json(batch_timeline_json(), &ops).unwrap();
         assert_eq!(out["ok"], json!(true));
         assert_eq!(out["applied"], json!(4));
-        assert!((out["total_duration_secs"].as_f64().unwrap() - 12.5).abs() < 1e-9);
+        assert!((out["total_duration_secs"].as_f64().unwrap() - 12.0).abs() < 1e-9);
         // The new timeline parses in core and keeps its shape:
         // [a3, b4, c3, a3] — the duplicated a moved to the end.
         let new_json = out["timeline_json"].as_str().unwrap();
@@ -887,10 +895,17 @@ mod tests {
         assert_eq!(t.clips[1].src, "b.webp");
         assert_eq!(t.clips[1].duration, Tick::from_seconds(4.0));
         assert_eq!(t.clips[3].src, "a.webp");
-        assert_eq!(t.transitions.len(), 1);
-        assert_eq!(t.transitions[0].index, 1);
+        assert_eq!(t.transitions.len(), 2);
+        assert_eq!(t.transitions[0].left, "clip-0");
+        assert_eq!(t.transitions[0].right, "clip-1");
         assert_eq!(
             t.transitions[0].kind,
+            agent_cut_core::timeline::TransitionKind::CrossFade
+        );
+        assert_eq!(t.transitions[1].left, "clip-1");
+        assert_eq!(t.transitions[1].right, "clip-2");
+        assert_eq!(
+            t.transitions[1].kind,
             agent_cut_core::timeline::TransitionKind::FadeBlack
         );
         // The summary travels with the result.
@@ -915,7 +930,8 @@ mod tests {
             agent_cut_core::timeline::Timeline::from_json(out["timeline_json"].as_str().unwrap())
                 .unwrap();
         assert_eq!(t.transitions.len(), 2);
-        assert_eq!(t.transitions[1].index, 1);
+        assert_eq!(t.transitions[1].left, "clip-1");
+        assert_eq!(t.transitions[1].right, "clip-2");
         assert_eq!(
             t.transitions[1].kind,
             agent_cut_core::timeline::TransitionKind::FadeBlack
@@ -932,8 +948,9 @@ mod tests {
     fn edit_apply_moves_clip_to_track() {
         // Two tracks, no transitions here. Clip 1 (b) goes to
         // v2; total duration then counts only v1: 3 + 3 = 6 s.
-        // (PUSH-97: had there been a transition joining b, the
-        // move would drop it instead of being rejected.)
+        // (PUSH-101: had there been a transition joining b,
+        // the move would keep it dormant instead of dropping
+        // it or being rejected.)
         let timeline = r#"{
             "agent-cut-project": 1,
             "title": "tracks",
@@ -1250,7 +1267,9 @@ mod tests {
         assert_eq!(out["clips"][0]["src"], json!("a.webp"));
         assert_eq!(out["clips"][0]["caption"], json!("甲"));
         assert_eq!(out["transition_count"], json!(1));
-        assert_eq!(out["transitions"][0]["index"], json!(0));
+        assert_eq!(out["transitions"][0]["left"], json!("clip-0"));
+        assert_eq!(out["transitions"][0]["right"], json!("clip-1"));
+        assert_eq!(out["transitions"][0]["boundary"], json!(0));
         assert_eq!(out["transitions"][0]["type"], json!("wipe-left"));
         assert_eq!(out["subtitle_count"], json!(1));
         assert_eq!(out["bgm"]["src"], json!("music.mp3"));
@@ -1323,7 +1342,8 @@ mod tests {
         // 2 s, overlay 2 s], transition at boundary 2 — must
         // show its real boundary index in the summary, and
         // the overlay pair's real windows (second starts at
-        // 2 - 0.5 = 1.5).
+        // 2 - 0.5 = 1.5). PUSH-101: the boundary comes from
+        // the migrated id pair, not from a stored index.
         let json = r#"{
             "agent-cut-project": 1,
             "title": "sparse",
@@ -1344,7 +1364,9 @@ mod tests {
         }"#;
         let out = timeline_read_json(json).unwrap();
         assert_eq!(out["transition_count"], json!(1));
-        assert_eq!(out["transitions"][0]["index"], json!(2));
+        assert_eq!(out["transitions"][0]["left"], json!("clip-2"));
+        assert_eq!(out["transitions"][0]["right"], json!("clip-3"));
+        assert_eq!(out["transitions"][0]["boundary"], json!(2));
         assert_eq!(out["transitions"][0]["type"], json!("cross-fade"));
         assert!((out["total_duration_secs"].as_f64().unwrap() - 6.0).abs() < 1e-9);
         assert_eq!(out["clips"][2]["start"], json!(0.0));

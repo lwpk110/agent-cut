@@ -15,10 +15,12 @@
 //  3. 点「播放预览」，预览状态先后推进到第 2/4 片段、播完。
 //  4. 点「检查更新」，浏览器预览下只显示“需在 Tauri 应用内运行”
 //     的提示，不联网；「下载并安装」按钮保持禁用。
-//  5. 点第 2 个片段的「移除」，片段数 4 → 3，总时长减去该片段
-//     时长，信息区同步更新（放最后：前面的预览测试假定 4 个片段）。
-//  6. 点第 2 个片段的「上移」，第 1、2 行素材互换，片段数与总
-//     时长不变；首行 ↑ 与末行 ↓ 置灰（放在移除测试之前）。
+//  5. 点第 3 个片段的「移除」，片段数 4 → 3，涉及它的转场丢
+//     弃、其余休眠不变，总时长按 live 重叠变化，信息区同步
+//     更新（放最后：前面的预览测试假定 4 个片段）。
+//  6. 点第 3 个片段的「下移」，第 3、4 行素材互换；PUSH-101：
+//     换位后只有边界 0 的转场仍生效，其余两条休眠，总时长
+//     +1 秒；首行 ↑ 与末行 ↓ 置灰（放在移除测试之前）。
 //  7. 点第 2 个片段的「复制」，克隆一份插在它之后，片段数 3 → 4，
 //     第 2、3 行素材相同，总时长按复制片段时长增加（放最后）。
 //  8. 改第 1 个转场时长 0.5 → 1 秒，总时长随转场重叠变化；改成
@@ -315,48 +317,51 @@ async function main() {
       `当前版本栏：${versionLabel}；检查结果：${updateResult}；安装按钮禁用：${installDisabled}`,
     );
 
-    // 6. 片段上移：点第 2 个片段的「上移」，第 1、2 行素材互换，
-    //    片段数不变；PUSH-97 起相邻换位会丢弃一条转场（换位后
-    //    B→C 不再相邻、转场丢弃，只剩边界 0 与 2），总时长 +0.5 秒；
-    //    首行 ↑ 与末行 ↓ 置灰（放移除测试之前）。
-    const firstSrcBefore = await page.$eval("#clip-rows tr:nth-child(1) .src", (e) => e.textContent);
-    const secondSrcBefore = await page.$eval(
-      "#clip-rows tr:nth-child(2) .src",
+    // 6. 片段下移：点第 3 个片段的「下移」，第 3、4 行素材互换，
+    //    片段数不变；PUSH-101 起相邻换位不再丢弃转场——换位后
+    //    只有边界 0 的转场仍相邻生效，(b,c) 与 (c,d) 休眠，
+    //    总时长 +1.0 秒（少计两个 0.5 秒重叠）；首行 ↑ 与末行
+    //    ↓ 置灰（放移除测试之前）。
+    const thirdSrcBefore = await page.$eval("#clip-rows tr:nth-child(3) .src", (e) => e.textContent);
+    const fourthSrcBefore = await page.$eval(
+      "#clip-rows tr:nth-child(4) .src",
       (e) => e.textContent,
     );
     const totalBeforeMove = await page.$eval("#total-duration", (e) => e.textContent);
     const upDisabledFirst = await page.$eval('[data-move-clip="0"][data-dir="-1"]', (e) => e.disabled);
     const downDisabledLast = await page.$eval('[data-move-clip="3"][data-dir="1"]', (e) => e.disabled);
-    const upBtn = await page.$('[data-move-clip="1"][data-dir="-1"]');
-    await upBtn.scrollIntoView();
-    await page.click('[data-move-clip="1"][data-dir="-1"]');
+    const downBtn = await page.$('[data-move-clip="2"][data-dir="1"]');
+    await downBtn.scrollIntoView();
+    await page.click('[data-move-clip="2"][data-dir="1"]');
     await page.waitForFunction(
       (expected) =>
-        document.querySelector("#clip-rows tr:nth-child(1) .src")?.textContent === expected,
+        document.querySelector("#clip-rows tr:nth-child(3) .src")?.textContent === expected,
       { timeout: 5000 },
-      secondSrcBefore,
+      fourthSrcBefore,
     );
-    const firstSrcAfter = await page.$eval("#clip-rows tr:nth-child(1) .src", (e) => e.textContent);
-    const secondSrcAfter = await page.$eval("#clip-rows tr:nth-child(2) .src", (e) => e.textContent);
+    const thirdSrcAfter = await page.$eval("#clip-rows tr:nth-child(3) .src", (e) => e.textContent);
+    const fourthSrcAfter = await page.$eval("#clip-rows tr:nth-child(4) .src", (e) => e.textContent);
     const totalAfterMove = await page.$eval("#total-duration", (e) => e.textContent);
     const metaAfterMove = await page.$eval("#meta-summary", (e) => e.textContent);
-    // 相邻换位后转场 [0,1,2] → [0,2]：少计一个 0.5 秒重叠，
-    // 总时长 +0.5 秒（PUSH-97：转场跟随片段对走）。
-    const expectedMoveTotal = formatSecs(parseFloat(totalBeforeMove) + 0.5);
+    // 相邻换位后转场 (a,b) 仍在边界 0，(b,c)、(c,d) 休眠：
+    // 只剩一个 0.5 秒重叠，总时长 +1.0 秒（PUSH-101：转场
+    // 按 id 对跟随、暂时不相邻的保留不丢）。
+    const expectedMoveTotal = formatSecs(parseFloat(totalBeforeMove) + 1);
     record(
-      "片段上移换位",
-      firstSrcAfter === secondSrcBefore &&
-        secondSrcAfter === firstSrcBefore &&
+      "片段下移换位",
+      thirdSrcAfter === fourthSrcBefore &&
+        fourthSrcAfter === thirdSrcBefore &&
         totalAfterMove === expectedMoveTotal &&
         metaAfterMove.includes("4 个片段") &&
         upDisabledFirst &&
         downDisabledLast,
-      `第 1 行 ${firstSrcBefore} ↔ 第 2 行 ${secondSrcBefore} 互换，总时长 ${totalBeforeMove} → ${totalAfterMove}（期望 ${expectedMoveTotal}，换位丢弃一条转场）；首行 ↑ 与末行 ↓ 置灰：${upDisabledFirst}/${downDisabledLast}`,
+      `第 3 行 ${thirdSrcBefore} ↔ 第 4 行 ${fourthSrcBefore} 互换，总时长 ${totalBeforeMove} → ${totalAfterMove}（期望 ${expectedMoveTotal}，换位后两条转场休眠、只剩边界 0 一个重叠）；首行 ↑ 与末行 ↓ 置灰：${upDisabledFirst}/${downDisabledLast}`,
     );
 
     // 5. 从时间线移除：点第 3 个片段的「移除」，片段数 4 → 3，
     //    总时长减去该片段时长，信息区同步更新。删第 3 个片段
-    //    （PUSH-97：边界 0 的转场留给第 8 步改时长用）。
+    //    （d；PUSH-101：涉及它的转场丢弃，(a,b) 仍在边界 0
+    //    留给第 8 步改时长，(b,c) 休眠）。
     const rowsBefore = await page.$$eval("#clip-rows tr", (rows) => rows.length);
     const removedDur = await page.$eval('input[data-clip="2"][data-field="duration"]', (e) =>
       Number(e.value),
@@ -370,11 +375,11 @@ async function main() {
     });
     const totalAfterRemove = await page.$eval("#total-duration", (e) => e.textContent);
     const metaAfterRemove = await page.$eval("#meta-summary", (e) => e.textContent);
-    // 总时长 = 片段之和 − 转场重叠：删第 3 个片段后转场
-    // [0,2] → [0]（PUSH-97：涉及被删片段的边界 2 丢弃、边界 0
-    // 保留），只计 1 个 0.5 秒重叠，所以总时长只减
-    // 3.0 − 0.5 = 2.5 秒（12 → 9.5），不是 3.0 秒。
-    const expectedTotal = formatSecs(parseFloat(totalBeforeRemove) - removedDur + 0.5);
+    // 总时长 = 片段之和 − 转场重叠：删第 3 个片段（d）后 b、c
+    // 重新相邻，(b,c) 恢复生效——live 重叠从 1 个变 2 个，
+    // (c,d) 随 d 丢弃，所以总时长减 3.0 + 0.5 = 3.5 秒
+    //（12.5 → 9.0；PUSH-101：休眠转场恢复相邻即恢复）。
+    const expectedTotal = formatSecs(parseFloat(totalBeforeRemove) - removedDur - 0.5);
     record(
       "从时间线移除片段",
       rowsBefore === 4 && totalAfterRemove === expectedTotal && metaAfterRemove.includes("3 个片段"),
@@ -400,9 +405,10 @@ async function main() {
     const secondSrcAfterDup = await page.$eval("#clip-rows tr:nth-child(2) .src", (e) => e.textContent);
     const thirdSrcAfterDup = await page.$eval("#clip-rows tr:nth-child(3) .src", (e) => e.textContent);
     // 插 1 个片段：复制的片段右边界没有转场、左边界保留，
-    // 转场仍是边界 0 一个、重叠数不变，总时长只加 dupDur 秒
-    // （PUSH-97：副本不带转场）。
-    const expectedDupTotal = formatSecs(parseFloat(totalBeforeDup) + dupDur);
+    // 副本把 b、c 隔开使 (b,c) 休眠——live 重叠从 2 个变 1 个，
+    // 总时长加 dupDur + 0.5 秒（PUSH-101：副本不带转场、
+    // 原对暂时不相邻即休眠）。
+    const expectedDupTotal = formatSecs(parseFloat(totalBeforeDup) + dupDur + 0.5);
     record(
       "复制片段",
       rowsBeforeDup === 3 &&
@@ -448,7 +454,7 @@ async function main() {
     // 本地校验（400ms 防抖）应报“必须小于相邻片段时长”。
     await setTransition("3");
     await page.waitForFunction(
-      () => document.querySelector("#validate-result")?.textContent?.includes("转场 1 的时长 3"),
+      () => document.querySelector("#validate-result")?.textContent?.includes("片段 1 → 片段 2）的时长 3"),
       { timeout: 5000 },
     );
     const validationBad = await page.$eval("#validate-result", (e) => e.textContent);

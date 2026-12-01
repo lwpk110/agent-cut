@@ -43,15 +43,15 @@ stdio 集成测试（`src/lib.rs` 末尾 + `src/server.rs`）覆盖握手、
 | op | 参数 | 说明 |
 | --- | --- | --- |
 | `add_clip` | `src`, `duration`, `caption?` | 加片段到末尾。 |
-| `remove_clip` | `index` | 删片段；转场跟随片段走（PUSH-97）：涉及被删片段的两条边界丢弃、其余平移。 |
-| `move_clip` | `index`, `to` | 片段换位；转场跟随片段对走（PUSH-97）：两片段在新顺序里仍同轨相邻时转场移到新边界，否则丢弃。 |
-| `move_clip_to_track` | `index`, `track` | 移到指定轨道 id；目标轨道必须存在；换轨丢弃涉及该片段的两条边界（PUSH-97，不再拒绝）；移到当前轨道无操作。 |
+| `remove_clip` | `index` | 删片段；转场按 id 对跟随（PUSH-101）：涉及被删片段的转场丢弃、其余原样不动。 |
+| `move_clip` | `index`, `to` | 片段换位；转场按 id 对跟随（PUSH-101）：一个都不丢，暂时不相邻的休眠、恢复相邻即恢复。 |
+| `move_clip_to_track` | `index`, `track` | 移到指定轨道 id；目标轨道必须存在；换轨不丢转场，跨轨的对休眠、移回即恢复（PUSH-101）；移到当前轨道无操作。 |
 | `place_clip` | `index`, `track`, `start` | 放到某轨道某时间点；首选轨道放不下时自动换到同种空轨道，都没有则新建一轨；主轨也可落点，空隙渲染为空白段；带转场的片段先移除转场。详见 [TIMELINE.md](TIMELINE.md)。 |
 | `add_track` | `kind`, `name?` | 新增空轨道，`kind` 为 `video` / `audio` / `title`；id 按 `v` / `a` / `t` + 最小未用序号自动编，`name` 不给时默认 `V2` / `A1` 这类。 |
 | `rename_track` | `track`, `name` | 轨道改名，空名拒绝。 |
 | `delete_track` | `track` | 删轨道；主轨与有片段的轨道删不掉。 |
-| `duplicate_clip` | `index` | 复制片段（新片段不继承显式 `start`）；副本不带转场，原片段右边界丢弃、左边界保留、其余边界 +1（PUSH-97）。 |
-| `split_clip` | `index` | 中点切两段（新片段不继承显式 `start`）；左边界归前一半、右边界归后一半，两半之间不产生新转场（PUSH-97）。 |
+| `duplicate_clip` | `index` | 复制片段（新片段不继承显式 `start`）；副本不带转场，原片段的转场原样保留、暂时不相邻的休眠、删掉副本即恢复（PUSH-101）。 |
+| `split_clip` | `index` | 中点切两段（新片段不继承显式 `start`）；左边界归前一半、右边界改认后一半（新 id），两半之间不产生新转场（PUSH-101）。 |
 | `set_clip_duration` | `index`, `duration` | 改单个片段时长。 |
 | `set_all_clip_durations` | `duration` | 全部片段设为同一时长。 |
 | `set_clip_caption` | `index`, `caption` | 改片段文案（`null` 清空）。 |
@@ -91,6 +91,6 @@ core 命令，再同步这里的表与工具描述。
   `start` / `end` 是该片段在它所在轨道上的真实窗口（`track_windows`
   的结果，PUSH-95）：显式 `start`、主轨空隙、叠加轨位置都如实
   反映；单轨顺序时间线与旧算法数值相同。
-- `transitions[]`：每转场 `{index, type, duration}`。
+- `transitions[]`：每转场 `{left, right, boundary, type, duration}`（PUSH-101：按片段 id 对认；`boundary` 是当前边界序号，休眠的对为 null）。
 
 摘要故意不含字幕文本与未知字段，省 context。
