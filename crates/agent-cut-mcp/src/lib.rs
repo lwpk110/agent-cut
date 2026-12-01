@@ -997,6 +997,53 @@ mod tests {
     }
 
     #[test]
+    fn edit_apply_batch_move_away_and_back_keeps_transitions() {
+        // PUSH-108: stable Clip id step 3 verification through
+        // `edit_apply` — the batch timeline [a,b,c] has two
+        // 0.5 s cross-fades (total 8 s). One batch moves a to
+        // the end ([b,c,a]): a→b goes dormant, b→c stays live
+        // at boundary 0, total 8.5 s. A second batch moves a
+        // back to the front: both transitions live again, total
+        // back to 8 s, pairs/kinds/durations unchanged.
+        let ops = json!([{"op": "move_clip", "index": 0, "to": 2}]);
+        let out = edit_apply_json(batch_timeline_json(), &ops).unwrap();
+        assert_eq!(out["ok"], json!(true));
+        assert_eq!(out["applied"], json!(1));
+        assert!((out["total_duration_secs"].as_f64().unwrap() - 8.5).abs() < 1e-9);
+        assert_eq!(out["summary"]["transitions"][0]["boundary"], json!(null));
+        assert_eq!(out["summary"]["transitions"][1]["boundary"], json!(0));
+        let moved = out["timeline_json"].as_str().unwrap();
+        let ops = json!([{"op": "move_clip", "index": 2, "to": 0}]);
+        let out = edit_apply_json(moved, &ops).unwrap();
+        assert_eq!(out["ok"], json!(true));
+        assert!((out["total_duration_secs"].as_f64().unwrap() - 8.0).abs() < 1e-9);
+        let t =
+            agent_cut_core::timeline::Timeline::from_json(out["timeline_json"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(t.clips.len(), 3);
+        assert_eq!(t.clips[0].src, "a.webp");
+        assert_eq!(t.clips[1].src, "b.webp");
+        assert_eq!(t.clips[2].src, "c.webp");
+        assert_eq!(t.transitions.len(), 2);
+        assert_eq!(t.transitions[0].left, "clip-0");
+        assert_eq!(t.transitions[0].right, "clip-1");
+        assert_eq!(
+            t.transitions[0].kind,
+            agent_cut_core::timeline::TransitionKind::CrossFade
+        );
+        assert_eq!(t.transitions[0].duration, Tick::from_seconds(0.5));
+        assert_eq!(t.transitions[1].left, "clip-1");
+        assert_eq!(t.transitions[1].right, "clip-2");
+        assert_eq!(
+            t.transitions[1].kind,
+            agent_cut_core::timeline::TransitionKind::CrossFade
+        );
+        assert_eq!(t.transitions[1].duration, Tick::from_seconds(0.5));
+        assert_eq!(out["summary"]["transitions"][0]["boundary"], json!(0));
+        assert_eq!(out["summary"]["transitions"][1]["boundary"], json!(1));
+    }
+
+    #[test]
     fn edit_apply_moves_clip_to_track() {
         // Two tracks, no transitions here. Clip 1 (b) goes to
         // v2; total duration then counts only v1: 3 + 3 = 6 s.

@@ -2248,6 +2248,54 @@ mod tests {
     }
 
     #[test]
+    fn batch_move_away_and_back_keeps_transitions() {
+        // PUSH-108: stable Clip id step 3 verification — moving
+        // clips away and back in one atomic batch never drops a
+        // transition. [A,B,C,D] with A→B, B→C, C→D (total 10.5 s):
+        // scrambling to [B,A,D,C] in a single Batch hibernates
+        // all three pairs (no overlap left, total 12 s); a second
+        // Batch moving them back restores the original order, all
+        // three boundaries and the 10.5 s total — and the
+        // serialized timeline is byte-identical (same pairs,
+        // kinds and durations, nothing re-pointed or reordered).
+        let mut t = four_clip_timeline();
+        let before = serde_json::to_string(&t).unwrap();
+        assert_eq!(t.total_duration(), Tick::from_seconds(10.5));
+        apply(
+            &mut t,
+            Command::Batch {
+                commands: vec![
+                    Command::MoveClip { index: 0, to: 2 },
+                    Command::MoveClip { index: 1, to: 3 },
+                ],
+            },
+        )
+        .unwrap()
+        .expect("a real change commits");
+        assert_eq!(
+            t.clips.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            vec!["clip-2", "clip-1", "clip-4", "clip-3"]
+        );
+        assert_eq!(transition_pairs(&t).len(), 3);
+        assert_eq!(boundary_indexes(&t), Vec::<usize>::new());
+        assert_eq!(t.total_duration(), Tick::from_seconds(12.0));
+        apply(
+            &mut t,
+            Command::Batch {
+                commands: vec![
+                    Command::MoveClip { index: 1, to: 0 },
+                    Command::MoveClip { index: 2, to: 3 },
+                ],
+            },
+        )
+        .unwrap()
+        .expect("moving back commits");
+        assert_eq!(boundary_indexes(&t), vec![0, 1, 2]);
+        assert_eq!(t.total_duration(), Tick::from_seconds(10.5));
+        assert_eq!(serde_json::to_string(&t).unwrap(), before);
+    }
+
+    #[test]
     fn duplicate_clip_drops_right_transition_and_shifts_rest() {
         // PUSH-101: duplicating B inserts the copy at 2 — all
         // three pairs are kept. A→B stays live at boundary 0

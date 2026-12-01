@@ -121,6 +121,12 @@
 //     片段 2 秒、字幕减半，同一倍数 0.5 就非法），提交成功后的
 //     刷新就是要把这个变化反映到按钮与提示上。DOM 的刷新点见
 //     e2e/interaction.mjs 第 35 项。
+// 54. 稳定 Clip id 第三步验证（PUSH-108）：四片时间线移开再移
+//     回——一次打乱（a 移到位置 2、再把 c 移到末尾，[b, a, d, c]）
+//     后三条转场全休眠、总时长 12 秒；移回原位后三条全恢复、总
+//     时长回到 10.5 秒，序列化与移开前逐字节一致（转场对、类型、
+//     时长一个不少）。第 48 项已覆盖单步移动的休眠与恢复，这里
+//     补的是批量打乱 + 序列化不变这一层。
 
 import assert from "node:assert/strict";
 import {
@@ -1618,4 +1624,60 @@ check("批量即时校验的刷新前提：示例时间线默认平移值前后�
   );
 });
 
-console.log(`\n${passed}/53 timeline-format assertions passed`);
+check("移开再移回：批量打乱后转场全休眠、移回后序列化逐字节一致", () => {
+  // PUSH-108：稳定 Clip id 第三步验证的前端镜像。第 48 项已
+  // 覆盖单步移动的休眠与恢复，这里补批量打乱 + 序列化不变。
+  const four = () =>
+    parseTimeline({
+      title: "roundtrip",
+      aspect: "9:16",
+      fps: 30,
+      clips: [
+        { src: "a.webp", duration: 3 },
+        { src: "b.webp", duration: 3 },
+        { src: "c.webp", duration: 3 },
+        { src: "d.webp", duration: 3 },
+      ],
+      transitions: [
+        { index: 0, type: "cross-fade", duration: 0.5 },
+        { index: 1, type: "cross-fade", duration: 0.5 },
+        { index: 2, type: "cross-fade", duration: 0.5 },
+      ],
+      bgm: null,
+      subtitles: [],
+    });
+  const boundaries = (t) =>
+    t.transitions.map((tr) => transitionBoundary(t, tr));
+  const t = four();
+  const before = serializeTimeline(t);
+  assert.equal(totalDuration(t), 10.5);
+  assert.deepEqual(boundaries(t), [0, 1, 2]);
+  // 一次打乱：a 移到位置 2（[b, c, a, d]），再把 c 移到末尾
+  // （[b, a, d, c]）——三对都不再相邻，全休眠，总时长 12 秒。
+  const [a] = t.clips.splice(0, 1);
+  t.clips.splice(2, 0, a);
+  const [c] = t.clips.splice(1, 1);
+  t.clips.splice(3, 0, c);
+  assert.deepEqual(
+    t.clips.map((clip) => clip.id),
+    ["clip-1", "clip-0", "clip-3", "clip-2"],
+  );
+  assert.deepEqual(boundaries(t), [undefined, undefined, undefined]);
+  assert.equal(totalDuration(t), 12);
+  assert.equal(validateLocally(t).ok, true);
+  // 移回原位：d、a 各归原位——[a, b, c, d]，三条全恢复，序列化
+  // 与移开前逐字节一致（转场对、类型、时长一个不少）。
+  const [back] = t.clips.splice(1, 1);
+  t.clips.splice(0, 0, back);
+  const [d] = t.clips.splice(2, 1);
+  t.clips.splice(3, 0, d);
+  assert.deepEqual(
+    t.clips.map((clip) => clip.id),
+    ["clip-0", "clip-1", "clip-2", "clip-3"],
+  );
+  assert.deepEqual(boundaries(t), [0, 1, 2]);
+  assert.equal(totalDuration(t), 10.5);
+  assert.equal(serializeTimeline(t), before);
+});
+
+console.log(`\n${passed}/54 timeline-format assertions passed`);
