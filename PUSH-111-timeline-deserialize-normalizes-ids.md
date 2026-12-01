@@ -1,8 +1,8 @@
 # PUSH-111 — Timeline 直接 serde 反序列化也归一化 clip id
 
 - 时间：2026-12-01 22:26 轮
-- 提交：fbf3906e（功能提交）+ c5389807（清单同步提交）+ 发版结论补充提交（本提交，SHA 推送后见 main 记录）。
-- 发版：v0.1.0-dev 已重打到 c5389807（tag 已验证；旧 Release id 464840731 与 tag 已删）；Release run 46670491636 completed SUCCESS（attempt 2，5 个 job 全 success，含 Build Android APK，attempt 2 约 16 分钟跑完）；CI run 46669864569（fbf3906e）、46670381411（c5389807）均 completed SUCCESS；新 Release id 464935928，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 23:05 核查）。仓库共 214 个提交（211 + 本轮 3 个）。
+- 提交：fbf3906e（功能提交）+ c5389807（清单同步提交）+ 2136dc04（发版结论补充提交）。
+- 发版：v0.1.0-dev 已重打到 c5389807（tag 已验证；旧 Release id 464840731 与 tag 已删）；Release run 46670491636 completed SUCCESS（attempt 2，5 个 job 全 success，含 Build Android APK，attempt 2 约 16 分钟跑完）；CI run 46669864569（fbf3906e）、46670381411（c5389807）均 completed SUCCESS；新 Release id 464935928，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 23:05 核查）。仓库共 215 个提交（分页 recount：100 + 100 + 15）。
 
 ## 背景
 
@@ -154,7 +154,8 @@
   SUCCESS。
 - 新 Release id 464935928，target c5389807，15 个资产（含
   agent-cut_0.1.0_arm64-debug.apk + latest.json）。发版链闭合。
-- 仓库总提交数：214（211 + 本轮 3 个，分页 recount 核实见汇报）。
+- 仓库总提交数：215（分页 recount：100 + 100 + 15；PUSH-110 补充提交时
+  211，其后勘误提交 8ce22992 为 212，本轮 +3）。
 
 ## 下一步
 
