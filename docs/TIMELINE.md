@@ -156,8 +156,11 @@
 - 生效与休眠：转场只在它连接的两片全局相邻且同轨时生效（渲染
   为 xfade、总时长扣重叠）；两片暂时不相邻或跨轨时转场休眠——
   保留在数组里、渲染为硬切、恢复同轨相邻即恢复生效（不丢）。
-  跨轨但全局相邻的对仍有边界（界面上能看到、可编辑与删除）；不
-  相邻的对没有边界，界面上暂时看不到、也删不掉（见“已知限制”）。
+  跨轨但全局相邻的对仍有边界（界面上能看到、可编辑与删除）；
+  不相邻的对没有边界，但自 PUSH-102 起界面上在边界行之后另起
+  “休眠转场（片段 a → b）”行，同样带类型下拉框 + 时长输入 +
+  「删除」按钮，可改类型 / 时长、可删除——走按片段 id 对寻址的
+  三个新命令（见下）。
 - 校验：同一对重复、未知片段 id、时长不短于两片段时都拒绝；跨轨
   连接不再拒绝（休眠）。
 - 跟随片段走（PUSH-101，id 对语义）：删 / 移 / 复制 / 分割片段时
@@ -193,6 +196,21 @@
   在加载卡状态行、不改时间线）；浏览器预览下走 `timeline.ts` 的
   `addTransition` / `removeTransition` 同规则镜像（本地降级时先
   在快照副本上探一次，探通了再压栈、真改，失败的操作不进撤销栈）。
+- 按 id 对改 / 删转场（PUSH-102）：`set_transition_duration_by_ids
+  {left, right, duration}`、`set_transition_type_by_ids{left, right,
+  type}`、`remove_transition_by_ids{left, right}`——只认片段 id 对、
+  不认边界，专供没有边界的休眠对（有边界的对仍走按边界的四个命令，
+  两套命令的时长 / 类型规则完全相同：未知 id 对拒绝、时长须短于
+  两片、由最终 `validate` 兜底）。三者都是 core `Command`
+  （`SetTransitionDurationByIds` / `SetTransitionTypeByIds` /
+  `RemoveTransitionByIds`），走 `History`、可撤销，MCP `edit_apply`
+  经 `Command::from_json` 自动覆盖；前端转场区在边界行之后为每条
+  休眠转场另起一行（标“休眠转场（片段 a → b）”，a / b 按当前全局
+  序号现算），带类型下拉框 + 时长输入（0.001 步进）+「删除」按钮，
+  三处控件都用 left / right id 寻址；浏览器预览下改类型 / 删除走
+  `timeline.ts` 的 `setTransitionTypeByIds` /
+  `removeTransitionByIds` 同规则镜像（先在快照副本上探一次），
+  改时长走行内输入 + 差量提交（有 core 时发 by-ids 命令）。
 - 同一标题轨上相邻两张标题卡先链后 xfade（PUSH-81）；纯文字标题卡
   打断卡片链。
 

@@ -153,7 +153,7 @@ pub fn list_tools() -> Vec<Tool> {
         },
         Tool {
             name: "edit_apply",
-            description: "批量编辑时间线：一次传入多个操作，按顺序执行，一批算一步。操作名（op 字段）：add_clip{src, duration, caption?}、remove_clip{index}、move_clip{index, to}、move_clip_to_track{index, track}（把片段移到指定轨道 id；目标轨道必须存在，换轨不丢弃转场，相邻转场休眠、移回同轨恢复）、place_clip{index, track, start}（把片段放到某轨道某时间点；首选轨道放不下时自动换到同种空轨道，都没有则新建一轨；主轨也可落点，空隙渲染为空白段；带转场的片段先移除转场）、add_track{kind, name?}（新增空轨道，kind 为 video / audio / title，id 按 v / a / t + 最小未用序号自动编，name 不给时默认 V2 / A1 这类）、rename_track{track, name}（轨道改名，空名拒绝）、delete_track{track}（删轨道；主轨与有片段的轨道删不掉）、duplicate_clip{index}、split_clip{index}（中点切两段）、set_clip_duration{index, duration}、set_all_clip_durations{duration}（全部片段设为同一时长）、set_transition_duration{index, duration}、set_transition_type{index, type}（cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；fade 等同 cross-fade）、add_transition{index, duration, type?}（在边界上新建转场；两片段须同轨相邻、该边界尚无转场，时长须短于两片段，type 缺省为 cross-fade）、remove_transition{index}（删掉边界上的转场；该边界没有转场时拒绝）、scale_clips{factor}（片段与字幕同倍数缩放）、shift_subtitles{seconds}、set_bgm{src, volume?}、clear_bgm{}。序号均为 0 起。任一操作失败或最终校验不通过时整批不做、原时间线不变；不静默截断或修正。返回新的时间线 JSON 与紧凑摘要。只改内存里的时间线，不写文件、不渲染、不联网。",
+            description: "批量编辑时间线：一次传入多个操作，按顺序执行，一批算一步。操作名（op 字段）：add_clip{src, duration, caption?}、remove_clip{index}、move_clip{index, to}、move_clip_to_track{index, track}（把片段移到指定轨道 id；目标轨道必须存在，换轨不丢弃转场，相邻转场休眠、移回同轨恢复）、place_clip{index, track, start}（把片段放到某轨道某时间点；首选轨道放不下时自动换到同种空轨道，都没有则新建一轨；主轨也可落点，空隙渲染为空白段；带转场的片段先移除转场）、add_track{kind, name?}（新增空轨道，kind 为 video / audio / title，id 按 v / a / t + 最小未用序号自动编，name 不给时默认 V2 / A1 这类）、rename_track{track, name}（轨道改名，空名拒绝）、delete_track{track}（删轨道；主轨与有片段的轨道删不掉）、duplicate_clip{index}、split_clip{index}（中点切两段）、set_clip_duration{index, duration}、set_all_clip_durations{duration}（全部片段设为同一时长）、set_transition_duration{index, duration}、set_transition_type{index, type}（cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；fade 等同 cross-fade）、add_transition{index, duration, type?}（在边界上新建转场；两片段须同轨相邻、该边界尚无转场，时长须短于两片段，type 缺省为 cross-fade）、remove_transition{index}（删掉边界上的转场；该边界没有转场时拒绝）、set_transition_duration_by_ids{left, right, duration}、set_transition_type_by_ids{left, right, type}、remove_transition_by_ids{left, right}（按片段 id 对寻址、改或删没有边界的休眠转场；该 id 对没有转场时拒绝）、scale_clips{factor}（片段与字幕同倍数缩放）、shift_subtitles{seconds}、set_bgm{src, volume?}、clear_bgm{}。序号均为 0 起。任一操作失败或最终校验不通过时整批不做、原时间线不变；不静默截断或修正。返回新的时间线 JSON 与紧凑摘要。只改内存里的时间线，不写文件、不渲染、不联网。",
             input_schema: object_schema(
                 json!({
                     "timeline_json": {
@@ -942,6 +942,58 @@ mod tests {
         // Removing where none sits rejects the whole batch.
         let bad = json!([{"op": "remove_transition", "index": 2}]);
         assert!(edit_apply_json(batch_timeline_json(), &bad).is_err());
+    }
+
+    #[test]
+    fn edit_apply_edits_dormant_transition_by_ids() {
+        // PUSH-102: the batch timeline has transitions clip-0→
+        // clip-1 and clip-1→clip-2. Move clip 1 (b) to the end
+        // — order [a, c, b], both pairs dormant (no boundary).
+        // The by-ids ops reach them; the boundary ops cannot
+        // (there is no boundary 0 or 1 any more).
+        let ops = json!([
+            {"op": "move_clip", "index": 1, "to": 2},
+            {"op": "set_transition_duration_by_ids", "left": "clip-0", "right": "clip-1", "duration": 1},
+            {"op": "set_transition_type_by_ids", "left": "clip-1", "right": "clip-2", "type": "fade-black"},
+        ]);
+        let out = edit_apply_json(batch_timeline_json(), &ops).unwrap();
+        assert_eq!(out["ok"], json!(true));
+        assert_eq!(out["applied"], json!(3));
+        // Both transitions dormant, so no overlap is deducted:
+        // total is the plain 9 s.
+        assert!((out["total_duration_secs"].as_f64().unwrap() - 9.0).abs() < 1e-9);
+        let t =
+            agent_cut_core::timeline::Timeline::from_json(out["timeline_json"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(t.transitions.len(), 2);
+        assert_eq!(t.transitions[0].duration, Tick::from_seconds(1.0));
+        assert_eq!(
+            t.transitions[1].kind,
+            agent_cut_core::timeline::TransitionKind::FadeBlack
+        );
+        // The summary marks both dormant (boundary null).
+        assert_eq!(out["summary"]["transitions"][0]["boundary"], json!(null));
+        assert_eq!(out["summary"]["transitions"][1]["boundary"], json!(null));
+        // Remove one dormant pair by ids: the other survives.
+        let out = edit_apply_json(
+            out["timeline_json"].as_str().unwrap(),
+            &json!([{"op": "remove_transition_by_ids", "left": "clip-0", "right": "clip-1"}]),
+        )
+        .unwrap();
+        let t =
+            agent_cut_core::timeline::Timeline::from_json(out["timeline_json"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(t.transitions.len(), 1);
+        assert_eq!(t.transitions[0].left, "clip-1");
+        assert_eq!(t.transitions[0].right, "clip-2");
+        // Unknown ids reject the whole batch on all three ops.
+        for bad in [
+            json!([{"op": "set_transition_duration_by_ids", "left": "clip-9", "right": "clip-1", "duration": 1}]),
+            json!([{"op": "set_transition_type_by_ids", "left": "clip-1", "right": "nope", "type": "fade-black"}]),
+            json!([{"op": "remove_transition_by_ids", "left": "clip-1", "right": "clip-9"}]),
+        ] {
+            assert!(edit_apply_json(batch_timeline_json(), &bad).is_err());
+        }
     }
 
     #[test]

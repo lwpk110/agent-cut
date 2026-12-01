@@ -59,6 +59,9 @@ stdio 集成测试（`src/lib.rs` 末尾 + `src/server.rs`）覆盖握手、
 | `set_transition_type` | `index`, `type` | 转场类型：`cross-fade`、`fade-black`、`fade-white`、`wipe-left`、`wipe-right`、`dissolve`；`fade` 等同 `cross-fade`；`index` 是边界，同上。 |
 | `add_transition` | `index`, `duration`, `type?` | 在边界上新建转场；两片段须同轨相邻、该边界尚无转场，时长须短于两片段；`type` 缺省为 `cross-fade`；`index` 是边界，同上。 |
 | `remove_transition` | `index` | 删掉边界上的转场；该边界没有转场时拒绝。 |
+| `set_transition_duration_by_ids` | `left`, `right`, `duration` | 按片段 id 对改转场时长（PUSH-102）：专供没有边界的休眠转场；该 id 对没有转场时拒绝，时长须短于两片段。 |
+| `set_transition_type_by_ids` | `left`, `right`, `type` | 按片段 id 对改转场类型（PUSH-102）：专供没有边界的休眠转场；类型同 `set_transition_type`，该 id 对没有转场时拒绝。 |
+| `remove_transition_by_ids` | `left`, `right` | 按片段 id 对删转场（PUSH-102）：专供没有边界的休眠转场；该 id 对没有转场时拒绝。 |
 | `scale_clips` | `factor` | 片段与字幕同倍数缩放。 |
 | `shift_subtitles` | `seconds` | 全部字幕整体平移。 |
 | `add_subtitle` | `start`, `end`, `text` | 加字幕。 |

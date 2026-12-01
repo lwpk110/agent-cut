@@ -25,7 +25,7 @@ Rust 核心（crates/agent-cut-core）
   - timeline.rs：Timeline / Track / Clip / Transition / Bgm / Subtitle、
     track_windows、total_duration、validate
   - tick.rs：Tick（1 tick = 0.1 微秒，TICKS_PER_SECOND = 10_000_000）
-  - command.rs：Command 枚举（33 种操作）+ History 快照式撤销/重做
+  - command.rs：Command 枚举（36 种操作）+ History 快照式撤销/重做
   - render.rs：生成 ffmpeg 命令行的纯函数（规划，不执行）
   - render_exec.rs：执行本地 ffmpeg/ffprobe，返回结构化 RenderResult
   - media.rs：本地媒体索引 MediaLibrary
@@ -71,7 +71,7 @@ timeline 校验、渲染规划、媒体索引、跨平台打包，而不是重�
 - 转场六种：`cross-fade`（默认，旧名单词 `fade` 解析为它）、
   `fade-black`、`fade-white`、`wipe-left`、`wipe-right`、`dissolve`
   （旧版遗留）；非法类型加载时直接报错，不静默兜底。
-- 命令模型：`Command` 枚举 33 种操作（含 `place_clip` 与 `batch`），
+- 命令模型：`Command` 枚举 36 种操作（含 `place_clip` 与 `batch`），
   `apply()` 先校验、克隆上改、整条时间线校验通过才换入；`History`
   是快照式撤销/重做栈，一次真改动 = 一步。MCP `edit_apply` 与
   Tauri 历史命令都走同一份 `Command`，没有第二份 mutation 实现。

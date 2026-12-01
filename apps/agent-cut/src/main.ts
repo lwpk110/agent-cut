@@ -158,6 +158,7 @@ import {
   SAMPLE_TIMELINE,
   TRANSITION_TYPES,
   addTransition,
+  clipIndexById,
   defaultClipDuration,
   formatSecs,
   formatSecsNum,
@@ -171,8 +172,10 @@ import {
   nextClipId,
   parseTimeline,
   removeTransition,
+  removeTransitionByIds,
   scaleSubtitles,
   serializeTimeline,
+  setTransitionTypeByIds,
   shiftSubtitles,
   simulatePlaceClip,
   suggestTrack,
@@ -180,6 +183,7 @@ import {
   trackLabel,
   trackWindows,
   transitionAt,
+  transitionBetween,
   transitionBoundary,
   validateLocally,
 } from "./timeline";
@@ -785,9 +789,13 @@ function renderExtraSummary(): void {
 
 /** 渲染转场编辑行：每个边界一行（PUSH-98）——已有转场的边界是
  *  类型下拉框 + 时长输入 +「删除」按钮；尚无转场的边界是「＋ 添加
- *  转场」按钮（点后按默认 0.5 秒交叉淡化新建，可撤销）。改类型是
- *  离散操作，change 事件里先拍快照再改值（进撤销栈）；改时长走
- *  下面的 input 事件委托，不在这里重建，避免打字中途丢焦点。
+ *  转场」按钮（点后按默认 0.5 秒交叉淡化新建，可撤销）。没有边界
+ *  的休眠转场（PUSH-102）在边界行之后另起一行：标“休眠转场
+ *  （片段 a → b）”，同样带类型下拉框 + 时长输入 +「删除」按钮，
+ *  改 / 删按片段 id 对发 by-ids 命令（data 属性传 left / right，
+ *  不传边界号）。改类型是离散操作，change 事件里先拍快照再改值
+ *  （进撤销栈）；改时长走下面的 input 事件委托，不在这里重建，
+ *  避免打字中途丢焦点。
  *  类型不在下拉框里时（如旧文件里的非法值），多渲染一项原值选项
  *  并选中，值不丢、校验会报错提示。只有一个片段时没有边界，
  *  显示提示。 */
@@ -800,7 +808,7 @@ function renderTransitions(): void {
   }
   // 闭包里拿不到上面的非空收窄，先取一份局部引用。
   const tl = timeline;
-  box.innerHTML = Array.from({ length: tl.clips.length - 1 }, (_, b) => {
+  const boundaryRows = Array.from({ length: tl.clips.length - 1 }, (_, b) => {
     const tr = transitionAt(tl, b);
     if (!tr) {
       // 空边界：添加入口带时长输入 + 类型下拉框（PUSH-99）——
@@ -842,7 +850,34 @@ function renderTransitions(): void {
           data-transition="${i}" aria-label="转场 ${b + 1} 时长（秒）" /> 秒
         <button type="button" data-remove-transition="${b}" aria-label="删除转场 ${b + 1}">删除</button>
       </div>`;
-  }).join("");
+  });
+  // 休眠转场行（PUSH-102）：没有边界的对在这里出单独一行，
+  // 片段号按当前全局序号现算（clipIndexById，1 起）；三处控件
+  // 都用 left / right id 寻址（data-dormant-left / right），
+  // 不用边界号、不用数组序号——数组序号随删 / 移变，id 对稳定。
+  const dormantRows = tl.transitions
+    .filter((tr) => transitionBoundary(tl, tr) === undefined)
+    .map((tr) => {
+      const li = clipIndexById(tl, tr.left);
+      const ri = clipIndexById(tl, tr.right);
+      const label = `休眠转场（片段 ${li !== undefined ? li + 1 : "?"} → ${ri !== undefined ? ri + 1 : "?"}）`;
+      const options = TRANSITION_TYPES.map(
+        (o) =>
+          `<option value="${o.value}"${o.value === tr.type ? " selected" : ""}>${o.label}</option>`,
+      ).join("");
+      const unknown =
+        !isValidTransitionType(tr.type) && tr.type
+          ? `<option value="${esc(tr.type)}" selected>未知类型：${esc(tr.type)}</option>`
+          : "";
+      return `<div class="sub-row">
+        <span>${label}</span>
+        <select data-dormant-transition-type data-dormant-left="${esc(tr.left)}" data-dormant-right="${esc(tr.right)}" aria-label="${label}类型">${unknown}${options}</select>
+        <input type="number" min="0.1" step="0.001" value="${formatSecsNum(tr.duration)}"
+          data-dormant-transition data-dormant-left="${esc(tr.left)}" data-dormant-right="${esc(tr.right)}" aria-label="${label}时长（秒）" /> 秒
+        <button type="button" data-remove-dormant-transition data-dormant-left="${esc(tr.left)}" data-dormant-right="${esc(tr.right)}" aria-label="删除${label}">删除</button>
+      </div>`;
+    });
+  box.innerHTML = boundaryRows.join("") + dormantRows.join("");
 }
 
 function updateTotal(): void {
@@ -1094,11 +1129,30 @@ function diffTimelineCommands(before: Timeline, after: Timeline): unknown[] | nu
   });
   before.transitions.forEach((tr, i) => {
     const next = after.transitions[i];
-    // 发给后端的 index 是该对在改后时间线里的当前边界
-    // （PUSH-101：由 id 对现算；休眠的对没有边界，行内输入也改
-    // 不到它，这里直接跳过）。
+    // 发给后端的寻址：有边界的对按边界发
+    // set_transition_duration / set_transition_type
+    // （PUSH-101：由 id 对现算）；没有边界的休眠对按 id 对发
+    // by-ids 命令（PUSH-102），行内输入也能改到它。
     const boundary = transitionBoundary(after, tr);
-    if (boundary === undefined) return;
+    if (boundary === undefined) {
+      if (tr.duration !== next.duration) {
+        commands.push({
+          op: "set_transition_duration_by_ids",
+          left: tr.left,
+          right: tr.right,
+          duration: next.duration,
+        });
+      }
+      if (tr.type !== next.type) {
+        commands.push({
+          op: "set_transition_type_by_ids",
+          left: tr.left,
+          right: tr.right,
+          type: next.type,
+        });
+      }
+      return;
+    }
     if (tr.duration !== next.duration) {
       commands.push({ op: "set_transition_duration", index: boundary, duration: next.duration });
     }
@@ -2427,7 +2481,9 @@ async function nudgeClipDuration(index: number, delta: number): Promise<void> {
  *  的待提交快照清掉，避免 document 的 change 监听又按差量发一遍。
  *  `index` 是转场行的数组位置（data-transition-type 传它），发给
  *  后端的 index 是该对在当前时间线里的边界
- *  （PUSH-101：`transitionBoundary` 现算）。 */
+ *  （PUSH-101：`transitionBoundary` 现算）；没有边界的休眠对
+ *  （PUSH-102）改走 set_transition_type_by_ids，按 left / right
+ *  id 寻址，本地降级走 `setTransitionTypeByIds` 探针。 */
 async function setTransitionType(index: number, type: string): Promise<void> {
   if (!timeline) return;
   const tr = timeline.transitions[index];
@@ -2436,7 +2492,33 @@ async function setTransitionType(index: number, type: string): Promise<void> {
   if (tr.type === type) return;
   pendingEditSnapshot = null;
   const boundary = transitionBoundary(timeline, tr);
-  if (boundary === undefined) return;
+  if (boundary === undefined) {
+    const outcome = await applyTimelineCommand({
+      op: "set_transition_type_by_ids",
+      left: tr.left,
+      right: tr.right,
+      type,
+    });
+    if (outcome.status === "applied" || outcome.status === "stale") return;
+    if (outcome.status === "rejected") {
+      showEditRejection(outcome.error);
+      renderTransitions();
+      return;
+    }
+    const probe = snapshotTimeline();
+    if (!probe) return;
+    const err = setTransitionTypeByIds(probe, tr.left, tr.right, type);
+    if (err) {
+      showEditRejection(err);
+      return;
+    }
+    pushUndo();
+    setTransitionTypeByIds(timeline, tr.left, tr.right, type);
+    renderTrack();
+    renderExtraSummary();
+    scheduleValidation();
+    return;
+  }
   const outcome = await applyTimelineCommand({
     op: "set_transition_type",
     index: boundary,
@@ -2531,6 +2613,38 @@ async function removeTransitionFromTimeline(index: number): Promise<void> {
   }
   pushUndo();
   removeTransition(timeline, index);
+  renderMeta();
+  renderTrack();
+  scheduleValidation();
+}
+
+/** 删除片段 id 对（`left` → `right`）的转场（PUSH-102）：发
+ *  remove_transition_by_ids 命令（可撤销）。没有边界的休眠对
+ *  只能走这条路；有边界的对仍走 `removeTransitionFromTimeline`。
+ *  Tauri 不可用时走本地降级：先在快照副本上用
+ *  `removeTransitionByIds` 探一次，探通了再压栈、真改。 */
+async function removeTransitionByIdsFromTimeline(left: string, right: string): Promise<void> {
+  if (!timeline) return;
+  if (!transitionBetween(timeline, left, right)) return;
+  const outcome = await applyTimelineCommand({
+    op: "remove_transition_by_ids",
+    left,
+    right,
+  });
+  if (outcome.status === "applied" || outcome.status === "stale") return;
+  if (outcome.status === "rejected") {
+    showEditRejection(outcome.error);
+    return;
+  }
+  const probe = snapshotTimeline();
+  if (!probe) return;
+  const err = removeTransitionByIds(probe, left, right);
+  if (err) {
+    showEditRejection(err);
+    return;
+  }
+  pushUndo();
+  removeTransitionByIds(timeline, left, right);
   renderMeta();
   renderTrack();
   scheduleValidation();
@@ -3318,9 +3432,26 @@ function wireEvents(): void {
 
   // 转场时长编辑（事件委托）：改时长后即时更新总时长、轨道转场标记
   // 与校验；只更新摘要文字，不重建输入行，避免打字中途丢焦点。
+  // 休眠行（PUSH-102）的输入用 left / right id 寻址
+  // （data-dormant-transition + data-dormant-left / right）。
   el("transition-rows").addEventListener("input", (e) => {
     if (!timeline) return;
     const input = e.target as HTMLInputElement;
+    if (input.dataset.dormantTransition !== undefined) {
+      const tr = transitionBetween(
+        timeline,
+        input.dataset.dormantLeft ?? "",
+        input.dataset.dormantRight ?? "",
+      );
+      if (!tr) return;
+      const v = Number(input.value);
+      if (Number.isFinite(v)) tr.duration = v;
+      updateTotal();
+      renderTrack();
+      renderExtraSummary();
+      scheduleValidation();
+      return;
+    }
     const idx = Number(input.dataset.transition);
     if (!Number.isInteger(idx) || !timeline.transitions[idx]) return;
     const v = Number(input.value);
@@ -3345,10 +3476,25 @@ function wireEvents(): void {
 
   // 转场类型选择（事件委托）：下拉框改类型是离散操作，发
   // set_transition_type 命令（可 Ctrl+Z）；只改类型不改时长，
-  // 总时长不变，刷新轨道标记、摘要并触发重校验。
+  // 总时长不变，刷新轨道标记、摘要并触发重校验。休眠行
+  // （PUSH-102）的下拉框用 left / right id 寻址，解析出数组位置
+  // 后同样调 `setTransitionType`（它内部按有无边界分流）。
   el("transition-rows").addEventListener("change", (e) => {
     if (!timeline) return;
     const select = e.target as HTMLSelectElement;
+    if (select.dataset.dormantTransitionType !== undefined) {
+      const tr = transitionBetween(
+        timeline,
+        select.dataset.dormantLeft ?? "",
+        select.dataset.dormantRight ?? "",
+      );
+      if (!tr) return;
+      const idx = timeline.transitions.indexOf(tr);
+      if (idx < 0 || !isValidTransitionType(select.value)) return;
+      if (tr.type === select.value) return;
+      void setTransitionType(idx, select.value);
+      return;
+    }
     const idx = Number(select.dataset.transitionType);
     if (!Number.isInteger(idx) || !timeline.transitions[idx]) return;
     if (!isValidTransitionType(select.value)) return;
@@ -3359,12 +3505,23 @@ function wireEvents(): void {
   // 转场添加 / 删除（事件委托，PUSH-98 建、PUSH-99 改）：空边界
   // 的「＋ 添加转场」按该行时长输入 / 类型下拉框的值发
   // add_transition，已有转场行的「删除」按边界发
-  // remove_transition；两个都是离散操作、可撤销。
+  // remove_transition；休眠行（PUSH-102）的「删除」按 left / right
+  // id 发 remove_transition_by_ids；三个都是离散操作、可撤销。
   el("transition-rows").addEventListener("click", (e) => {
     if (!timeline) return;
     const addBtn = (e.target as HTMLElement).closest("[data-add-transition]") as HTMLElement | null;
     if (addBtn) {
       void addTransitionToTimeline(Number(addBtn.dataset.addTransition));
+      return;
+    }
+    const dormantDelBtn = (e.target as HTMLElement).closest(
+      "[data-remove-dormant-transition]",
+    ) as HTMLElement | null;
+    if (dormantDelBtn) {
+      void removeTransitionByIdsFromTimeline(
+        dormantDelBtn.dataset.dormantLeft ?? "",
+        dormantDelBtn.dataset.dormantRight ?? "",
+      );
       return;
     }
     const delBtn = (e.target as HTMLElement).closest(

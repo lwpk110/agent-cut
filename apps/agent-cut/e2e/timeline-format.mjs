@@ -81,6 +81,11 @@
 //     id 对、保存写出 left / right 不写 index；重复 id 加载时
 //     重命名、迁移后的转场指向重命名后的 id；删片段丢弃转场、
 //     移开再移回转场不丢、暂时不相邻时保留、分割改认后一半。
+// 49. 休眠转场按 id 对改 / 删（PUSH-102）：没有边界的休眠对用
+//     setTransitionDurationByIds / setTransitionTypeByIds /
+//     removeTransitionByIds 改时长 / 类型 / 删除；未知 id 与非法
+//     时长拒绝、时间线不动；删一条后其余原样不动；移回相邻后
+//     改过的值仍在、恢复生效。
 
 import assert from "node:assert/strict";
 import {
@@ -99,8 +104,11 @@ import {
   nextClipId,
   parseTimeline,
   removeTransition,
+  removeTransitionByIds,
   scaleSubtitles,
   serializeTimeline,
+  setTransitionDurationByIds,
+  setTransitionTypeByIds,
   shiftSubtitles,
   simulatePlaceClip,
   suggestTrack,
@@ -1259,4 +1267,68 @@ check("转场按片段 id 对认：旧文件迁移、重复 id 重命名、休�
   assert.equal(totalDuration(cut), 6);
 });
 
-console.log(`\n${passed}/48 timeline-format assertions passed`);
+check("休眠转场按 id 对改 / 删：改时长 / 类型、删除后其余不动、移回恢复", () => {
+  // 三片 [a, b, c]、转场 a→b、b→c；把 b 移到末尾成 [a, c, b]，
+  // 两条都休眠（没有边界）、总时长 9 秒（无重叠可扣）。
+  const three = () =>
+    parseTimeline({
+      title: "dormant-by-ids",
+      aspect: "9:16",
+      fps: 30,
+      clips: [
+        { src: "a.webp", duration: 3 },
+        { src: "b.webp", duration: 3 },
+        { src: "c.webp", duration: 3 },
+      ],
+      transitions: [
+        { index: 0, type: "cross-fade", duration: 0.5 },
+        { index: 1, type: "cross-fade", duration: 0.5 },
+      ],
+      bgm: null,
+      subtitles: [],
+    });
+  const t = three();
+  const [b] = t.clips.splice(1, 1);
+  t.clips.push(b);
+  assert.deepEqual(
+    t.transitions.map((tr) => transitionBoundary(t, tr)),
+    [undefined, undefined],
+  );
+  assert.equal(totalDuration(t), 9);
+  // 改休眠对 a→b 的时长：0.5 → 1 秒，总时长不变（休眠不扣重叠）。
+  assert.equal(setTransitionDurationByIds(t, "clip-0", "clip-1", 1), null);
+  assert.equal(t.transitions[0].duration, 1);
+  assert.equal(totalDuration(t), 9);
+  assert.equal(validateLocally(t).ok, true);
+  // 改另一条休眠对 b→c 的类型：交叉淡化 → 淡入黑场。
+  assert.equal(setTransitionTypeByIds(t, "clip-1", "clip-2", "fade-black"), null);
+  assert.equal(t.transitions[1].type, "fade-black");
+  // 未知 id 拒绝，三条都一样、时间线不动。
+  const before = serializeTimeline(t);
+  assert.match(setTransitionDurationByIds(t, "clip-9", "clip-1", 1), /没有连接片段/);
+  assert.match(setTransitionTypeByIds(t, "clip-1", "nope", "fade-black"), /没有连接片段/);
+  assert.match(removeTransitionByIds(t, "clip-1", "clip-9"), /没有连接片段/);
+  assert.equal(serializeTimeline(t), before);
+  // 非法时长（3 秒，不短于 3 秒的片段）拒绝，时间线不动。
+  assert.match(setTransitionDurationByIds(t, "clip-1", "clip-2", 3), /小于相邻片段/);
+  assert.match(setTransitionDurationByIds(t, "clip-1", "clip-2", 0), /大于 0/);
+  assert.equal(t.transitions[1].duration, 0.5);
+  assert.equal(serializeTimeline(t), before);
+  // 删休眠对 a→b：只剩 b→c（改过的淡入黑场还在），总时长仍 9 秒。
+  assert.equal(removeTransitionByIds(t, "clip-0", "clip-1"), null);
+  assert.deepEqual(
+    t.transitions.map((tr) => [tr.left, tr.right, tr.type, tr.duration]),
+    [["clip-1", "clip-2", "fade-black", 0.5]],
+  );
+  assert.equal(totalDuration(t), 9);
+  // b 移回中间成 [a, b, c]：剩下的 b→c 恢复生效（边界 1），
+  // 总时长 9 − 0.5 = 8.5 秒，改过的类型仍在。
+  const [moved] = t.clips.splice(2, 1);
+  t.clips.splice(1, 0, moved);
+  assert.equal(transitionBoundary(t, t.transitions[0]), 1);
+  assert.equal(t.transitions[0].type, "fade-black");
+  assert.equal(totalDuration(t), 8.5);
+  assert.equal(validateLocally(t).ok, true);
+});
+
+console.log(`\n${passed}/49 timeline-format assertions passed`);

@@ -199,6 +199,38 @@ pub enum Command {
     /// The boundary must already have a transition, otherwise
     /// the command is rejected (nothing is removed).
     RemoveTransition { index: usize },
+    /// Set one transition's duration, addressed by the clip
+    /// id pair instead of a boundary (PUSH-102): the pair
+    /// that has no boundary — a dormant pair, temporarily
+    /// non-adjacent or cross-track — cannot be reached by
+    /// [`Command::SetTransitionDuration`], so this variant
+    /// finds it by `left` / `right`. Unknown ids are rejected;
+    /// the duration rule (shorter than both clips) is left to
+    /// the final `validate`, like the boundary variant.
+    SetTransitionDurationByIds {
+        left: String,
+        right: String,
+        #[serde(with = "tick_seconds")]
+        duration: Tick,
+    },
+    /// Set one transition's kind, addressed by the clip id
+    /// pair (PUSH-102): same addressing as
+    /// [`Command::SetTransitionDurationByIds`], for the
+    /// dormant pair that has no boundary. Unknown ids are
+    /// rejected.
+    SetTransitionTypeByIds {
+        left: String,
+        right: String,
+        #[serde(rename = "type")]
+        kind: TransitionKind,
+    },
+    /// Remove the transition joining the clip id pair
+    /// (`left`, `right`) (PUSH-102): same addressing as
+    /// [`Command::SetTransitionDurationByIds`], for the
+    /// dormant pair that has no boundary. The pair must
+    /// already have a transition, otherwise the command is
+    /// rejected (nothing is removed).
+    RemoveTransitionByIds { left: String, right: String },
     /// Append a subtitle.
     AddSubtitle {
         #[serde(with = "tick_seconds")]
@@ -344,6 +376,9 @@ impl Command {
             Command::SetTransitionType { .. } => "set_transition_type",
             Command::AddTransition { .. } => "add_transition",
             Command::RemoveTransition { .. } => "remove_transition",
+            Command::SetTransitionDurationByIds { .. } => "set_transition_duration_by_ids",
+            Command::SetTransitionTypeByIds { .. } => "set_transition_type_by_ids",
+            Command::RemoveTransitionByIds { .. } => "remove_transition_by_ids",
             Command::AddSubtitle { .. } => "add_subtitle",
             Command::RemoveSubtitle { .. } => "remove_subtitle",
             Command::SetSubtitle { .. } => "set_subtitle",
@@ -788,6 +823,55 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             };
             timeline.transitions.remove(pos);
             Ok(format!("删除第 {} 个转场", index + 1))
+        }
+        Command::SetTransitionDurationByIds {
+            left,
+            right,
+            duration,
+        } => {
+            // PUSH-102: addressed by the clip id pair, so a
+            // dormant pair with no boundary is found here —
+            // the lookup is the same pair resolution as
+            // `transition_between`, only mutable. Unknown ids
+            // are rejected; the duration rule is left to the
+            // final `validate`, like the boundary variant.
+            let Some(entry) = timeline
+                .transitions
+                .iter_mut()
+                .find(|t| t.left == *left && t.right == *right)
+            else {
+                return Err(reject(format!(
+                    "set_transition_duration_by_ids: 没有连接片段 {left} → {right} 的转场"
+                )));
+            };
+            entry.duration = *duration;
+            Ok(format!("片段 {left} → {right} 的转场时长设为 {duration}"))
+        }
+        Command::SetTransitionTypeByIds { left, right, kind } => {
+            let Some(entry) = timeline
+                .transitions
+                .iter_mut()
+                .find(|t| t.left == *left && t.right == *right)
+            else {
+                return Err(reject(format!(
+                    "set_transition_type_by_ids: 没有连接片段 {left} → {right} 的转场"
+                )));
+            };
+            entry.kind = *kind;
+            Ok(format!("片段 {left} → {right} 的转场类型设为 {kind:?}"))
+        }
+        Command::RemoveTransitionByIds { left, right } => {
+            let Some(pos) = timeline
+                .transitions
+                .iter()
+                .position(|t| t.left == *left && t.right == *right)
+            else {
+                return Err(reject(format!(
+                    "remove_transition_by_ids: 没有连接片段 {left} → {right} 的转场"
+                )));
+            };
+            timeline.transitions.remove(pos);
+            Ok(format!("删除片段 {left} → {right} 的转场"))
         }
         Command::AddSubtitle { start, end, text } => {
             if start >= end {
@@ -2436,6 +2520,140 @@ mod tests {
         assert!(commit.description.contains("删除"));
         assert!(apply(&mut t, Command::RemoveTransition { index: 0 }).is_err());
         assert!(apply(&mut t, Command::RemoveTransition { index: 9 }).is_err());
+    }
+
+    #[test]
+    fn transition_by_ids_edits_dormant_pair() {
+        // PUSH-102: four clips, three transitions; move clip-2
+        // (index 1) to the end — order [1, 3, 4, 2], so the
+        // pairs clip-1→clip-2 and clip-2→clip-3 are no longer
+        // adjacent and have no boundary, while clip-3→clip-4
+        // stays live at boundary 1. (Moving a clip to another
+        // track would NOT do: a cross-track but adjacent pair
+        // still has a boundary, PUSH-101.) The by-ids commands
+        // reach the dormant pairs that have no boundary.
+        let mut t = four_clip_timeline();
+        apply(&mut t, Command::MoveClip { index: 1, to: 3 }).unwrap();
+        assert_eq!(boundary_indexes(&t), vec![1]);
+        // Set the dormant pair's duration: 0.5 → 1 s. Total
+        // stays 11.5 s (only the live 0.5 s overlap counts).
+        let commit = apply(
+            &mut t,
+            Command::SetTransitionDurationByIds {
+                left: "clip-1".into(),
+                right: "clip-2".into(),
+                duration: Tick::from_seconds(1.0),
+            },
+        )
+        .unwrap()
+        .expect("a real change commits");
+        assert_eq!(t.transitions[0].duration, Tick::from_seconds(1.0));
+        assert_eq!(t.total_duration(), Tick::from_seconds(11.5));
+        assert!(commit.description.contains("clip-1"));
+        // Set the other dormant pair's type.
+        apply(
+            &mut t,
+            Command::SetTransitionTypeByIds {
+                left: "clip-2".into(),
+                right: "clip-3".into(),
+                kind: TransitionKind::FadeBlack,
+            },
+        )
+        .unwrap();
+        assert_eq!(t.transitions[1].kind, TransitionKind::FadeBlack);
+        assert_eq!(t.total_duration(), Tick::from_seconds(11.5));
+        // Removing the dormant pair leaves the other two
+        // untouched, in place.
+        let commit = apply(
+            &mut t,
+            Command::RemoveTransitionByIds {
+                left: "clip-1".into(),
+                right: "clip-2".into(),
+            },
+        )
+        .unwrap()
+        .expect("a real change commits");
+        assert_eq!(
+            transition_pairs(&t),
+            vec![("clip-2", "clip-3"), ("clip-3", "clip-4")]
+        );
+        assert_eq!(t.transitions[0].kind, TransitionKind::FadeBlack);
+        assert!(commit.description.contains("clip-1"));
+        // Unknown ids are rejected on all three commands, and
+        // the timeline is left unchanged.
+        let before = serde_json::to_string(&t).unwrap();
+        assert!(apply(
+            &mut t,
+            Command::SetTransitionDurationByIds {
+                left: "clip-9".into(),
+                right: "clip-3".into(),
+                duration: Tick::from_seconds(1.0),
+            }
+        )
+        .is_err());
+        assert!(apply(
+            &mut t,
+            Command::SetTransitionTypeByIds {
+                left: "clip-2".into(),
+                right: "nope".into(),
+                kind: TransitionKind::FadeBlack,
+            }
+        )
+        .is_err());
+        assert!(apply(
+            &mut t,
+            Command::RemoveTransitionByIds {
+                left: "clip-2".into(),
+                right: "clip-9".into(),
+            }
+        )
+        .is_err());
+        assert_eq!(serde_json::to_string(&t).unwrap(), before);
+        // An illegal duration on a dormant pair is still
+        // rejected by the final validate (not shorter than
+        // the 3 s clips), and the timeline is unchanged.
+        assert!(apply(
+            &mut t,
+            Command::SetTransitionDurationByIds {
+                left: "clip-2".into(),
+                right: "clip-3".into(),
+                duration: Tick::from_seconds(3.0),
+            }
+        )
+        .is_err());
+        assert!(apply(
+            &mut t,
+            Command::SetTransitionDurationByIds {
+                left: "clip-2".into(),
+                right: "clip-3".into(),
+                duration: Tick::ZERO,
+            }
+        )
+        .is_err());
+        assert_eq!(serde_json::to_string(&t).unwrap(), before);
+        // The three ops parse from MCP JSON with the new op
+        // names, addressed by clip ids.
+        let cmd = Command::from_json(
+            r#"{"op": "set_transition_duration_by_ids", "left": "clip-2", "right": "clip-3", "duration": 1}"#,
+        )
+        .unwrap();
+        assert!(matches!(cmd, Command::SetTransitionDurationByIds { .. }));
+        let cmd = Command::from_json(
+            r#"{"op": "set_transition_type_by_ids", "left": "clip-2", "right": "clip-3", "type": "fade-black"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            cmd,
+            Command::SetTransitionTypeByIds {
+                kind: TransitionKind::FadeBlack,
+                ..
+            }
+        ));
+        let cmd = Command::from_json(
+            r#"{"op": "remove_transition_by_ids", "left": "clip-2", "right": "clip-3"}"#,
+        )
+        .unwrap();
+        assert!(matches!(cmd, Command::RemoveTransitionByIds { .. }));
     }
 
     #[test]

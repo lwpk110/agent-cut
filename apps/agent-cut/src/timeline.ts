@@ -382,6 +382,69 @@ export function removeTransition(t: Timeline, index: number): string | null {
   return null;
 }
 
+/** 按片段 id 对改一条转场的时长（PUSH-102，后端
+ *  `SetTransitionDurationByIds` 的前端镜像，只服务 Tauri 不可
+ *  用的本地降级）：该对没有转场、时长 ≤ 0 或不短于两片时不改
+ *  时间线、返回中文原因。休眠的对没有边界，只能走这条路。 */
+export function setTransitionDurationByIds(
+  t: Timeline,
+  left: string,
+  right: string,
+  duration: number,
+): string | null {
+  const tr = transitionBetween(t, left, right);
+  if (!tr) {
+    return `没有连接片段 ${left} → ${right} 的转场`;
+  }
+  const li = clipIndexById(t, left);
+  const ri = clipIndexById(t, right);
+  if (li === undefined || ri === undefined) {
+    return `没有连接片段 ${left} → ${right} 的转场`;
+  }
+  if (!(duration > 0) || duration >= t.clips[li].duration || duration >= t.clips[ri].duration) {
+    return `转场时长必须大于 0 且小于相邻片段时长`;
+  }
+  tr.duration = duration;
+  return null;
+}
+
+/** 按片段 id 对改一条转场的类型（PUSH-102，后端
+ *  `SetTransitionTypeByIds` 的前端镜像，只服务 Tauri 不可用的
+ *  本地降级）：该对没有转场或类型非法时不改时间线、返回中文原因。 */
+export function setTransitionTypeByIds(
+  t: Timeline,
+  left: string,
+  right: string,
+  type: string,
+): string | null {
+  const tr = transitionBetween(t, left, right);
+  if (!tr) {
+    return `没有连接片段 ${left} → ${right} 的转场`;
+  }
+  if (!isValidTransitionType(type)) {
+    return `转场类型 ${type} 非法`;
+  }
+  tr.type = type;
+  return null;
+}
+
+/** 按片段 id 对删一条转场（PUSH-102，后端
+ *  `RemoveTransitionByIds` 的前端镜像，只服务 Tauri 不可用的
+ *  本地降级）：有转场时删掉并返回 null；没有时不改时间线、返回
+ *  中文原因。休眠的对没有边界，只能走这条路。 */
+export function removeTransitionByIds(
+  t: Timeline,
+  left: string,
+  right: string,
+): string | null {
+  const pos = t.transitions.findIndex((tr) => tr.left === left && tr.right === right);
+  if (pos < 0) {
+    return `没有连接片段 ${left} → ${right} 的转场`;
+  }
+  t.transitions.splice(pos, 1);
+  return null;
+}
+
 /** 转场类型（与后端 Rust `TransitionKind` 同步）：
  *  cross-fade 交叉淡化（默认）、fade-black 淡入黑场、fade-white
  *  淡入白场、wipe-left 左擦除、wipe-right 右擦除、dissolve 溶解

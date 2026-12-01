@@ -130,6 +130,12 @@
 //     1 秒、类型选淡入黑场再点添加，总时长 11 → 10 秒、转场数
 //     回到 3、类型是淡入黑场；撤销回到 11 秒、重做回到 10 秒
 //     （放在最后）。
+// 31. 休眠转场在转场区可编辑可删（PUSH-102）：接第 30 项的 10 秒
+//     状态；把第 2 个片段下移成 [a, c, b, d]，三条转场都休眠、
+//     总时长 10 → 12 秒，转场区出现 3 行“休眠转场”；改第 1 行
+//     休眠转场类型为淡入白场，摘要同步、总时长仍 12 秒；点第 1
+//     行休眠转场的「删除」，转场数 3 → 2、总时长仍 12 秒；撤销
+//     回到 3 个转场（放在最后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -2030,6 +2036,69 @@ async function main() {
       "新建转场自选时长 / 类型：撤销回到 11 秒、重做回到 10 秒",
       true,
       "撤销后总时长 11 秒、重做后总时长 10 秒",
+    );
+
+    // 31. 休眠转场在转场区可编辑可删（PUSH-102）：接第 30 项的
+    //     10 秒状态（4 片 [a, b, c, d]，转场 a→b 0.5 交叉淡化、
+    //     b→c 1 秒淡入黑场、c→d 0.5 交叉淡化）。把第 2 个片段
+    //     下移成 [a, c, b, d]：三条转场都休眠、总时长 10 → 12 秒，
+    //     转场区出现 3 行“休眠转场”（边界行变成 3 个添加入口）。
+    const downBtn31 = await page.$('[data-move-clip="1"][data-dir="1"]');
+    await downBtn31.scrollIntoView();
+    await page.click('[data-move-clip="1"][data-dir="1"]');
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "12 秒",
+      { timeout: 5000 },
+    );
+    const rowsAfterMove31 = await page.$$eval("#transition-rows .sub-row", (els) =>
+      els.map((e) => e.textContent),
+    );
+    const dormantRows31 = rowsAfterMove31.filter((t) => t.includes("休眠转场"));
+    const metaAfterMove31 = await page.$eval("#meta-summary", (e) => e.textContent);
+    record(
+      "休眠转场：下移片段后三条转场都休眠、转场区出现 3 行休眠转场、总时长 12 秒",
+      dormantRows31.length === 3 &&
+        dormantRows31[0].includes("休眠转场（片段 1 → 3）") &&
+        metaAfterMove31.includes("3 个转场"),
+      `转场行 ${rowsAfterMove31.length} 行，其中休眠行 ${dormantRows31.length} 行，首行“${dormantRows31[0]?.trim()}”，信息区“${metaAfterMove31}”`,
+    );
+    // 改第 1 行休眠转场的类型：交叉淡化 → 淡入白场，摘要同步、
+    // 总时长仍 12 秒（休眠转场不扣重叠）。
+    await page.select("select[data-dormant-transition-type]", "fade-white");
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#extra-summary")?.textContent.includes("休眠 fade-white"),
+      { timeout: 5000 },
+    );
+    const totalAfterDormantType = await page.$eval("#total-duration", (e) => e.textContent);
+    const extraAfterDormantType = await page.$eval("#extra-summary", (e) => e.textContent);
+    record(
+      "休眠转场：改第 1 行类型为淡入白场，摘要同步、总时长仍 12 秒",
+      extraAfterDormantType.includes("休眠 fade-white") && totalAfterDormantType === "12 秒",
+      `摘要“${extraAfterDormantType}”，总时长 ${totalAfterDormantType}`,
+    );
+    // 删第 1 行休眠转场：转场数 3 → 2、总时长仍 12 秒；撤销回到 3 个转场。
+    await page.click("[data-remove-dormant-transition]");
+    await page.waitForFunction(
+      () => document.querySelector("#meta-summary")?.textContent.includes("2 个转场"),
+      { timeout: 5000 },
+    );
+    const dormantRowsAfterDel31 = await page.$$eval("#transition-rows .sub-row", (els) =>
+      els.map((e) => e.textContent).filter((t) => t.includes("休眠转场")),
+    );
+    const totalAfterDormantDel = await page.$eval("#total-duration", (e) => e.textContent);
+    await page.click("#undo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#meta-summary")?.textContent.includes("3 个转场"),
+      { timeout: 5000 },
+    );
+    const totalAfterDormantUndo = await page.$eval("#total-duration", (e) => e.textContent);
+    record(
+      "休眠转场：删第 1 行后转场数 3 → 2、总时长仍 12 秒；撤销回到 3 个转场",
+      dormantRowsAfterDel31.length === 2 &&
+        totalAfterDormantDel === "12 秒" &&
+        totalAfterDormantUndo === "12 秒",
+      `删除后休眠行 ${dormantRowsAfterDel31.length} 行、总时长 ${totalAfterDormantDel}；撤销后总时长 ${totalAfterDormantUndo}`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});
