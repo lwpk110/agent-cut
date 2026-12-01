@@ -1,8 +1,8 @@
 # PUSH-111 — Timeline 直接 serde 反序列化也归一化 clip id
 
 - 时间：2026-12-01 22:26 轮
-- 提交：fbf3906e（功能提交）+ 清单同步提交（本次推送后核实）+ 发版结论补充提交（发版后补）。
-- 发版：v0.1.0-dev 覆盖重发进行中——tag 待重打到清单同步提交，Release run 与新 Release 待核查（结论见本清单“发版”一节，发版结论补充提交补）。
+- 提交：fbf3906e（功能提交）+ c5389807（清单同步提交）+ 发版结论补充提交（本提交，SHA 推送后见 main 记录）。
+- 发版：v0.1.0-dev 已重打到 c5389807（tag 已验证；旧 Release id 464840731 与 tag 已删）；Release run 46670491636 completed SUCCESS（attempt 2，5 个 job 全 success，含 Build Android APK，attempt 2 约 16 分钟跑完）；CI run 46669864569（fbf3906e）、46670381411（c5389807）均 completed SUCCESS；新 Release id 464935928，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 23:05 核查）。仓库共 214 个提交（211 + 本轮 3 个）。
 
 ## 背景
 
@@ -137,7 +137,24 @@
 
 ## 发版
 
-- （进行中，结论待补：删旧 Release 与 tag、tag 重打到清单同步提交、核查 Release run 与新 Release 资产。）
+- 旧 Release id 464840731 与 tag v0.1.0-dev 已删（删 Release 与删 tag
+  各调一次 API；DELETE 返回 204 空体、helper 的 JSON 解析会报错，
+  属已知 quirks，以随后 GET 返回 404 为准）；tag 重打到清单同步提交
+  c5389807 并验证指向正确。
+- Release run 46670491636：attempt 1 在 verify job 的「Install Tauri
+  Linux dependencies」一步失败（CI runner 上 `apt-get install` 失败，
+  fmt / clippy / test 一步都没跑到；本地全部门禁与 CI run 46669864569
+  均已通过，属 CI 环境瞬时失败，不是代码问题；日志原文读不到——
+  日志 blob 域名审批仍待用户点“始终允许”）；用 rerun-failed-jobs
+  重跑（POST 201，attempt 2），约 16 分钟后 completed SUCCESS
+  （2026-12-01 23:05 核查）：5 个 job 全 success——fmt / clippy /
+  test / frontend build、Build Linux、Build Windows、Build macOS、
+  Build Android APK (debug, arm64)。
+- CI run 46669864569（fbf3906e）、46670381411（c5389807）均 completed
+  SUCCESS。
+- 新 Release id 464935928，target c5389807，15 个资产（含
+  agent-cut_0.1.0_arm64-debug.apk + latest.json）。发版链闭合。
+- 仓库总提交数：214（211 + 本轮 3 个，分页 recount 核实见汇报）。
 
 ## 下一步
 

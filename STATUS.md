@@ -180,11 +180,11 @@
   gdk-pixbuf-2.0 / atk / ayatana-appindicator3-0.1）；旧
   `libappindicator3-dev` 不在缓存里、其 .pc 仍缺，Tauri 2 用的是
   ayatana（已就绪），不影响。
-- 发版：v0.1.0-dev 覆盖重发待本轮清单同步提交上库后进行（删旧
-  Release 与 tag、tag 重打到清单同步提交、核查 Release run 与新
-  Release 资产，见 PUSH-111 清单“发版”一节）。上一闭合链：Release
-  run 46658563771 completed SUCCESS（PUSH-110），新 Release id
-  464840731，15 个资产（含 arm64-debug APK + latest.json）。
+- 发版链已闭合：Release run 46670491636 completed SUCCESS（attempt 2，
+  5 个 job 全 success，含 Build Android APK；attempt 1 在 verify 的 apt
+  依赖安装一步失败，属 CI 环境瞬时问题，已重跑通过）；CI run
+  46669864569（fbf3906e）、46670381411（c5389807）均 completed SUCCESS；
+  新 Release id 464935928，15 个资产（含 arm64-debug APK + latest.json）。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
   主轨行时才落主轨）；② Concat 计划 P0 六项已全部落地（P0-1 PUSH-54、
   P0-2 PUSH-55、P0-3 PUSH-56、P0-4 PUSH-99、P0-5 `edit_apply` 批量 +
