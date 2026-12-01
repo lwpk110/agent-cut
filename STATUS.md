@@ -132,8 +132,10 @@
   + 重打包 libzstd-dev 放宽依赖，正装回 6 个 dev 包；另写过一份
   临时 .pc/.so（/tmp/fakepc、/tmp/fakelibs，已删），因构建脚本还要
   `gdk-x11-3.0.pc` 未竟全功——最终门禁走的是正装好的环境。
-- 发版链（进行中）：v0.1.0-dev 将重打到清单同步提交，Release run
-  与 CI 结论待补充提交更新。
+- 发版链已闭合：Release run 46639887929 completed SUCCESS（5 个 job 全
+  success，含 Build Android APK，约 14 分钟跑完）；CI run 46639847732
+  （d19faac1）、46639815009（be85d491）均 completed SUCCESS；新 Release
+  id 464704435，15 个资产（含 arm64-debug APK + latest.json）。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
   主轨行时才落主轨）；② Concat 计划 P0 六项已全部落地（P0-1 PUSH-54、
   P0-2 PUSH-55、P0-3 PUSH-56、P0-4 PUSH-99、P0-5 `edit_apply` 批量 +
