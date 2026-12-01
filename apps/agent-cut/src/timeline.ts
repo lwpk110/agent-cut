@@ -1202,7 +1202,11 @@ export function parseTimeline(raw: unknown): Timeline {
   // （旧文件）或空串时按位置派生 `clip-{n}`，跳过已被占用的 id
   // （含文件中靠后的显式 id）；重复 id 的后出现者重命名为新的
   // `clip-{n}`（取最大后缀 + 1），第一个出现者保留原 id。加载
-  // 永不因重复 id 拒绝旧文件。所以解析后每片段都有唯一的 id。
+  // 永不因重复 id 拒绝旧文件——例外（PUSH-110）：转场用
+  // left / right 指了一个重复 id 时无法确定连的是哪一片，
+  // 加载直接拒绝，请先改掉文件里的重复 id 再打开；只给 index
+  // 的旧转场不受影响，按 index 派生最终 id。所以解析后每片段
+  // 都有唯一的 id。
   const parsedClips: Clip[] = clips.map((c) => {
     const clip = c as Record<string, unknown>;
     const clipExtra: Record<string, unknown> = {};
@@ -1223,6 +1227,20 @@ export function parseTimeline(raw: unknown): Timeline {
       ...(Object.keys(clipExtra).length > 0 ? { extra: clipExtra } : {}),
     };
   });
+  // PUSH-110：去重之前先算出原始文件里的重复 id 集合——
+  // 转场用 left / right 指其中任一 id 时加载拒绝（见下转场
+  // 映射处），而不是重命名后静默改认第一个同 id 片段。
+  const duplicateIds = new Set<string>();
+  {
+    const counts = new Map<string, number>();
+    for (const c of parsedClips) {
+      if (!c.id) continue;
+      counts.set(c.id, (counts.get(c.id) ?? 0) + 1);
+    }
+    for (const [id, n] of counts) {
+      if (n > 1) duplicateIds.add(id);
+    }
+  }
   {
     const taken = new Set(parsedClips.map((c) => c.id).filter((id) => id));
     const seen = new Set<string>();
@@ -1270,13 +1288,23 @@ export function parseTimeline(raw: unknown): Timeline {
       // 样保留；旧文件写 `index`（PUSH-96..100）或什么都不写（稠
       // 密文件），按 index（缺失时数组位置）找左右两片的 id 派生
       // ——片段 id 已在上面派生 / 去重好，转场一定指向最终的 id。
-      // `index` 越界、只给一边 id 时抛错（与后端 `from_json`
-      // 拒绝一致）；保存时一律写 left / right，不写 index。
+      // `index` 越界、只给一边 id、left / right 指重复 id
+      // （PUSH-110）时抛错（与后端 `from_json` 拒绝一致）；
+      // 保存时一律写 left / right，不写 index。
       const left = typeof t.left === "string" ? t.left : undefined;
       const right = typeof t.right === "string" ? t.right : undefined;
       if (left !== undefined || right !== undefined) {
         if (left === undefined || right === undefined) {
           throw new Error("转场必须同时给出 left 与 right，或给出 index。");
+        }
+        // PUSH-110：转场指了一个重复 id——无法确定连的是哪一
+        // 片，加载拒绝（与后端 `from_json` 拒绝一致）；只给
+        // index 的旧转场走下面分支，按最终 id 派生，不受影响。
+        const ambiguous = duplicateIds.has(left) ? left : duplicateIds.has(right) ? right : undefined;
+        if (ambiguous !== undefined) {
+          throw new Error(
+            `转场指向的片段 id "${ambiguous}" 在文件里出现了多次，请先把重复的片段 id 改掉再打开。`,
+          );
         }
         return { left, right, type: normalizeTransitionType(rawType), duration };
       }

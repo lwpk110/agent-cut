@@ -132,6 +132,11 @@
 //     计入；带转场的轨道上 6 秒不再是 288px，而是 342px（144 块 +
 //     30 标记 + 144 块 + 24 空白）；模拟落点后的时间线上，幽灵块
 //     左缘等于松手后片段块的左缘。
+// 56. 歧义转场加载拒绝（PUSH-110）：手写文件里某个片段 id 出现
+//     两次以上、且某条转场用 left / right 指了这个重复 id 时，
+//     parseTimeline 抛错并点名该 id（不再静默改认第一个同 id 片
+//     段）；同文件把转场改成 index 形式仍能加载、重复 id 被重命
+//     名；只有重复 id、无转场指它时同样正常加载。
 
 import assert from "node:assert/strict";
 import {
@@ -1742,4 +1747,43 @@ check("幽灵块精确定位：片段块左缘与时间点 x 按轨道实际布�
   assert.equal(laneTimeToX(simTimeline, "v1", 6), 342);
 });
 
-console.log(`\n${passed}/55 timeline-format assertions passed`);
+check("歧义转场加载拒绝：转场指重复片段 id 时抛错并点名该 id，index 形式与无转场时仍加载", () => {
+  const ambiguousFile = () => ({
+    title: "ambiguous",
+    aspect: "9:16",
+    fps: 30,
+    tracks: [{ id: "v1", kind: "video", name: "V1" }],
+    clips: [
+      { id: "clip-0", src: "a.webp", duration: 3, track: "v1" },
+      { id: "clip-0", src: "b.webp", duration: 3, track: "v1" },
+      { id: "clip-2", src: "c.webp", duration: 3, track: "v1" },
+    ],
+    transitions: [{ left: "clip-0", right: "clip-2", type: "cross-fade", duration: 0.5 }],
+    bgm: null,
+    subtitles: [],
+  });
+  // 转场用 left / right 指重复 id：加载拒绝，错误消息点名该 id。
+  assert.throws(
+    () => parseTimeline(ambiguousFile()),
+    (err) => err instanceof Error && err.message.includes("clip-0"),
+  );
+  // 对照：同一文件、转场只给 index 时仍能加载，重复 id 按
+  // PUSH-101 重命名，index 转场指向重命名后的最终 id。
+  const byIndex = ambiguousFile();
+  byIndex.transitions = [{ index: 0, type: "cross-fade", duration: 0.5 }];
+  const loaded = parseTimeline(byIndex);
+  assert.equal(loaded.clips[0].id, "clip-0");
+  // 重命名取最大后缀 + 1：文件里已有 clip-2，所以是 clip-3。
+  assert.equal(loaded.clips[1].id, "clip-3");
+  assert.equal(loaded.transitions[0].left, "clip-0");
+  assert.equal(loaded.transitions[0].right, "clip-3");
+  // 对照：只有重复 id、无转场指它时同样正常加载。
+  const noTransition = ambiguousFile();
+  noTransition.transitions = [];
+  const plain = parseTimeline(noTransition);
+  assert.equal(plain.clips[0].id, "clip-0");
+  assert.equal(plain.clips[1].id, "clip-3");
+  assert.equal(plain.clips[2].id, "clip-2");
+});
+
+console.log(`\n${passed}/56 timeline-format assertions passed`);

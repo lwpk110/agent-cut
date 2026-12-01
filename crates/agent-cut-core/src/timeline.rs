@@ -519,6 +519,10 @@ pub enum TimelineError {
     DuplicateTransition(String, String),
     #[error("transition joins unknown clip \"{0}\"")]
     TransitionUnknownClip(String),
+    #[error(
+        "transition joins clip \"{0}\", but that clip id appears more than once in this file — rename the duplicate clip ids first, then open the file again"
+    )]
+    AmbiguousTransitionClipId(String),
     #[error("transition {0} joins clip {0} with clip {1}, but the timeline has only {2} clips")]
     TransitionOutOfRange(usize, usize, usize),
     #[error("gap color \"{0}\" must be a #RRGGBB hex color")]
@@ -541,6 +545,14 @@ impl Timeline {
         if t.project_version != PROJECT_FORMAT_VERSION {
             return Err(TimelineError::UnsupportedProjectVersion(t.project_version));
         }
+        // PUSH-110: a transition naming a clip id that
+        // appears more than once is ambiguous — after the
+        // PUSH-101 rename it would silently point at the
+        // first occurrence. Reject the file now, before any
+        // renaming, and say which id to fix. Transitions
+        // that only carry an `index` are not affected: they
+        // resolve to the final (renamed) ids below.
+        t.reject_ambiguous_transition_clip_ids()?;
         // PUSH-100: clips without an id get one derived from
         // their position (`clip-{n}`), before validation runs,
         // so every timeline in memory has an id on every clip.
@@ -811,6 +823,33 @@ impl Timeline {
         Ok(())
     }
 
+    /// Reject a file whose transition names a clip id that
+    /// appears more than once (PUSH-110): with two clips
+    /// sharing one id, `left` / `right` cannot say which one
+    /// the transition joins, and the PUSH-101 rename would
+    /// silently point it at the first occurrence. Only
+    /// transitions that actually carry `left` / `right` are
+    /// checked — an `index`-only entry resolves to the final
+    /// ids later, so it is never ambiguous. Called by
+    /// `from_json` before `assign_missing_clip_ids` renames
+    /// anything.
+    fn reject_ambiguous_transition_clip_ids(&self) -> Result<(), TimelineError> {
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for c in &self.clips {
+            if !c.id.trim().is_empty() {
+                *counts.entry(c.id.as_str()).or_insert(0) += 1;
+            }
+        }
+        for t in &self.transitions {
+            for side in [&t.left, &t.right] {
+                if !side.is_empty() && counts.get(side.as_str()).copied().unwrap_or(0) > 1 {
+                    return Err(TimelineError::AmbiguousTransitionClipId(side.clone()));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Give every clip without an id one (PUSH-100): `clip-{n}`
     /// where `n` is the clip's position in `clips`, skipping
     /// any id already in use (an explicit `clip-{n}` in the
@@ -828,6 +867,15 @@ impl Timeline {
     /// instead. The first occurrence keeps its id; the rename
     /// happens before transitions resolve their `index`, so a
     /// migrated transition always points at the final ids.
+    ///
+    /// Ambiguity (PUSH-110): the rename above is only safe
+    /// when no transition names the repeated id. A transition
+    /// whose `left` / `right` hits a duplicated id is
+    /// rejected earlier, in `from_json`, by
+    /// `reject_ambiguous_transition_clip_ids` — by the time
+    /// this runs, every transition that names an id names a
+    /// unique one, so renaming here can no longer mis-point
+    /// a transition.
     pub fn assign_missing_clip_ids(&mut self) {
         // Ids already in the file, for derivation to skip —
         // including ids that appear later in the array (PUSH-100:
@@ -2330,5 +2378,61 @@ mod tests {
         assert_eq!(t.transitions[0].left, "clip-1");
         assert_eq!(t.transitions[0].right, "clip-2");
         assert_eq!(t.transition_boundary(&t.transitions[0]), Some(1));
+    }
+
+    #[test]
+    fn ambiguous_transition_on_duplicate_clip_id_is_rejected() {
+        // PUSH-110: two clips share "clip-0" and a transition
+        // names it by left/right — the pair is ambiguous, so
+        // the file is rejected instead of silently pointing
+        // the transition at the first occurrence (PUSH-101's
+        // known limitation). The error names the id to fix.
+        let json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [
+                {"id": "clip-0", "src": "a.webp", "duration": 3},
+                {"id": "clip-0", "src": "b.webp", "duration": 3},
+                {"id": "clip-2", "src": "c.webp", "duration": 3}
+            ],
+            "transitions": [{"left": "clip-0", "right": "clip-2", "type": "cross-fade", "duration": 0.5}]
+        }"#;
+        assert!(matches!(
+            Timeline::from_json(json),
+            Err(TimelineError::AmbiguousTransitionClipId(id)) if id == "clip-0"
+        ));
+        // Same duplicate id, but the transition only carries
+        // an index: it resolves to the final (renamed) ids,
+        // so the file still loads — the index path is never
+        // ambiguous.
+        let by_index = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [
+                {"id": "clip-0", "src": "a.webp", "duration": 3},
+                {"id": "clip-0", "src": "b.webp", "duration": 3},
+                {"id": "clip-2", "src": "c.webp", "duration": 3}
+            ],
+            "transitions": [{"index": 0, "type": "cross-fade", "duration": 0.5}]
+        }"#;
+        let t = Timeline::from_json(by_index).unwrap();
+        // The second "clip-0" is renamed to a fresh id: the
+        // largest numeric suffix in the file is 2 ("clip-2"),
+        // so the fresh id is "clip-3", not "clip-1".
+        assert_eq!(t.clips[1].id, "clip-3");
+        assert_eq!(t.transitions[0].left, "clip-0");
+        assert_eq!(t.transitions[0].right, "clip-3");
+        // And a duplicate id with no transition naming it
+        // still loads by the PUSH-101 rename rule.
+        let no_transition = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [
+                {"id": "clip-0", "src": "a.webp", "duration": 3},
+                {"id": "clip-0", "src": "b.webp", "duration": 3},
+                {"id": "clip-2", "src": "c.webp", "duration": 3}
+            ],
+            "transitions": []
+        }"#;
+        let t = Timeline::from_json(no_transition).unwrap();
+        assert_eq!(t.clips[0].id, "clip-0");
+        assert_eq!(t.clips[1].id, "clip-3");
     }
 }

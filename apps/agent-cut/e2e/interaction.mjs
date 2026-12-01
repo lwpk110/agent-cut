@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 三十六件事：
+// 三十七件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -178,6 +178,11 @@
 //     30 转场标记 + 144 块 + 72 空白）；松手后片段块左缘与幽灵块
 //     左缘一致（390px）、总时长 17 秒、幽灵块消失；撤销后回到
 //     5.5 秒（放在最后）。
+// 37. 歧义转场加载拒绝（PUSH-110）：上传含重复 id clip-0 且转场
+//     用 left / right 指 clip-0 的文件，提示“加载失败”并点名
+//     clip-0、时间线不被替换（仍是上传前的 5.5 秒）；再上传同
+//     文件但转场改成 index 形式，正常加载、总时长 8.5 秒、重复
+//     id 被重命名（放在最后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -2992,6 +2997,61 @@ async function main() {
         ghostTotal36 === "17 秒" &&
         ghostCounts36.join(",") === "3,0",
       `拖动中 v1 行幽灵块左偏移 ${ghostMidLeft36.toFixed(1)}px（期望 390px）、宽 ${ghostMidWidth36.toFixed(1)}px（期望 480px），松手后片段块左缘 ${ghostGapAfter36.toFixed(1)}px、总时长 ${ghostTotal36}、每行片段数 ${ghostCounts36.join(",")}，幽灵块：${ghostAfter36 === null ? "已消失" : "还在"}，撤销后回到 5.5 秒`,
+    );
+
+    // 37. 歧义转场加载拒绝（PUSH-110）：上传含重复 id clip-0 且
+    //     转场用 left / right 指 clip-0 的文件——提示“加载失败”
+    //     并点名 clip-0，时间线不被替换（仍是上传前的 5.5 秒）；
+    //     再上传同文件但转场改成 index 形式——正常加载、总时长
+    //     8.5 秒（3+3+3 − 0.5 转场重叠）、三片都在主轨行。
+    const ambiguousFile37 = join(tmpdir(), "agent-cut-ambiguous-transition.json");
+    const ambiguousJson37 = {
+      "agent-cut-project": 1,
+      title: "歧义转场测试",
+      aspect: "9:16",
+      fps: 30,
+      tracks: [{ id: "v1", kind: "video", name: "V1" }],
+      clips: [
+        { id: "clip-0", src: "a.webp", duration: 3, track: "v1", caption: "一" },
+        { id: "clip-0", src: "b.webp", duration: 3, track: "v1", caption: "二" },
+        { id: "clip-2", src: "c.webp", duration: 3, track: "v1", caption: "三" },
+      ],
+      transitions: [{ left: "clip-0", right: "clip-2", type: "cross-fade", duration: 0.5 }],
+      bgm: null,
+      subtitles: [],
+    };
+    writeFileSync(ambiguousFile37, JSON.stringify(ambiguousJson37));
+    const fileInput37 = await page.$("#file-input");
+    await fileInput37.uploadFile(ambiguousFile37);
+    await page.waitForFunction(
+      () => document.querySelector("#load-msg")?.textContent?.includes("加载失败"),
+      { timeout: 5000 },
+    );
+    const loadMsgAmbiguous37 = await page.$eval("#load-msg", (e) => e.textContent);
+    const totalAfterAmbiguous37 = await page.$eval("#total-duration", (e) => e.textContent);
+    const byIndexJson37 = structuredClone(ambiguousJson37);
+    byIndexJson37.transitions = [{ index: 0, type: "cross-fade", duration: 0.5 }];
+    const byIndexFile37 = join(tmpdir(), "agent-cut-ambiguous-transition-index.json");
+    writeFileSync(byIndexFile37, JSON.stringify(byIndexJson37));
+    const fileInput37b = await page.$("#file-input");
+    await fileInput37b.uploadFile(byIndexFile37);
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "8.5 秒",
+      { timeout: 5000 },
+    );
+    const loadMsgByIndex37 = await page.$eval("#load-msg", (e) => e.textContent);
+    const countsByIndex37 = await page.$$eval("[data-lane]", (els) =>
+      els.map((e) => e.querySelectorAll("[data-track-clip]").length),
+    );
+    record(
+      "歧义转场加载拒绝：转场指重复 id 时提示加载失败并点名该 id、时间线不被替换，改 index 后正常加载",
+      loadMsgAmbiguous37.includes("加载失败") &&
+        loadMsgAmbiguous37.includes("clip-0") &&
+        totalAfterAmbiguous37 === "5.5 秒" &&
+        loadMsgByIndex37.includes("已加载") &&
+        !loadMsgByIndex37.includes("加载失败") &&
+        countsByIndex37.join(",") === "3",
+      `歧义文件提示“${loadMsgAmbiguous37}”，总时长仍 ${totalAfterAmbiguous37}；index 形式提示“${loadMsgByIndex37}”、每行片段数 ${countsByIndex37.join(",")}`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});
