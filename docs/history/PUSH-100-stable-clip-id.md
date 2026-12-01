@@ -1,8 +1,8 @@
 # PUSH-100 — 给 Clip 加稳定 id 字段
 
 - 时间：2026-12-01 10:26 轮
-- 提交：1a828af2（功能提交）+ 待推（清单同步提交）。
-- 发版：待核查（v0.1.0-dev 待重打、Release 与 CI 待触发，结论待补充提交）。
+- 提交：1a828af2（功能提交）+ 839b7442（清单同步提交）。
+- 发版：v0.1.0-dev 已重打到 839b7442（tag 已验证；旧 Release id 464168788 与 tag 已删）；Release run 46563656254 completed SUCCESS（5 个 job 全 success，含 Build Android APK，约 17 分钟跑完）；CI run 46563591682（839b7442）、46563541893（1a828af2）均 completed SUCCESS；新 Release id 464217567，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 11:05 核查）。仓库共 174 个提交（分页 recount：100 + 74，含本补充提交）。
 - 目标：稳定 Clip id 方案的第一步（见 PUSH-99 清单“下一步”评估）——
   只给 `Clip` 加稳定 id 字段，不改任何行为，为第二步（转场改按片段
   对认）打地基。
