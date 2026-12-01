@@ -149,8 +149,10 @@
   （`libzstd1 (>= 1.5.5)`）后装好，再 `dpkg --configure -a` 配好
   8 个 -dev 包；旧 `libappindicator3-dev` 不在缓存里、其 .pc 仍
   缺，Tauri 2 用的是 ayatana（已就绪），不影响。
-- 发版链（进行中）：v0.1.0-dev 将重打到清单同步提交，Release run
-  与 CI 结论待补充提交更新。
+- 发版链已闭合：Release run 46649067269 completed SUCCESS（5 个 job 全
+  success，含 Build Android APK，约 15 分钟跑完）；CI run 46649002602
+  （5ba1642b）、46648976790（0c14bed8）均 completed SUCCESS；新 Release
+  id 464768425，15 个资产（含 arm64-debug APK + latest.json）。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
   主轨行时才落主轨）；② Concat 计划 P0 六项已全部落地（P0-1 PUSH-54、
   P0-2 PUSH-55、P0-3 PUSH-56、P0-4 PUSH-99、P0-5 `edit_apply` 批量 +
