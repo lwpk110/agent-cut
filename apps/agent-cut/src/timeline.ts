@@ -323,8 +323,10 @@ export function followTransitionsOnSplit(t: Timeline, index: number, secondId: s
 
 /** 转场时长即时校验（PUSH-103，后端 `validate` 时长规则的前端
  *  镜像）：duration 必须 > 0 且短于它连接的两片中较短一片；非法
- *  时返回中文原因，合法返回 null。只服务前端即时提示与失焦回滚；
- *  真正提交仍走后端 validate / 本地镜像（`addTransition` /
+ *  时返回中文原因，合法返回 null。原因里带上限的具体秒数
+ *  （PUSH-104：`…（上限 2 秒）`，小数去尾零），用户不用自己去
+ *  看相邻片段时长。只服务前端即时提示与失焦回滚；真正提交仍走
+ *  后端 validate / 本地镜像（`addTransition` /
  *  `setTransitionDurationByIds` 也共用它，规则只有一份）。 */
 export function validateTransitionDuration(
   t: Timeline,
@@ -337,13 +339,9 @@ export function validateTransitionDuration(
   if (li === undefined || ri === undefined) {
     return `没有连接片段 ${left} → ${right} 的转场`;
   }
-  if (
-    !Number.isFinite(duration) ||
-    !(duration > 0) ||
-    duration >= t.clips[li].duration ||
-    duration >= t.clips[ri].duration
-  ) {
-    return `转场时长必须大于 0 且小于相邻片段时长`;
+  const shorter = Math.min(t.clips[li].duration, t.clips[ri].duration);
+  if (!Number.isFinite(duration) || !(duration > 0) || duration >= shorter) {
+    return `转场时长必须大于 0 且小于相邻片段时长（上限 ${formatSecsNum(shorter)} 秒）`;
   }
   return null;
 }

@@ -1381,6 +1381,31 @@ check("转场时长即时校验：合法返回 null，非法与未知 id 返回�
   );
   assert.match(validateTransitionDuration(t, "clip-0", "clip-1", 2), /小于相邻片段/);
   assert.equal(validateTransitionDuration(t, "clip-0", "clip-1", 1.9), null);
+  // PUSH-104：非法原因带上限的具体秒数——a→b 上限 2 秒（精确文案）；
+  // b 移到末尾后 a→c 上限是较短一片 c 的 3 秒；小数上限去尾零
+  // （1.5 / 0.75 秒的两片，上限写 0.75 秒不是 0.750 秒）。
+  assert.equal(
+    validateTransitionDuration(t, "clip-0", "clip-1", 2),
+    "转场时长必须大于 0 且小于相邻片段时长（上限 2 秒）",
+  );
+  assert.match(validateTransitionDuration(t, "clip-0", "clip-2", 3), /上限 3 秒/);
+  const frac = parseTimeline({
+    title: "duration-hint-frac",
+    aspect: "9:16",
+    fps: 30,
+    clips: [
+      { src: "a.webp", duration: 1.5 },
+      { src: "b.webp", duration: 0.75 },
+    ],
+    transitions: [],
+    bgm: null,
+    subtitles: [],
+  });
+  assert.equal(
+    validateTransitionDuration(frac, "clip-0", "clip-1", 1),
+    "转场时长必须大于 0 且小于相邻片段时长（上限 0.75 秒）",
+  );
+  assert.equal(validateTransitionDuration(frac, "clip-0", "clip-1", 0.5), null);
   // 共用的镜像仍同规则：addTransition 与 setTransitionDurationByIds
   // 的非法时长拒绝文案与即时校验一致。
   assert.match(addTransition(t, 0, 3, "cross-fade"), /小于相邻片段/);

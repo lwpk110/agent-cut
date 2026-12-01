@@ -2009,10 +2009,11 @@ async function main() {
     const totalAfterBadAdd = await page.$eval("#total-duration", (e) => e.textContent);
     const addBtnAfterBadAdd = await page.$('[data-add-transition="1"]');
     record(
-      "新建转场自选时长：时长填 3 秒即时提示、添加按钮禁用且点按无效、总时长仍 11 秒",
+      "新建转场自选时长：时长填 3 秒即时提示带上限（上限 3 秒）、添加按钮禁用且点按无效、总时长仍 11 秒",
       newDurationDefault === "0.5" &&
         newTypeDefault === "cross-fade" &&
         newHintAfterBad30.includes("小于相邻片段") &&
+        newHintAfterBad30.includes("上限 3 秒") &&
         addBtnDisabled30 &&
         totalAfterBadAdd === "11 秒" &&
         addBtnAfterBadAdd !== null,
@@ -2160,7 +2161,12 @@ async function main() {
         .querySelector(sel)
         ?.closest(".sub-row")
         ?.querySelector(".field-hint")
-        ?.textContent?.includes("小于相邻片段");
+        ?.textContent?.includes("小于相邻片段") &&
+      document
+        .querySelector(sel)
+        ?.closest(".sub-row")
+        ?.querySelector(".field-hint")
+        ?.textContent?.includes("上限 3 秒");
 
     await page.click("#sample-btn");
     await page.waitForFunction(
