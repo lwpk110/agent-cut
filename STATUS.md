@@ -1,11 +1,10 @@
 # agent-cut 本机验证状态
 
-## 当前状态（截至 PUSH-103，2026-12-01 14:26 CST）
+## 当前状态（截至 PUSH-104，2026-12-01 15:26 CST）
 
 - 项目：Rust 核心 + 无框架 TypeScript 前端 + Tauri 2 打包五端的 Agent
-  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，184 个提交
-  （本轮 4 个提交后：功能提交 + 清单同步提交 + 发版结论补充提交 +
-  清单勘误提交），
+  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，187 个提交
+  （本轮 3 个提交后：功能提交 + 清单同步提交 + 发版结论补充提交），
   默认分支 main，dev 预发布 `v0.1.0-dev` 覆盖重打。
 - 进度：P1-3 收尾 15 项全部落地（PUSH-78~86 的 9 项：叠加轨 xfade、
   音频混音、标题卡、标题轨 xfade、自由落点 `start`、主轨空隙渲染、
@@ -58,15 +57,23 @@
   断、非法时红框 + `aria-invalid` + 行内中文原因，不重建输入行、不
   丢打字焦点；新建行非法时「＋ 添加转场」按钮同步禁用；已有转场行
   / 休眠行非法值失焦时不提交、恢复改前值并提示（与后端拒绝的回滚
-  模式一致）。
+  模式一致）。PUSH-104 转场时长即时提示带上限秒数（修掉 PUSH-103
+  记下的已知限制：即时提示的上限文案不带具体秒数）：
+  `validateTransitionDuration` 的非法原因改为
+  `转场时长必须大于 0 且小于相邻片段时长（上限 X 秒）`，X 为两片中
+  较短一片的时长、`formatSecsNum` 格式化（去尾零）；校验条件收敛
+  为 `duration >= shorter`，规则不变；`addTransition` /
+  `setTransitionDurationByIds` 的拒绝文案与失焦回滚提示自动带上
+  限，后端 `validate` 规则不动；前端断言第 50 项新增 4 条断言
+  （上限 2 秒精确文案、不同上限 3 秒、小数上限 0.75 秒去尾零），
+  e2e 第 30 项断言与第 32 项等待条件强化（三处行内提示在真实浏
+  览器里都带“上限 3 秒”）。
 - 门禁（本轮已重跑）：core 185/185、MCP 29 单元 + 1 stdio、Tauri
   19/19（Rust 侧零改动重跑；开发库未丢失，无需恢复脚本）、clippy
   干净；`cargo fmt` 通过；
   前端断言 50/50、e2e 52/52；
-  发版链已闭合：Release run 46592570491 completed SUCCESS（5 个 job 全
-  success，含 Build Android APK）；CI run 46592535878（7f3f1943）、
-  46592286247（dcb4dd7c）均 completed SUCCESS；新 Release id 464383252，
-  15 个资产（含 arm64-debug APK + latest.json）。
+  发版链待闭合：v0.1.0-dev 待重打到清单同步提交，Release run 与
+  CI run 待核查。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
   主轨行时才落主轨）；② Concat 计划 P0 的后续（等用户决定自动换轨后
   再排）；③ 稳定 Clip id 方案第三步只是验证（批量“移开再移回”转场
