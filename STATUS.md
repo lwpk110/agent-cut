@@ -1,9 +1,9 @@
 # agent-cut 本机验证状态
 
-## 当前状态（截至 PUSH-107，2026-12-01 18:26 CST）
+## 当前状态（截至 PUSH-108，2026-12-01 19:26 CST）
 
 - 项目：Rust 核心 + 无框架 TypeScript 前端 + Tauri 2 打包五端的 Agent
-  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，202 个提交
+  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，205 个提交
   （本轮 3 个提交后：功能提交 + 清单同步提交 + 发版结论补充提交），
   默认分支 main，dev 预发布 `v0.1.0-dev` 覆盖重打。
 - 进度：P1-3 收尾 15 项全部落地（PUSH-78~86 的 9 项：叠加轨 xfade、
@@ -114,18 +114,31 @@
   载后刷新、批量提交成功后同一倍数翻转、撤销 / 重做后重算、平移
   提交成功后重算、上传无字幕文件换时间线后重算；第 14 项改写后一
   次通过）。
-- 门禁（本轮已重跑）：core 185/185、MCP 29 单元 + 1 stdio、Tauri
-  19/19（Rust 侧零改动重跑；开发库未丢失，无需恢复脚本）、clippy
-  干净；`cargo fmt` 通过；
-  前端断言 53/53、e2e 65/65；
-  发版链已闭合：Release run 46628529485 completed SUCCESS（5 个 job 全
-  success，含 Build Android APK）；CI run 46628471056（7c334681）、
-  46628273361（1f4dea71）均 completed SUCCESS；新 Release id 464625932，
-  15 个资产（含 arm64-debug APK + latest.json）。
+  PUSH-108 稳定 Clip id 第三步验证（收尾 PUSH-101 留下的最后一项）：
+  core 新增 `batch_move_away_and_back_keeps_transitions`（一个原子
+  `Batch` 打乱 [A,B,C,D]→[B,A,D,C]、三条全休眠、总时长 12 秒，再
+  一个 `Batch` 移回、序列化逐字节一致）、MCP 新增
+  `edit_apply_batch_move_away_and_back_keeps_transitions`（两批
+  `edit_apply` 往返，摘要边界与总时长跟着翻转）、前端断言第 54 项
+  （同一打乱在 `timeline.ts` 镜像里休眠与恢复、序列化逐字节一致）；
+  产品代码零改动。稳定 Clip id 三步至此全部闭合。
+- 门禁（本轮已重跑）：core 186/186（新增 1 项）、MCP 30 单元 + 1 stdio
+  （新增 1 项）、Tauri 19/19（零改动重跑）、clippy 干净；`cargo fmt`
+  通过；前端断言 54/54（新增第 54 项）、e2e 65/65（零新增重跑）。
+  环境修复：本轮初次跑 Tauri 测试时链接失败，系环境重启后 dev 包
+  第五次丢失——先从 apt 缓存用 `dpkg -i` 逐层装回 webkit 运行时
+  闭包（约 40 个包），再等系统 os-intent 回放的 `apt-get update`
+  跑完（自 11:26 起跑约 16 分钟，代理 3.2 KB/s）后 `apt-get update`
+  + 重打包 libzstd-dev 放宽依赖，正装回 6 个 dev 包；另写过一份
+  临时 .pc/.so（/tmp/fakepc、/tmp/fakelibs，已删），因构建脚本还要
+  `gdk-x11-3.0.pc` 未竟全功——最终门禁走的是正装好的环境。
+- 发版链（进行中）：v0.1.0-dev 将重打到清单同步提交，Release run
+  与 CI 结论待补充提交更新。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
-  主轨行时才落主轨）；② Concat 计划 P0 的后续（等用户决定自动换轨后
-  再排）；③ 稳定 Clip id 方案第三步只是验证（批量“移开再移回”转场
-  不丢），PUSH-101 的迁移测试已覆盖等价场景，不单独排期。
+  主轨行时才落主轨）；② Concat 计划 P0 六项已全部落地（P0-1 PUSH-54、
+  P0-2 PUSH-55、P0-3 PUSH-56、P0-4 PUSH-99、P0-5 `edit_apply` 批量 +
+  PUSH-95 紧凑摘要、P0-6 PUSH-63/64 APK 进发版），下一阶段 P1 等
+  用户决定自动换轨后再排；③ 稳定 Clip id 三步全部闭合，无遗留项。
 - 卡点（待用户动手）：① 两条日志 blob 域名审批（2026-11-29 18:29 /
   21:27 CST）——点“始终允许”；② 本机 JVM 直连 TCP 的 `other_tcp`
   Deny → Ask，否则 APK 只能由 CI 编、本地编不了。
