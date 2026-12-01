@@ -186,9 +186,12 @@ import {
   transitionAt,
   transitionBetween,
   transitionBoundary,
+  validateBatchDuration,
+  validateBatchScale,
   validateClipDuration,
   validateLocally,
   validateSubtitleRange,
+  validateSubtitleShift,
   validateTransitionDuration,
 } from "./timeline";
 import type {
@@ -1036,6 +1039,51 @@ function refreshSubtitleRangeHints(): void {
     if (err !== null) endInput.setAttribute("aria-invalid", "true");
     else endInput.removeAttribute("aria-invalid");
   });
+}
+
+/** 刷新批量条两个输入框的即时校验提示（PUSH-106）：批量改时长
+ *  按当前输入值算（须 > 0），按比例缩放按当前输入值与时间线算
+ *  （倍数 > 0、缩放后无 0 秒片段、字幕缩放后不越界）；非法时输
+ *  入框红框 + `aria-invalid`、对应按钮禁用，原因写进两框共用的
+ *  #batch-msg（时长框的原因优先）；合法时清空提示、按钮恢复。
+ *  只在输入时刷新；点按钮时的整批拒绝与原因提示保留不动。 */
+function refreshBatchHints(): void {
+  if (!timeline) return;
+  const durInput = el<HTMLInputElement>("batch-duration-input");
+  const scaleInput = el<HTMLInputElement>("batch-scale-input");
+  const durErr = validateBatchDuration(Number(durInput.value));
+  const scaleErr = validateBatchScale(timeline, Number(scaleInput.value));
+  durInput.classList.toggle("invalid", durErr !== null);
+  if (durErr !== null) durInput.setAttribute("aria-invalid", "true");
+  else durInput.removeAttribute("aria-invalid");
+  scaleInput.classList.toggle("invalid", scaleErr !== null);
+  if (scaleErr !== null) scaleInput.setAttribute("aria-invalid", "true");
+  else scaleInput.removeAttribute("aria-invalid");
+  el("batch-msg").textContent = durErr ?? scaleErr ?? "";
+  el<HTMLButtonElement>("batch-all-btn").disabled = durErr !== null;
+  el<HTMLButtonElement>("batch-scale-btn").disabled = scaleErr !== null;
+}
+
+/** 刷新字幕平移输入框的即时校验提示（PUSH-106）：按当前输入值
+ *  与时间线算前后两个方向（秒数须 > 0、平移后全部字幕仍在
+ *  [0, 总时长] 内）；秒数本身非法或两个方向都不行时输入框红框
+ *  + `aria-invalid`，原因写进 #subtitle-shift-msg（秒数非法时
+ *  写秒数的原因，只一个方向不行时写该方向的原因，两个方向都
+ *  不行时写前移的原因）；只一个方向不行时只禁用该方向的按钮。
+ *  只在输入时刷新；点按钮时的整批拒绝与原因提示保留不动。 */
+function refreshSubtitleShiftHints(): void {
+  if (!timeline) return;
+  const input = el<HTMLInputElement>("subtitle-shift-input");
+  const secs = Number(input.value);
+  const backErr = validateSubtitleShift(timeline, secs, -1);
+  const fwdErr = validateSubtitleShift(timeline, secs, 1);
+  const inputErr = backErr !== null && fwdErr !== null ? backErr : null;
+  input.classList.toggle("invalid", inputErr !== null);
+  if (inputErr !== null) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
+  el("subtitle-shift-msg").textContent = backErr ?? fwdErr ?? "";
+  el<HTMLButtonElement>("shift-subtitles-back-btn").disabled = backErr !== null;
+  el<HTMLButtonElement>("shift-subtitles-forward-btn").disabled = fwdErr !== null;
 }
 
 function updateTotal(): void {
@@ -3790,6 +3838,11 @@ function wireEvents(): void {
   // 批量缩放片段时长：点「按比例缩放」把全部片段时长乘以输入倍数。
   el("batch-scale-btn").addEventListener("click", () => void scaleAllClipDurations());
 
+  // 批量输入框即时校验（PUSH-106）：输批量时长 / 倍数时即时刷新
+  // 提示与按钮禁用（> 0、缩放后无 0 秒片段、字幕缩放后不越界）。
+  el("batch-duration-input").addEventListener("input", () => refreshBatchHints());
+  el("batch-scale-input").addEventListener("input", () => refreshBatchHints());
+
   // 微调步进可配：改下拉框后更新当前步进并重建片段表（按钮文案与
   // 「−步进」置灰边界跟着变）；非法值不做任何事。
   el<HTMLSelectElement>("nudge-step-select").addEventListener("change", (e) => {
@@ -3831,6 +3884,10 @@ function wireEvents(): void {
   // 字幕批量平移：点「整体前移 / 后移」把全部字幕一起平移输入框里的秒数。
   el("shift-subtitles-back-btn").addEventListener("click", () => void shiftAllSubtitles(-1));
   el("shift-subtitles-forward-btn").addEventListener("click", () => void shiftAllSubtitles(1));
+
+  // 字幕平移输入框即时校验（PUSH-106）：输秒数时即时刷新提示与
+  // 前移 / 后移按钮禁用（秒数 > 0、平移后字幕仍在 [0, 总时长] 内）。
+  el("subtitle-shift-input").addEventListener("input", () => refreshSubtitleShiftHints());
 
   // 轨道拖拽：按住片段右边缘拖动改时长；按住片段块身拖到某轨某
   // 时间点落点（place_clip，横向位移换算落点时间、纵向定目标轨）。

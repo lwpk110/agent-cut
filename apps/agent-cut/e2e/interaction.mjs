@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 三十二件事：
+// 三十四件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -151,6 +151,15 @@
 //     即时提示开始须小于结束、两框都红框，改回 0 秒后提示清空；
 //     字幕 4 结束输 12 秒即时提示不能超出总时长（10.5 秒），失焦
 //     后恢复 10.5 秒并提示被拒绝、总时长仍 10.5 秒（放在最后）。
+// 34. 批量输入框即时校验（PUSH-106）：重载示例时间线；批量改时长
+//     输 0 即时红框 + #batch-msg 提示“批量时长必须大于 0”、“全部
+//     设为此时长”禁用，改回 3 秒后提示清空、按钮恢复；按比例缩放
+//     倍数 0.0001 提示第 1 个片段会变成 0 秒、倍数 0.5 提示字幕越
+//     界，按钮都禁用，倍数 2 提示清空、按钮恢复；字幕平移先把第
+//     1 条开始改成 1 秒、第 4 条结束改成 10 秒，平移 1 秒时前移可
+//     用、后移禁用并提示超出总时长，平移 0.5 秒时两边都可用、提
+//     示清空，平移 2 秒时两边都禁用、输入框红框、提示前移原因，
+//     平移 0 秒提示秒数原因，改回 0.5 秒后恢复（放在最后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -2466,6 +2475,190 @@ async function main() {
         subEndRolledBack33.hint === "" &&
         totalAfterSubBlur33 === "10.5 秒",
       `非法时提示“${subEndBad33.hint}”；失焦后提示“${loadMsgAfterSubBlur33}”、值回到 ${subEndRolledBack33.value}，总时长 ${totalAfterSubBlur33}`,
+    );
+
+    // 34. 批量输入框即时校验（PUSH-106）：重载示例时间线（4 片各 3 秒、
+    //     总时长 10.5 秒、字幕 0–3 / 3–6 / 6–9 / 9–10.5）。
+    //     A 批量改时长：先把缩放倍数拨回 1（示例时间线下 0.5 会让
+    //     字幕越界、提示位被占），时长输 0 → 红框 + #batch-msg 提
+    //     示“批量时长必须大于 0”、“全部设为此时长”禁用，改回 3 秒
+    //     后提示清空、按钮恢复。B 按比例缩放：倍数 0.0001 → 提示
+    //     第 1 个片段会变成 0 秒、按钮禁用；倍数 0.5 → 字幕越界
+    //     提示、按钮仍禁用；倍数 2 → 提示清空、按钮恢复。C 字幕
+    //     平移：先把第 1 条开始改成 1 秒、第 4 条结束改成 10 秒（前
+    //     移留 1 秒、后移留 0.5 秒），平移 1 秒时前移可用、后移禁
+    //     用并提示超出总时长，输入框不红；平移 0.5 秒时两边都可
+    //     用、提示清空。D 平移 2 秒时两边都禁用、输入框红框、提示
+    //     前移原因；平移 0 秒时提示秒数原因、两边都禁用；改回
+    //     0.5 秒后提示清空、按钮恢复。
+    await page.click("#sample-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    const batchState34 = (inputSel, btnSel, msgSel) =>
+      page.$eval(
+        inputSel,
+        (input, btn, msg) => ({
+          value: input.value,
+          invalid: input.classList.contains("invalid"),
+          ariaInvalid: input.getAttribute("aria-invalid"),
+          msg: document.querySelector(msg)?.textContent ?? "",
+          btnDisabled: document.querySelector(btn)?.disabled ?? null,
+        }),
+        btnSel,
+        msgSel,
+      );
+    const batchMsgHas34 = (text) =>
+      document.querySelector("#batch-msg")?.textContent?.includes(text);
+    const shiftMsgHas34 = (text) =>
+      document.querySelector("#subtitle-shift-msg")?.textContent?.includes(text);
+    const shiftState34 = () =>
+      page.$eval("#subtitle-shift-input", (input) => ({
+        value: input.value,
+        invalid: input.classList.contains("invalid"),
+        ariaInvalid: input.getAttribute("aria-invalid"),
+        msg: document.querySelector("#subtitle-shift-msg")?.textContent ?? "",
+        backDisabled: document.querySelector("#shift-subtitles-back-btn")?.disabled ?? null,
+        fwdDisabled: document.querySelector("#shift-subtitles-forward-btn")?.disabled ?? null,
+      }));
+    // A. 批量改时长：先把缩放倍数拨回 1（示例时间线下 0.5 会让字幕
+    //     越界、提示位被占），再测时长框。
+    await setDurationInput32("#batch-scale-input", "1");
+    await page.waitForFunction(
+      () => document.querySelector("#batch-msg")?.textContent === "",
+      { timeout: 5000 },
+    );
+    await setDurationInput32("#batch-duration-input", "0");
+    await page.waitForFunction(batchMsgHas34, { timeout: 5000 }, "批量时长必须大于 0");
+    const batchDurBad34 = await batchState34(
+      "#batch-duration-input",
+      "#batch-all-btn",
+      "#batch-msg",
+    );
+    await setDurationInput32("#batch-duration-input", "3");
+    await page.waitForFunction(
+      () => document.querySelector("#batch-msg")?.textContent === "",
+      { timeout: 5000 },
+    );
+    const batchDurOk34 = await batchState34(
+      "#batch-duration-input",
+      "#batch-all-btn",
+      "#batch-msg",
+    );
+    record(
+      "批量改时长即时校验：输 0 即时红框 + 提示、按钮禁用，改回 3 秒后提示清空、按钮恢复",
+      batchDurBad34.invalid &&
+        batchDurBad34.ariaInvalid === "true" &&
+        batchDurBad34.msg === "批量时长必须大于 0" &&
+        batchDurBad34.btnDisabled === true &&
+        batchDurOk34.msg === "" &&
+        !batchDurOk34.invalid &&
+        batchDurOk34.ariaInvalid === null &&
+        batchDurOk34.btnDisabled === false,
+      `非法时红框 ${batchDurBad34.invalid}、aria-invalid ${batchDurBad34.ariaInvalid}、提示“${batchDurBad34.msg}”、按钮禁用 ${batchDurBad34.btnDisabled}；合法时提示“${batchDurOk34.msg}”、按钮禁用 ${batchDurOk34.btnDisabled}`,
+    );
+    // B. 按比例缩放：倍数 0.0001 → 第 1 个片段变 0 秒；倍数 0.5 →
+    //     字幕越界；倍数 2 → 合法。
+    await setDurationInput32("#batch-scale-input", "0.0001");
+    await page.waitForFunction(batchMsgHas34, { timeout: 5000 }, "会变成 0 秒");
+    const scaleZero34 = await batchState34(
+      "#batch-scale-input",
+      "#batch-scale-btn",
+      "#batch-msg",
+    );
+    await setDurationInput32("#batch-scale-input", "0.5");
+    await page.waitForFunction(batchMsgHas34, { timeout: 5000 }, "超出总时长");
+    const scaleSub34 = await batchState34(
+      "#batch-scale-input",
+      "#batch-scale-btn",
+      "#batch-msg",
+    );
+    await setDurationInput32("#batch-scale-input", "2");
+    await page.waitForFunction(
+      () => document.querySelector("#batch-msg")?.textContent === "",
+      { timeout: 5000 },
+    );
+    const scaleOk34 = await batchState34(
+      "#batch-scale-input",
+      "#batch-scale-btn",
+      "#batch-msg",
+    );
+    record(
+      "批量缩放即时校验：倍数 0.0001 提示片段变 0 秒、倍数 0.5 提示字幕越界，按钮都禁用；倍数 2 提示清空、按钮恢复",
+      scaleZero34.invalid &&
+        scaleZero34.msg.includes("第 1 个片段缩放后会变成 0 秒") &&
+        scaleZero34.msg.includes("当前 3 秒") &&
+        scaleZero34.btnDisabled === true &&
+        scaleSub34.invalid &&
+        scaleSub34.msg.includes("第 4 条字幕缩放后会超出总时长 4.5 秒") &&
+        scaleSub34.btnDisabled === true &&
+        scaleOk34.msg === "" &&
+        !scaleOk34.invalid &&
+        scaleOk34.btnDisabled === false,
+      `0.0001 时提示“${scaleZero34.msg}”；0.5 时提示“${scaleSub34.msg}”；2 时提示“${scaleOk34.msg}”、按钮禁用 ${scaleOk34.btnDisabled}`,
+    );
+    // C. 字幕平移：先把第 1 条开始改成 1 秒、第 4 条结束改成 10 秒
+    //     （前移留 1 秒、后移留 0.5 秒），再测平移框。
+    await page.$eval('input[data-sub="0"][data-field="start"]', (e) => {
+      e.value = "1";
+      e.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await page.$eval('input[data-sub="3"][data-field="end"]', (e) => {
+      e.value = "10";
+      e.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await sleep(700); // 等防抖校验跑完
+    await setDurationInput32("#subtitle-shift-input", "1");
+    await page.waitForFunction(shiftMsgHas34, { timeout: 5000 }, "超出总时长");
+    const shiftOne34 = await shiftState34();
+    await setDurationInput32("#subtitle-shift-input", "0.5");
+    await page.waitForFunction(
+      () => document.querySelector("#subtitle-shift-msg")?.textContent === "",
+      { timeout: 5000 },
+    );
+    const shiftHalf34 = await shiftState34();
+    record(
+      "字幕平移即时校验：平移 1 秒时前移可用、后移禁用并提示超出总时长；平移 0.5 秒时两边都可用、提示清空",
+      shiftOne34.backDisabled === false &&
+        shiftOne34.fwdDisabled === true &&
+        !shiftOne34.invalid &&
+        shiftOne34.msg.includes("第 4 条字幕后移后会超出总时长 10.5 秒") &&
+        shiftHalf34.msg === "" &&
+        shiftHalf34.backDisabled === false &&
+        shiftHalf34.fwdDisabled === false,
+      `1 秒时前移禁用 ${shiftOne34.backDisabled}、后移禁用 ${shiftOne34.fwdDisabled}、提示“${shiftOne34.msg}”；0.5 秒时提示“${shiftHalf34.msg}”、前移禁用 ${shiftHalf34.backDisabled}、后移禁用 ${shiftHalf34.fwdDisabled}`,
+    );
+    // D. 平移 2 秒时两边都禁用、输入框红框、提示前移原因；平移
+    //     0 秒时提示秒数原因、两边都禁用；改回 0.5 秒后恢复。
+    await setDurationInput32("#subtitle-shift-input", "2");
+    await page.waitForFunction(shiftMsgHas34, { timeout: 5000 }, "早于 0 秒");
+    const shiftTwo34 = await shiftState34();
+    await setDurationInput32("#subtitle-shift-input", "0");
+    await page.waitForFunction(shiftMsgHas34, { timeout: 5000 }, "大于 0 的平移秒数");
+    const shiftZero34 = await shiftState34();
+    await setDurationInput32("#subtitle-shift-input", "0.5");
+    await page.waitForFunction(
+      () => document.querySelector("#subtitle-shift-msg")?.textContent === "",
+      { timeout: 5000 },
+    );
+    const shiftBack34 = await shiftState34();
+    record(
+      "字幕平移即时校验：平移 2 秒两边都禁用、输入框红框；平移 0 秒提示秒数原因；改回 0.5 秒后提示清空、按钮恢复",
+      shiftTwo34.invalid &&
+        shiftTwo34.ariaInvalid === "true" &&
+        shiftTwo34.backDisabled === true &&
+        shiftTwo34.fwdDisabled === true &&
+        shiftTwo34.msg.includes("第 1 条字幕前移后会早于 0 秒") &&
+        shiftZero34.invalid &&
+        shiftZero34.msg === "请输入大于 0 的平移秒数。" &&
+        shiftZero34.backDisabled === true &&
+        shiftZero34.fwdDisabled === true &&
+        shiftBack34.msg === "" &&
+        !shiftBack34.invalid &&
+        shiftBack34.backDisabled === false &&
+        shiftBack34.fwdDisabled === false,
+      `2 秒时提示“${shiftTwo34.msg}”、红框 ${shiftTwo34.invalid}；0 秒时提示“${shiftZero34.msg}”；0.5 秒时提示“${shiftBack34.msg}”、按钮恢复`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});

@@ -383,6 +383,56 @@ export function validateSubtitleRange(
   return null;
 }
 
+/** 批量改时长即时校验（PUSH-106，`setAllClipDurations` 提交规则
+ *  的前端镜像）：输入值须是有限正数；非法时返回中文原因，合法
+ *  返回 null。只服务前端即时提示与按钮禁用；真正提交仍走
+ *  `setAllClipDurations` 的整批拒绝。 */
+export function validateBatchDuration(value: number): string | null {
+  if (!Number.isFinite(value) || value <= 0) {
+    return "批量时长必须大于 0";
+  }
+  return null;
+}
+
+/** 批量缩放即时校验（PUSH-106，`scaleAllClipDurations` 提交规则
+ *  的前端镜像）：倍数须是有限正数；缩放后（毫秒取整，与提交时
+ *  同算法）任一片段不得变成 0 秒；字幕按同一倍数缩放后不得超出
+ *  新总时长（新总时长按转场重叠不缩放算，字幕越界的原因复用
+ *  `scaleSubtitles`，带具体秒数）。非法时返回中文原因，合法返
+ *  回 null。只服务前端即时提示与按钮禁用；真正提交仍走
+ *  `scaleAllClipDurations` 的整批拒绝。 */
+export function validateBatchScale(t: Timeline, factor: number): string | null {
+  if (!Number.isFinite(factor) || factor <= 0) {
+    return "缩放倍数必须大于 0";
+  }
+  const scaled = t.clips.map((clip) => Math.round(clip.duration * factor * 1000) / 1000);
+  const bad = scaled.findIndex((d) => d <= 0);
+  if (bad >= 0) {
+    return `第 ${bad + 1} 个片段缩放后会变成 0 秒（当前 ${formatSecsNum(t.clips[bad].duration)} 秒 × ${factor} 倍）`;
+  }
+  // 先算新总时长（转场重叠不缩放），再校验字幕缩放是否越界。
+  const nextTotal = totalDuration({
+    ...t,
+    clips: t.clips.map((clip, i) => ({ ...clip, duration: scaled[i] })),
+  });
+  const subRes = scaleSubtitles(t.subtitles, nextTotal, factor);
+  return subRes.ok ? null : (subRes.error ?? "缩放失败。");
+}
+
+/** 字幕批量平移即时校验（PUSH-106，`shiftAllSubtitles` 提交规则
+ *  的前端镜像）：secs 须是有限正数，且按 dir 方向平移后全部字幕
+ *  仍在 [0, 总时长] 内；非法时返回中文原因（前移早于 0 秒 / 后
+ *  移超出总时长，复用 `shiftSubtitles` 的原因、带具体秒数），合
+ *  法返回 null。只服务前端即时提示与按钮禁用；真正提交仍走
+ *  `shiftAllSubtitles` 的整批拒绝。 */
+export function validateSubtitleShift(t: Timeline, secs: number, dir: 1 | -1): string | null {
+  if (!Number.isFinite(secs) || secs <= 0) {
+    return "请输入大于 0 的平移秒数。";
+  }
+  const res = shiftSubtitles(t.subtitles, totalDuration(t), dir * secs);
+  return res.ok ? null : (res.error ?? "平移失败。");
+}
+
 /** 在边界 `index` 上加一条转场（PUSH-98，后端 `AddTransition`
  *  的前端镜像，只服务 Tauri 不可用的本地降级）：合法时写入并
  *  返回 null；非法时不改时间线、返回中文原因。合法条件：边界

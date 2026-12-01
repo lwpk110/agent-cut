@@ -233,6 +233,25 @@
   `timeline.ts` 的纯函数 `validateClipDuration` /
   `validateSubtitleRange`（与后端 `validate` 的片段时长 / 字幕规
   则同源）；真正提交仍走后端 `validate` / 本地镜像，后端规则不动。
+- 批量输入框即时校验（PUSH-106）：与转场时长同一模式——批量条
+  的三个输入框输入时立即校验，非法时红框 + `aria-invalid`、对应
+  提交按钮禁用，原因写进批量条的提示位（批量改时长与按比例缩放
+  共用 `#batch-msg`，时长的原因优先；字幕平移用
+  `#subtitle-shift-msg`）。批量改时长只要求 > 0；按比例缩放要求
+  倍数 > 0、缩放后（毫秒取整）无 0 秒片段、字幕按同一倍数缩放后
+  不超出新总时长（新总时长按转场重叠不缩放算），原因带具体秒数
+  （如“第 1 个片段缩放后会变成 0 秒（当前 3 秒 × 0.0001 倍）”、
+  “第 4 条字幕缩放后会超出总时长 4.5 秒”）；字幕平移按前后两个
+  方向分别判（秒数 > 0、平移后全部字幕仍在 [0, 总时长] 内），只
+  一个方向不行时只禁用该方向的按钮，两个方向都不行时输入框红
+  框、提示位写前移的原因。校验逻辑是 `timeline.ts` 的纯函数
+  `validateBatchDuration` / `validateBatchScale` /
+  `validateSubtitleShift`（与 `setAllClipDurations` /
+  `scaleAllClipDurations` / `shiftAllSubtitles` 的提交规则同源，
+  字幕越界的原因复用 `scaleSubtitles` / `shiftSubtitles`）；点按
+  钮时的整批拒绝与原因提示保留不动，后端规则不动。只在输入时
+  刷新：换时间线 / 提交成功后时间线变了，当前输入值的合法性要
+  到下一次输入时才重算（点按钮时的整批拒绝仍会拦住）。
 - 同一标题轨上相邻两张标题卡先链后 xfade（PUSH-81）；纯文字标题卡
   打断卡片链。
 

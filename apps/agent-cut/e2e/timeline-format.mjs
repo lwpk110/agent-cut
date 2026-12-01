@@ -101,6 +101,17 @@
 //     结束 ≤ 总时长）返回 null，否则返回带具体秒数的中文原因。
 //     行内提示与失焦回滚是 main.ts 的 DOM 行为，见
 //     e2e/interaction.mjs 第 33 项。
+// 52. 批量输入框即时校验（PUSH-106）：纯函数
+//     validateBatchDuration——合法（> 0）返回 null，0 / 负数 /
+//     非数字返回“批量时长必须大于 0”；纯函数 validateBatchScale
+//     ——倍数合法返回 null，0 / 负数 / 非数字返回“缩放倍数必须
+//     大于 0”，倍数合法但缩放后某片段变 0 秒时点名该片段与当前
+//     时长、字幕缩放后越界时复用 scaleSubtitles 的原因（带具体
+//     秒数）；纯函数 validateSubtitleShift——按方向判：秒数 ≤ 0
+//     或非数字返回“请输入大于 0 的平移秒数。”，前移早于 0 秒 /
+//     后移超出总时长时各有具体原因，合法返回 null。行内提示与
+//     按钮禁用是 main.ts 的 DOM 行为，见 e2e/interaction.mjs
+//     第 34 项。
 
 import assert from "node:assert/strict";
 import {
@@ -130,9 +141,12 @@ import {
   totalDuration,
   trackWindows,
   transitionBoundary,
+  validateBatchDuration,
+  validateBatchScale,
   validateClipDuration,
   validateLocally,
   validateSubtitleRange,
+  validateSubtitleShift,
   validateTransitionDuration,
 } from "../src/timeline.ts";
 
@@ -1473,4 +1487,79 @@ check("片段时长与字幕起止即时校验：合法返回 null，非法返�
   assert.equal(validateLocally(good).ok, true);
 });
 
-console.log(`\n${passed}/51 timeline-format assertions passed`);
+check("批量输入框即时校验：合法返回 null，非法返回带具体秒数的中文原因", () => {
+  // validateBatchDuration：只有 > 0 一条规则。
+  assert.equal(validateBatchDuration(3), null);
+  assert.equal(validateBatchDuration(0.001), null);
+  assert.equal(validateBatchDuration(0), "批量时长必须大于 0");
+  assert.equal(validateBatchDuration(-1), "批量时长必须大于 0");
+  assert.equal(validateBatchDuration(Number.NaN), "批量时长必须大于 0");
+  // 批量缩放用时间线：两片各 3 秒、转场 0.5 秒，总时长 5.5 秒；
+  // 字幕 0–3 / 4–5.5。
+  const scaleT = parseTimeline({
+    title: "batch-scale",
+    aspect: "9:16",
+    fps: 30,
+    clips: [
+      { src: "a.webp", duration: 3 },
+      { src: "b.webp", duration: 3 },
+    ],
+    transitions: [{ type: "fade", duration: 0.5 }],
+    bgm: null,
+    subtitles: [
+      { start: 0, end: 3, text: "一" },
+      { start: 4, end: 5.5, text: "二" },
+    ],
+  });
+  assert.equal(totalDuration(scaleT), 5.5);
+  // 倍数合法：×2 片段 6 秒、总时长 11.5 秒，字幕 0–6 / 8–11 不越界。
+  assert.equal(validateBatchScale(scaleT, 2), null);
+  assert.equal(validateBatchScale(scaleT, 1), null);
+  assert.equal(validateBatchScale(scaleT, 0), "缩放倍数必须大于 0");
+  assert.equal(validateBatchScale(scaleT, -1), "缩放倍数必须大于 0");
+  assert.equal(validateBatchScale(scaleT, Number.NaN), "缩放倍数必须大于 0");
+  // 倍数合法但缩放后片段变 0 秒：3 秒 × 0.0001 → 毫秒取整后 0 秒。
+  assert.equal(
+    validateBatchScale(scaleT, 0.0001),
+    "第 1 个片段缩放后会变成 0 秒（当前 3 秒 × 0.0001 倍）",
+  );
+  // 倍数合法但字幕越界：×0.5 后总时长 2.5 秒，第 2 条字幕末尾 2.75 秒。
+  assert.equal(
+    validateBatchScale(scaleT, 0.5),
+    "第 2 条字幕缩放后会超出总时长 2.5 秒，整批未缩放。",
+  );
+  // 字幕平移用时间线：与上面同结构，字幕改成 1–3 / 3–5（前后都
+  // 留 0.5 秒以上的平移空间）。
+  const shiftT = parseTimeline({
+    title: "batch-shift",
+    aspect: "9:16",
+    fps: 30,
+    clips: [
+      { src: "a.webp", duration: 3 },
+      { src: "b.webp", duration: 3 },
+    ],
+    transitions: [{ type: "fade", duration: 0.5 }],
+    bgm: null,
+    subtitles: [
+      { start: 1, end: 3, text: "一" },
+      { start: 3, end: 5, text: "二" },
+    ],
+  });
+  assert.equal(validateSubtitleShift(shiftT, 0.5, -1), null);
+  assert.equal(validateSubtitleShift(shiftT, 0.5, 1), null);
+  assert.equal(validateSubtitleShift(shiftT, 0, 1), "请输入大于 0 的平移秒数。");
+  assert.equal(validateSubtitleShift(shiftT, -1, 1), "请输入大于 0 的平移秒数。");
+  assert.equal(validateSubtitleShift(shiftT, Number.NaN, -1), "请输入大于 0 的平移秒数。");
+  // 前移 1.5 秒：第 1 条开始 1 − 1.5，早于 0 秒。
+  assert.equal(
+    validateSubtitleShift(shiftT, 1.5, -1),
+    "第 1 条字幕前移后会早于 0 秒，整批未平移。",
+  );
+  // 后移 1 秒：第 2 条结束 5 + 1，超出总时长 5.5 秒。
+  assert.equal(
+    validateSubtitleShift(shiftT, 1, 1),
+    "第 2 条字幕后移后会超出总时长 5.5 秒，整批未平移。",
+  );
+});
+
+console.log(`\n${passed}/52 timeline-format assertions passed`);
