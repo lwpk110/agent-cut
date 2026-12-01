@@ -70,6 +70,10 @@
 //     交叉淡化、时长 0.5 秒，总时长减去重叠）；已有转场的边界再
 //     添加、跨轨边界、越界边界、时长不短于片段时都拒绝、不改时间
 //     线；删除已有转场后总时长恢复，删除不存在的转场拒绝。
+// 46. 新建转场自选时长 / 类型（PUSH-99）：新建时传 1 秒淡入黑场
+//     就按 1 秒淡入黑场建、总时长按新时长减；时长不短于片段时
+//     拒绝、时间线原样不动（与后端 AddTransition 同规则，界面
+//     新建输入框 / 下拉框读的就是这组值）。
 
 import assert from "node:assert/strict";
 import {
@@ -1017,4 +1021,39 @@ check("添加 / 删除转场：新建、拒绝、删除按边界走", () => {
   assert.match(removeTransition(added, 9), /没有转场/);
 });
 
-console.log(`\n${passed}/45 timeline-format assertions passed`);
+check("新建转场自选时长 / 类型：自定义值生效、非法时长拒绝且不改时间线", () => {
+  const two = () => ({
+    title: "test",
+    aspect: "9:16",
+    fps: 30,
+    tracks: [{ id: "v1", kind: "video", name: "V1" }],
+    clips: [
+      { src: "a.webp", duration: 3, track: "v1" },
+      { src: "b.webp", duration: 3, track: "v1" },
+    ],
+    transitions: [],
+    bgm: null,
+    subtitles: [],
+  });
+  // 自选：边界 0 上建 1 秒淡入黑场，总时长 6 → 5 秒。
+  const added = two();
+  assert.equal(addTransition(added, 0, 1, "fade-black"), null);
+  assert.deepEqual(
+    added.transitions.map((tr) => [tr.index, tr.type, tr.duration]),
+    [[0, "fade-black", 1]],
+  );
+  assert.equal(totalDuration(added), 5);
+  assert.equal(validateLocally(added).ok, true);
+  // 另一种类型同样生效：0.25 秒左擦除，总时长 6 → 5.75 秒。
+  const wiped = two();
+  assert.equal(addTransition(wiped, 0, 0.25, "wipe-left"), null);
+  assert.equal(wiped.transitions[0].type, "wipe-left");
+  assert.equal(totalDuration(wiped), 5.75);
+  // 非法时长（3 秒，不短于 3 秒的片段）拒绝，时间线原样不动。
+  const tooLong = two();
+  assert.match(addTransition(tooLong, 0, 3, "dissolve"), /小于相邻片段/);
+  assert.deepEqual(tooLong.transitions, []);
+  assert.equal(totalDuration(tooLong), 6);
+});
+
+console.log(`\n${passed}/46 timeline-format assertions passed`);

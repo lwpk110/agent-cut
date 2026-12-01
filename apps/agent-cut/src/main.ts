@@ -141,11 +141,13 @@
 //     subtitle_bg_opacity 字段。
 // 29. 添加 / 删除转场（前端）：转场区每条边界一行——已有转场的
 //     边界是类型下拉框 + 时长输入 +「删除」按钮，尚无转场的边界
-//     是「＋ 添加转场」按钮；点添加发 add_transition 命令（默认
-//     0.5 秒交叉淡化，较短一片不足 1 秒时改取它的一半），点删除
-//     按边界发 remove_transition 命令；两个都是离散操作、可撤销，
-//     后端拒绝时提示原因、不改时间线；浏览器预览下走本地同规则
-//     降级（先在快照副本上探一次，探通了再压栈、真改）。
+//     是类型下拉框 + 时长输入 +「＋ 添加转场」按钮（PUSH-99：
+//     新建时可自选时长与类型，默认值仍是 min（0.5 秒，较短一片
+//     的一半）与交叉淡化）；点添加发 add_transition 命令（带用户
+//     选的时长/类型，非法时长后端拒绝并提示），点删除按边界发
+//     remove_transition 命令；两个都是离散操作、可撤销，后端拒绝
+//     时提示原因、不改时间线；浏览器预览下走本地同规则降级（先在
+//     快照副本上探一次，探通了再压栈、真改）。
 //
 // 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
 // Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
@@ -793,9 +795,22 @@ function renderTransitions(): void {
   box.innerHTML = Array.from({ length: tl.clips.length - 1 }, (_, b) => {
     const tr = transitionAt(tl, b);
     if (!tr) {
-      // 空边界：只给添加入口，不占一个转场行。
+      // 空边界：添加入口带时长输入 + 类型下拉框（PUSH-99）——
+      // 默认仍是 min（0.5 秒，较短一片的一半）与交叉淡化，和
+      // 旧默认规则一致；改了再点添加就按改的值建，非法时长由
+      // 后端 / 本地镜像拒绝并提示。类型选项与已有转场行同一组。
+      const left = tl.clips[b];
+      const right = tl.clips[b + 1];
+      const def = Math.min(0.5, Math.min(left.duration, right.duration) / 2);
+      const typeOptions = TRANSITION_TYPES.map(
+        (o) =>
+          `<option value="${o.value}"${o.value === "cross-fade" ? " selected" : ""}>${o.label}</option>`,
+      ).join("");
       return `<div class="sub-row">
         <span>边界 ${b + 1}（片段 ${b + 1} → ${b + 2}）：无转场</span>
+        <select data-add-transition-type="${b}" aria-label="边界 ${b + 1} 新建转场类型">${typeOptions}</select>
+        <input type="number" min="0.1" step="0.001" value="${formatSecsNum(def)}"
+          data-add-transition-duration="${b}" aria-label="边界 ${b + 1} 新建转场时长（秒）" /> 秒
         <button type="button" data-add-transition="${b}" aria-label="在边界 ${b + 1} 添加转场">＋ 添加转场</button>
       </div>`;
     }
@@ -2410,23 +2425,41 @@ async function setTransitionType(index: number, type: string): Promise<void> {
   scheduleValidation();
 }
 
-/** 在边界 `index` 上添加转场（PUSH-98）：发 add_transition 命令
- *  （可撤销）。新建默认 0.5 秒交叉淡化（与示例时间线一致）；但
- *  时长须短于两片段——较短一片不足 1 秒时改取它的一半，免得界面
- *  给出一个后端一定会拒绝的值。Tauri 不可用时走本地降级：先在
- *  快照副本上探一次（`addTransition` 只在合法时改），探通了再
- *  压栈、真改，避免失败的操作也进撤销栈。 */
+/** 在边界 `index` 上添加转场（PUSH-98 建、PUSH-99 改）：发
+ *  add_transition 命令（可撤销）。时长与类型读该边界行上的
+ *  新建输入框 / 下拉框（PUSH-99：用户没改时就是默认值——时长
+ *  min（0.5 秒，较短一片的一半）、类型交叉淡化）；非法时长
+ *  （如不短于较短片段）后端 validate / 本地镜像会拒绝，原因
+ *  经 `showEditRejection` 显示、不改时间线。Tauri 不可用时走
+ *  本地降级：先在快照副本上探一次（`addTransition` 只在合法
+ *  时改），探通了再压栈、真改，避免失败的操作也进撤销栈。 */
 async function addTransitionToTimeline(index: number): Promise<void> {
   if (!timeline) return;
   const left = timeline.clips[index];
   const right = timeline.clips[index + 1];
   if (!Number.isInteger(index) || !left || !right) return;
-  const duration = Math.min(0.5, Math.min(left.duration, right.duration) / 2);
+  const durationInput = document.querySelector(
+    `input[data-add-transition-duration="${index}"]`,
+  ) as HTMLInputElement | null;
+  const typeSelect = document.querySelector(
+    `select[data-add-transition-type="${index}"]`,
+  ) as HTMLSelectElement | null;
+  const duration = durationInput
+    ? Number(durationInput.value)
+    : Math.min(0.5, Math.min(left.duration, right.duration) / 2);
+  const type =
+    typeSelect && isValidTransitionType(typeSelect.value)
+      ? typeSelect.value
+      : "cross-fade";
+  if (!Number.isFinite(duration)) {
+    showEditRejection("转场时长必须是数字。");
+    return;
+  }
   const outcome = await applyTimelineCommand({
     op: "add_transition",
     index,
     duration,
-    type: "cross-fade",
+    type,
   });
   if (outcome.status === "applied" || outcome.status === "stale") return;
   if (outcome.status === "rejected") {
@@ -2435,13 +2468,13 @@ async function addTransitionToTimeline(index: number): Promise<void> {
   }
   const probe = snapshotTimeline();
   if (!probe) return;
-  const err = addTransition(probe, index, duration, "cross-fade");
+  const err = addTransition(probe, index, duration, type);
   if (err) {
     showEditRejection(err);
     return;
   }
   pushUndo();
-  addTransition(timeline, index, duration, "cross-fade");
+  addTransition(timeline, index, duration, type);
   renderMeta();
   renderTrack();
   scheduleValidation();
@@ -3290,8 +3323,9 @@ function wireEvents(): void {
     void setTransitionType(idx, select.value);
   });
 
-  // 转场添加 / 删除（事件委托，PUSH-98）：空边界的「＋ 添加转场」
-  // 发 add_transition，已有转场行的「删除」按边界发
+  // 转场添加 / 删除（事件委托，PUSH-98 建、PUSH-99 改）：空边界
+  // 的「＋ 添加转场」按该行时长输入 / 类型下拉框的值发
+  // add_transition，已有转场行的「删除」按边界发
   // remove_transition；两个都是离散操作、可撤销。
   el("transition-rows").addEventListener("click", (e) => {
     if (!timeline) return;

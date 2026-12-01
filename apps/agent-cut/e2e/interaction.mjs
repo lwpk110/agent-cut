@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 二十九件事：
+// 三十件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -122,6 +122,12 @@
 //     后总时长 10.5 → 11 秒、该边界出现「＋ 添加转场」按钮；点
 //     它加回 0.5 秒交叉淡化，总时长回到 10.5 秒、转场数回到 3；
 //     撤销回到 11 秒、重做回到 10.5 秒（放在最后）。
+// 30. 新建转场自选时长 / 类型（PUSH-99）：接第 29 项的 10.5 秒
+//     状态；再删第 2 条转场后总时长 11 秒，空边界行有时长输入与
+//     类型下拉框；时长填 3 秒点添加被拒绝、总时长仍 11 秒；改填
+//     1 秒、类型选淡入黑场再点添加，总时长 11 → 10 秒、转场数
+//     回到 3、类型是淡入黑场；撤销回到 11 秒、重做回到 10 秒
+//     （放在最后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -1922,6 +1928,102 @@ async function main() {
       "添加 / 删除转场：撤销回到 11 秒、重做回到 10.5 秒",
       true,
       "撤销后总时长 11 秒、重做后总时长 10.5 秒",
+    );
+
+    // 30. 新建转场自选时长 / 类型（PUSH-99）：接第 29 项的
+    //     10.5 秒状态；再删第 2 条转场，总时长回到 11 秒，空边界
+    //     行出现新建时长输入（默认 0.5）与类型下拉框（默认交叉
+    //     淡化）；时长填 3 秒（不短于 3 秒的片段）点添加被拒绝、
+    //     总时长仍 11 秒；改填 1 秒、类型选淡入黑场再点添加，
+    //     总时长 11 → 10 秒、转场数回到 3、类型是淡入黑场；撤销
+    //     回到 11 秒、重做回到 10 秒。
+    await page.click('[data-remove-transition="1"]');
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "11 秒",
+      { timeout: 5000 },
+    );
+    const setNewTransitionDuration = (value) =>
+      page.$eval(
+        'input[data-add-transition-duration="1"]',
+        (input, v) => {
+          const setter = Object.getOwnPropertyDescriptor(
+            window.HTMLInputElement.prototype,
+            "value",
+          ).set;
+          setter.call(input, v);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        },
+        value,
+      );
+    const setNewTransitionType = (value) =>
+      page.$eval(
+        'select[data-add-transition-type="1"]',
+        (select, v) => {
+          const setter = Object.getOwnPropertyDescriptor(
+            window.HTMLSelectElement.prototype,
+            "value",
+          ).set;
+          setter.call(select, v);
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        },
+        value,
+      );
+    const newDurationDefault = await page.$eval(
+      'input[data-add-transition-duration="1"]',
+      (e) => e.value,
+    );
+    const newTypeDefault = await page.$eval(
+      'select[data-add-transition-type="1"]',
+      (e) => e.value,
+    );
+    // 非法时长先被拒绝：填 3 秒点添加，提示原因、总时长仍 11 秒。
+    await setNewTransitionDuration("3");
+    await page.click('[data-add-transition="1"]');
+    await sleep(500);
+    const loadMsgAfterBadAdd = await page.$eval("#load-msg", (e) => e.textContent);
+    const totalAfterBadAdd = await page.$eval("#total-duration", (e) => e.textContent);
+    const addBtnAfterBadAdd = await page.$('[data-add-transition="1"]');
+    record(
+      "新建转场自选时长：时长填 3 秒点添加被拒绝、总时长仍 11 秒",
+      newDurationDefault === "0.5" &&
+        newTypeDefault === "cross-fade" &&
+        loadMsgAfterBadAdd.includes("被拒绝") &&
+        loadMsgAfterBadAdd.includes("小于相邻片段") &&
+        totalAfterBadAdd === "11 秒" &&
+        addBtnAfterBadAdd !== null,
+      `新建行默认时长 ${newDurationDefault}、默认类型 ${newTypeDefault}；非法添加后提示：“${loadMsgAfterBadAdd}”，总时长 ${totalAfterBadAdd}，添加按钮仍在`,
+    );
+    // 自选 1 秒淡入黑场：总时长 11 → 10 秒、转场数回到 3。
+    await setNewTransitionDuration("1");
+    await setNewTransitionType("fade-black");
+    await page.click('[data-add-transition="1"]');
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10 秒",
+      { timeout: 5000 },
+    );
+    const metaAfterCustomAdd = await page.$eval("#meta-summary", (e) => e.textContent);
+    const extraAfterCustomAdd = await page.$eval("#extra-summary", (e) => e.textContent);
+    record(
+      "新建转场自选时长 / 类型：改填 1 秒淡入黑场添加后总时长 10 秒、3 个转场",
+      metaAfterCustomAdd.includes("3 个转场") &&
+        extraAfterCustomAdd.includes("fade-black"),
+      `添加后信息区“${metaAfterCustomAdd}”，摘要含 fade-black：${extraAfterCustomAdd.includes("fade-black")}`,
+    );
+
+    await page.click("#undo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "11 秒",
+      { timeout: 5000 },
+    );
+    await page.click("#redo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10 秒",
+      { timeout: 5000 },
+    );
+    record(
+      "新建转场自选时长 / 类型：撤销回到 11 秒、重做回到 10 秒",
+      true,
+      "撤销后总时长 11 秒、重做后总时长 10 秒",
     );
   } finally {
     if (browser) await browser.close().catch(() => {});
