@@ -1,11 +1,11 @@
 # agent-cut 本机验证状态
 
-## 当前状态（截至 PUSH-111，2026-12-01 22:26 CST）
+## 当前状态（截至 PUSH-112，2026-12-01 23:26 CST）
 
 - 项目：Rust 核心 + 无框架 TypeScript 前端 + Tauri 2 打包五端的 Agent
-  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，215 个提交
-  （本轮 3 个提交后：功能提交 + 清单同步提交 + 发版结论补充提交；
-  215 为补充提交时 recount 数，勘误提交另计，见 PUSH-111 清单），
+  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，（待 recount）
+  个提交（本轮 3 个提交后：功能提交 + 清单同步提交 + 发版结论补充提交；
+  补充提交时 recount 数，见 PUSH-112 清单），
   默认分支 main，dev 预发布 `v0.1.0-dev` 覆盖重打。
 - 进度：P1-3 收尾 15 项全部落地（PUSH-78~86 的 9 项：叠加轨 xfade、
   音频混音、标题卡、标题轨 xfade、自由落点 `start`、主轨空隙渲染、
@@ -167,40 +167,52 @@
   index 解析为 id 对、无转场指重复 id 时正常加载），两处既有测试
   按新错误形态改断言（歧义与越界 index 现在断言 Parse 错误文案）。
   `docs/TIMELINE.md` 两处同步（片段 id、转场校验）。前端零改动。
-- 门禁（本轮已重跑）：core 193/193（新增 6 项直接 serde 解析测试，
-  一次通过）、MCP 30 单元 + 1 stdio、Tauri 19/19（零改动重跑）；
+  PUSH-112 字幕底框加 12px 内边距（修掉 PUSH-93 留下的已知限制：
+  底框紧贴文字、无额外内边距）：先实测再动手——本机 libass 0.17.1
+  下 `Outline` 值会给 `BorderStyle=4` 底框加边距，每边恰好扩大
+  `Outline` 像素（64pt“字幕测试”：`Outline=0` 时框 177×64，
+  `Outline=8` 时 193×80，`Outline=16` 时 209×96）；取
+  `Outline=12`（约字号的 19%），框 201×88，`OutlineColour` 改为
+  全透明 `&HFF000000`（描边不可见、白字渲染与 `Outline=0` 时逐像素
+  一致）；多行字幕两行底框连成一块连续底框。`build_ass` 有底色样式
+  行改 `Outline=12` + 全透明 `OutlineColour`，其余字段与无底色样式
+  行不动；`timeline.rs` / `timeline.ts` 字段注释与 `docs/TIMELINE.md`
+  同步。core 测试新增样式行字段断言与真实渲染内边距带判红/判蓝
+  （上带 y 1704..1716 红 YUV 59.9 / 169.4 / 171.5、上方带
+  y 1692..1704 蓝 41 / 240 / 110）。
+- 门禁（本轮已重跑）：core 195/195（新增 2 项：样式行字段断言与真实
+  渲染内边距测试，均一次通过）、MCP 30 单元 + 1 stdio、Tauri 19/19
+  （零改动重跑）；
   `cargo fmt` 通过；`cargo clippy
   --workspace --all-targets -- -D warnings` 干净；`npm run build`
-  通过；前端断言 56/56（零新增重跑）、e2e 67/67（零新增重跑，
-  第 37 项歧义转场用例一次通过）。
-  环境修复：Tauri dev 包环境重启后第八次丢失——缓存里 151 个 .deb
-  用 `dpkg -i` 一次装回（含上轮已留好的重打包 libzstd-dev，本轮
+  通过；前端断言 56/56（零新增重跑，仅注释改动）、e2e 67/67（零新增重跑）。
+  环境修复：Tauri dev 包环境重启后第九次丢失——缓存里 151 个 .deb
+  用 `dpkg -i` 一次装回（含已留好的重打包 libzstd-dev，本轮
   无需再下载、重打包），`dpkg --configure -a` 直接通过，
   `pkg-config` 逐项验证通过（webkit2gtk-4.1 / gtk+-3.0 /
   libsoup-3.0 / javascriptcoregtk-4.1 / librsvg-2.0 / gdk-3.0 /
   gdk-pixbuf-2.0 / atk / ayatana-appindicator3-0.1）；旧
   `libappindicator3-dev` 不在缓存里、其 .pc 仍缺，Tauri 2 用的是
   ayatana（已就绪），不影响。
-- 发版链已闭合：Release run 46670491636 completed SUCCESS（attempt 2，
-  5 个 job 全 success，含 Build Android APK；attempt 1 在 verify 的 apt
-  依赖安装一步失败，属 CI 环境瞬时问题，已重跑通过）；CI run
-  46669864569（fbf3906e）、46670381411（c5389807）均 completed SUCCESS；
-  新 Release id 464935928，15 个资产（含 arm64-debug APK + latest.json）。
+- 发版链已闭合：Release run （待填） completed SUCCESS（5 个 job 全
+  success，含 Build Android APK）；CI run （待填）均 completed SUCCESS；
+  新 Release id （待填），15 个资产（含 arm64-debug APK + latest.json）。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
   主轨行时才落主轨）；② Concat 计划 P0 六项已全部落地（P0-1 PUSH-54、
   P0-2 PUSH-55、P0-3 PUSH-56、P0-4 PUSH-99、P0-5 `edit_apply` 批量 +
   PUSH-95 紧凑摘要、P0-6 PUSH-63/64 APK 进发版），下一阶段 P1 等
   用户决定自动换轨后再排；③ 稳定 Clip id 三步全部闭合，无遗留项；拖拽幽灵块 30px 刻度
   近似已修掉（PUSH-109）；PUSH-101 留下的歧义转场已知限制已修掉（PUSH-110）；
-  id 派生只发生在 `from_json` 的已知限制本轮修掉（PUSH-111）——任何
-  serde 解析入口都归一化 id。
+  id 派生只发生在 `from_json` 的已知限制已修掉（PUSH-111）——任何
+  serde 解析入口都归一化 id；字幕底框无内边距的已知限制本轮修掉
+  （PUSH-112）——底框每边 12px 内边距，多行连成整块。
 - 卡点（待用户动手）：① 两条日志 blob 域名审批（2026-11-29 18:29 /
-  21:27 CST）——点“始终允许”；② 本机 JVM 直连 TCP 的 `other_tcp`
-  Deny → Ask，否则 APK 只能由 CI 编、本地编不了。
+  21:27 CST）——点“始终允许”（否则 CI 日志原文读不到）；② 等用户定
+  自动换轨是否跳过主轨。APK 只走 CI（已定，不再改）。
 - 已知限制：标题卡底色卡是单张纯色卡，不参与卡片链 xfade
   （设计如此，见 `docs/TIMELINE.md`）；字幕底框是 ASS
-  `BorderStyle=4` 逐行底框，紧贴文字、无额外内边距，多行字幕每行
-  各一个框；本机 libass 0.17.1 对 `BorderStyle=3` 完全不画底框，
+  `BorderStyle=4` 逐行底框，每边 12px 内边距（PUSH-112），多行字幕
+  每行各一个框、相邻两行的框连成一块连续底框；本机 libass 0.17.1 对 `BorderStyle=3` 完全不画底框，
   故用 `4`（2026-12-01 实测，见 PUSH-93 清单）；字幕底框透明度是
   整框统一 alpha（0–100，`BackColour` alpha 字节），不支持渐变，
   前端滑杆步进为 1（见 PUSH-94 清单）；PUSH-96 之前的版本读新

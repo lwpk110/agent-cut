@@ -294,8 +294,14 @@
 - 字幕：ASS 烧录；字幕起止越界由校验拒绝，不钳制。设了
   `subtitle_bg_color`（`#RRGGBB`，PUSH-93）时字幕文字带一张同色
   底框（ASS `Default` 样式 `BackColour` = 该颜色转
-  `&H00BBGGRR`、`BorderStyle=4` 逐行底框、`Outline=0`、
-  `Shadow=0`；`Title` 样式不动）；缺省无底框，字幕直接烧在画面
+  `&H00BBGGRR`、`BorderStyle=4` 逐行底框、`Outline=12`、
+  `Shadow=0`；`Title` 样式不动）；底框每边有 12px 内边距
+  （PUSH-112：libass 把 `BorderStyle=4` 的底框按 `Outline`
+  值向四边各扩 `Outline` 像素，64pt 字号下 12px 约为字号的
+  19%，实测单行“字幕测试”底框 177×64 → 201×88；`OutlineColour`
+  为全透明 `&HFF000000`，字形描边不可见、白色文字渲染与
+  `Outline=0` 时逐像素一致；多行字幕每行各一个框，相邻两行
+  的框上下各扩 12px 后连成一块连续底框，无缝隙）；缺省无底框，字幕直接烧在画面
   上。用 `BorderStyle=4` 而不用 `3`：本机 libass 0.17.1 对 `3`
   完全不画底框（2026-12-01 实测），`4` 正常。设了
   `subtitle_bg_opacity`（0–100，PUSH-94）时底框不透明度进
