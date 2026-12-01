@@ -3,9 +3,9 @@
 ## 当前状态（截至 PUSH-103，2026-12-01 14:26 CST）
 
 - 项目：Rust 核心 + 无框架 TypeScript 前端 + Tauri 2 打包五端的 Agent
-  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，182 个提交
-  （本轮 2 个提交后：功能提交 + 清单同步提交；发版结论补充提交待推），
-  默认分支 main，dev 预发布 `v0.1.0-dev` 待覆盖重打。
+  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，183 个提交
+  （本轮 3 个提交后：功能提交 + 清单同步提交 + 发版结论补充提交），
+  默认分支 main，dev 预发布 `v0.1.0-dev` 覆盖重打。
 - 进度：P1-3 收尾 15 项全部落地（PUSH-78~86 的 9 项：叠加轨 xfade、
   音频混音、标题卡、标题轨 xfade、自由落点 `start`、主轨空隙渲染、
   前端落点拖拽、`place_clip`、主轨落点；+ PUSH-89 拖拽幽灵块；
@@ -62,8 +62,10 @@
   19/19（Rust 侧零改动重跑；开发库未丢失，无需恢复脚本）、clippy
   干净；`cargo fmt` 通过；
   前端断言 50/50、e2e 52/52；
-  发版链待闭合：dev 预发布 `v0.1.0-dev` 待覆盖重打到清单同步提交，
-  Release run 与 CI run 结论待核查后补。
+  发版链已闭合：Release run 46592570491 completed SUCCESS（5 个 job 全
+  success，含 Build Android APK）；CI run 46592535878（7f3f1943）、
+  46592286247（dcb4dd7c）均 completed SUCCESS；新 Release id 464383252，
+  15 个资产（含 arm64-debug APK + latest.json）。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
   主轨行时才落主轨）；② Concat 计划 P0 的后续（等用户决定自动换轨后
   再排）；③ 稳定 Clip id 方案第三步只是验证（批量“移开再移回”转场

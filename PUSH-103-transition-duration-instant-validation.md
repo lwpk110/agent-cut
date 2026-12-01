@@ -1,8 +1,8 @@
 # PUSH-103 — 转场时长输入框即时范围校验
 
 - 时间：2026-12-01 14:26 轮
-- 提交：dcb4dd7c（功能提交）+ 清单同步提交（待填）。
-- 发版：（待核查后补）
+- 提交：dcb4dd7c（功能提交）+ 7f3f1943（清单同步提交）+ 发版结论补充提交（待填）。
+- 发版：v0.1.0-dev 已重打到 7f3f1943（tag 已验证；旧 Release id 464341158 与 tag 已删）；Release run 46592570491 completed SUCCESS（5 个 job 全 success，含 Build Android APK，约 15 分钟跑完）；CI run 46592535878（7f3f1943）、46592286247（dcb4dd7c）均 completed SUCCESS；新 Release id 464383252，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 14:58 核查）。仓库共 183 个提交（分页 recount 待核实，含本补充提交）。
 - 目标：修掉 PUSH-99 清单记下、PUSH-102 清单重申的已知限制——
   三处转场时长输入框（新建行、已有转场边界行、休眠行）都没有即
   时范围校验：填了非法值只在点添加 / 失焦提交时被后端 `validate`
@@ -121,7 +121,7 @@
 - 本轮还发现并实测记录：这台 Firefox 上程序改值后 `blur()` 不触
   发 `change` 事件（第 32 项失焦因此用 blur + 显式派发 change 模
   拟，与既有 hex 测试同一模式）；真人打字改值后失焦不受影响。
-- 发版：（待核查后补）
+- 发版：v0.1.0-dev 已重打到 7f3f1943（tag 已验证；旧 Release id 464341158 与 tag 已删）；Release run 46592570491 completed SUCCESS（5 个 job 全 success，含 Build Android APK，约 15 分钟跑完）；CI run 46592535878（7f3f1943）、46592286247（dcb4dd7c）均 completed SUCCESS；新 Release id 464383252，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 14:58 核查）。仓库共 183 个提交（分页 recount 待核实，含本补充提交）。
 
 ## 下一步
 
