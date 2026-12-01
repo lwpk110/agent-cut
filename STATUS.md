@@ -1,9 +1,9 @@
 # agent-cut 本机验证状态
 
-## 当前状态（截至 PUSH-101，2026-12-01 12:26 CST）
+## 当前状态（截至 PUSH-102，2026-12-01 13:26 CST）
 
 - 项目：Rust 核心 + 无框架 TypeScript 前端 + Tauri 2 打包五端的 Agent
-  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，177 个提交
+  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，180 个提交
   （本轮 3 个提交后：功能提交 + 清单同步提交 + 发版结论补充提交），
   默认分支 main，dev 预发布 `v0.1.0-dev` 覆盖重打。
 - 进度：P1-3 收尾 15 项全部落地（PUSH-78~86 的 9 项：叠加轨 xfade、
@@ -41,15 +41,18 @@
   一丢弃转场的编辑，分割右边界改认后一半，移动 / 复制 / 换轨不
   再做转场映射；MCP 摘要 `transitions[]` 每条
   `{left, right, boundary, type, duration}`，休眠时 `boundary`
-  为 null）。
-- 门禁（本轮已重跑）：core 184/184、MCP 28 单元 + 1 stdio、Tauri
-  19/19（开发库重启后又丢了，恢复脚本重建后一次通过）、clippy
+  为 null）；PUSH-102 休眠转场在转场区可编辑可删（新增三个按
+  片段 id 对寻址的命令 `set_transition_duration_by_ids` /
+  `set_transition_type_by_ids` / `remove_transition_by_ids`，
+  `Command` 操作 33 → 36 种；转场区在边界行之后为每条休眠转场
+  另起一行，标“休眠转场（片段 a → b）”，带类型下拉框 + 时长
+  输入 +「删除」按钮，三处控件都用 left / right id 寻址；改时
+  长走行内输入 + 差量提交，休眠对的差量同样发 by-ids 命令）。
+- 门禁（本轮已重跑）：core 185/185、MCP 29 单元 + 1 stdio、Tauri
+  19/19（开发库未丢失，无需恢复脚本）、clippy
   干净；`cargo fmt` 通过；
-  前端断言 48/48、e2e 45/45；
-  发版链已闭合：Release run 46577376159 completed SUCCESS（5 个 job 全
-  success，含 Build Android APK）；CI run 46577311805（9670d840）、
-  46576814728（4e12c3f1）均 completed SUCCESS；新 Release id 464294281，
-  15 个资产（含 arm64-debug APK + latest.json）。
+  前端断言 49/49、e2e 48/48；
+  发版链待核查。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
   主轨行时才落主轨）；② Concat 计划 P0 的后续（等用户决定自动换轨后
   再排）；③ 稳定 Clip id 方案第三步只是验证（批量“移开再移回”转场
@@ -70,10 +73,7 @@
   过的文件（见 `docs/TIMELINE.md` 兼容承诺）；转场自 PUSH-101 起按
   片段 id 对认（见 `docs/TIMELINE.md`），旧版本读 PUSH-101 保存的
   文件会按 `left` / `right` 找不到 `index`、按数组位置理解转场——
-  不要用旧版本打开 PUSH-101 保存过的文件；休眠转场在信息区可见
-  （标“休眠”），但转场编辑区按边界出行的，没有边界的休眠对不能在
-  转场区里改或删，只能删片段或先移回相邻再删（见 PUSH-101 清单）；
-  手写文件同时“片段 id 重复”与“转场已用 `left` / `right` 指那个重
+  不要用旧版本打开 PUSH-101 保存过的文件；手写文件同时“片段 id 重复”与“转场已用 `left` / `right` 指那个重
   复 id”时，去重后转场静默改认第一个同 id 片段（见 PUSH-101 清单）；
   新建时长输入框没有即时范围校验，填了非法值只在点添加时被拒绝，
   被拒后输入值保留、须手动改回（见 PUSH-99 清单）；id 唯一性不校
@@ -587,4 +587,4 @@
 
 ## 文档索引
 
-仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / TIMELINE / MCP / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-93 功能清单，共 93 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。
+仓库是第一真相源，全部文档去向见 [docs/README.md](docs/README.md)：根 README / CHANGELOG / STATUS / SECURITY / CONTRIBUTING；docs/ARCHITECTURE / TIMELINE / MCP / MOBILE / RELEASE；docs/research/（Concat 与 CLI-Anything 研究，共 4 份）；docs/history/（PUSH-01 至 PUSH-102 功能清单，共 102 份）；apps/agent-cut/README 与 e2e/README；skills/ 六份 SKILL.md；assets/music/SOURCES.md。
