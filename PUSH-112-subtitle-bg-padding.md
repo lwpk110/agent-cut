@@ -1,8 +1,8 @@
 # PUSH-112 — 字幕底框加 12px 内边距
 
 - 时间：2026-12-01 23:26 轮
-- 提交：650fd9e2（功能提交）+ （清单同步提交）+ （发版结论补充提交）。
-- 发版：v0.1.0-dev 已重打到（清单同步提交）（tag 已验证；旧 Release id 464935928 与 tag 已删）；Release run （待填） completed SUCCESS（5 个 job 全 success，含 Build Android APK）；CI run （待填）均 completed SUCCESS；新 Release id （待填），15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-01 （待填）核查）。仓库共（待填）个提交（分页 recount）。
+- 提交：650fd9e2（功能提交）+ eed225ff（清单同步提交）+ （发版结论补充提交）。
+- 发版：v0.1.0-dev 已重打到 eed225ff（tag 已验证；旧 Release id 464935928 与 tag 已删）；Release run 46683748147 completed SUCCESS（attempt 1，5 个 job 全 success，含 Build Android APK，约 15 分钟跑完）；CI run 46683230292（650fd9e2）、46683662798（eed225ff）均 completed SUCCESS；新 Release id 465020138，15 个资产（含 arm64-debug APK + latest.json）。发版链闭合（2026-12-02 00:07 核查）。仓库共 219 个提交（分页 recount：100 + 100 + 19，含清单同步提交）。
 
 ## 背景
 
@@ -118,8 +118,19 @@
 
 ## 发版
 
-- （待填：旧 Release 与 tag 删除、tag 重打、Release run、CI run、新
-  Release id 与资产、仓库总提交数）
+- 旧 Release id 464935928 与 tag v0.1.0-dev 已删（删 Release 与删 tag
+  各调一次 API；DELETE 返回 204 空体、helper 的 JSON 解析会报错，
+  属已知 quirks，以随后 GET 返回 404 为准）；tag 重打到清单同步提交
+  eed225ff 并验证指向正确。
+- Release run 46683748147：attempt 1 直接 completed SUCCESS
+  （2026-12-02 00:07 核查，约 15 分钟跑完）：5 个 job 全 success——fmt /
+  clippy / test / frontend build、Build Linux、Build Windows、Build
+  macOS、Build Android APK (debug, arm64)。
+- CI run 46683230292（650fd9e2）、46683662798（eed225ff）均 completed
+  SUCCESS。
+- 新 Release id 465020138，target eed225ff，15 个资产（含
+  agent-cut_0.1.0_arm64-debug.apk + latest.json）。发版链闭合。
+- 仓库总提交数：219（分页 recount：100 + 100 + 19，含清单同步提交）。
 
 ## 下一步
 

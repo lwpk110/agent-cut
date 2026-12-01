@@ -3,9 +3,9 @@
 ## 当前状态（截至 PUSH-112，2026-12-01 23:26 CST）
 
 - 项目：Rust 核心 + 无框架 TypeScript 前端 + Tauri 2 打包五端的 Agent
-  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，（待 recount）
+  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，220
   个提交（本轮 3 个提交后：功能提交 + 清单同步提交 + 发版结论补充提交；
-  补充提交时 recount 数，见 PUSH-112 清单），
+  219 为清单同步提交时 recount 数，补充提交后为 220，见 PUSH-112 清单），
   默认分支 main，dev 预发布 `v0.1.0-dev` 覆盖重打。
 - 进度：P1-3 收尾 15 项全部落地（PUSH-78~86 的 9 项：叠加轨 xfade、
   音频混音、标题卡、标题轨 xfade、自由落点 `start`、主轨空隙渲染、
@@ -194,9 +194,10 @@
   gdk-pixbuf-2.0 / atk / ayatana-appindicator3-0.1）；旧
   `libappindicator3-dev` 不在缓存里、其 .pc 仍缺，Tauri 2 用的是
   ayatana（已就绪），不影响。
-- 发版链已闭合：Release run （待填） completed SUCCESS（5 个 job 全
-  success，含 Build Android APK）；CI run （待填）均 completed SUCCESS；
-  新 Release id （待填），15 个资产（含 arm64-debug APK + latest.json）。
+- 发版链已闭合：Release run 46683748147 completed SUCCESS（attempt 1，
+  5 个 job 全 success，含 Build Android APK，约 15 分钟跑完）；CI run
+  46683230292（650fd9e2）、46683662798（eed225ff）均 completed SUCCESS；
+  新 Release id 465020138，15 个资产（含 arm64-debug APK + latest.json）。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
   主轨行时才落主轨）；② Concat 计划 P0 六项已全部落地（P0-1 PUSH-54、
   P0-2 PUSH-55、P0-3 PUSH-56、P0-4 PUSH-99、P0-5 `edit_apply` 批量 +
