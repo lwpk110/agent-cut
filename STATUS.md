@@ -1,9 +1,9 @@
 # agent-cut 本机验证状态
 
-## 当前状态（截至 PUSH-108，2026-12-01 19:26 CST）
+## 当前状态（截至 PUSH-109，2026-12-01 20:26 CST）
 
 - 项目：Rust 核心 + 无框架 TypeScript 前端 + Tauri 2 打包五端的 Agent
-  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，205 个提交
+  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，208 个提交
   （本轮 3 个提交后：功能提交 + 清单同步提交 + 发版结论补充提交），
   默认分支 main，dev 预发布 `v0.1.0-dev` 覆盖重打。
 - 进度：P1-3 收尾 15 项全部落地（PUSH-78~86 的 9 项：叠加轨 xfade、
@@ -122,30 +122,45 @@
   `edit_apply` 往返，摘要边界与总时长跟着翻转）、前端断言第 54 项
   （同一打乱在 `timeline.ts` 镜像里休眠与恢复、序列化逐字节一致）；
   产品代码零改动。稳定 Clip id 三步至此全部闭合。
-- 门禁（本轮已重跑）：core 186/186（新增 1 项）、MCP 30 单元 + 1 stdio
-  （新增 1 项）、Tauri 19/19（零改动重跑）、clippy 干净；`cargo fmt`
-  通过；前端断言 54/54（新增第 54 项）、e2e 65/65（零新增重跑）。
-  环境修复：本轮初次跑 Tauri 测试时链接失败，系环境重启后 dev 包
-  第五次丢失——先从 apt 缓存用 `dpkg -i` 逐层装回 webkit 运行时
-  闭包（约 40 个包），再等系统 os-intent 回放的 `apt-get update`
-  跑完（自 11:26 起跑约 16 分钟，代理 3.2 KB/s）后 `apt-get update`
-  + 重打包 libzstd-dev 放宽依赖，正装回 6 个 dev 包；另写过一份
-  临时 .pc/.so（/tmp/fakepc、/tmp/fakelibs，已删），因构建脚本还要
-  `gdk-x11-3.0.pc` 未竟全功——最终门禁走的是正装好的环境。
-- 发版链已闭合：Release run 46639887929 completed SUCCESS（5 个 job 全
-  success，含 Build Android APK，约 14 分钟跑完）；CI run 46639847732
-  （d19faac1）、46639815009（be85d491）均 completed SUCCESS；新 Release
-  id 464704435，15 个资产（含 arm64-debug APK + latest.json）。
+  PUSH-109 拖拽幽灵块精确定位（修掉 PUSH-89 以来记着的已知限制）：
+  `timeline.ts` 新增 `laneClipLeftX` / `laneTimeToX` 两个纯函数，
+  按 `renderTrack` 同规则走轨道实际布局换算（片段块宽、空白段、
+  每处转场标记 30px 都计入；`PX_PER_SEC` 从 `main.ts` 移过来统
+  一出口）；`updateDragGhost` 落点成功时在模拟出的落点后时间线
+  上按 `laneClipLeftX` 算（幽灵块左缘与松手后片段块左缘一致）、
+  新建轨道时空轨按 48px/s 算、被拒绝时在指针所在行按
+  `laneTimeToX` 算；落点时间本身仍按位移算，不受标记影响。前端
+  断言第 55 项新增（6 秒在带转场主轨上是 342px 不是 288px、模拟
+  落点后幽灵块左缘等于片段块左缘），e2e 新增第 36 项（拖到主轨
+  7 秒处幽灵块 390px、松手后片段块左缘同样 390px），第 23 项 B
+  期望值 288px 改 342px。
+- 门禁（本轮已重跑）：core 186/186、MCP 30 单元 + 1 stdio、Tauri
+  19/19（Rust 侧零改动重跑）；`cargo fmt` 通过；`cargo clippy
+  --workspace --all-targets -- -D warnings` 干净；`npm run build`
+  通过；前端断言 55/55（新增第 55 项）、e2e 66/66（新增第 36 项，
+  第 23 项 B 期望值改写；第一次跑因行编辑误删一行在第 23 项 B 崩
+  掉，补行后重跑一次通过）。
+  环境修复：Tauri dev 包环境重启后第六次丢失——缓存里 148 个 .deb
+  用 `dpkg -i` 一次装回，8 个 -dev 包因 libzstd-dev 未满足留待配
+  置；libzstd-dev 缓存里没有、系统 os-intent 回放的 `apt-get
+  update`（自 12:26 起跑）至本轮仍未跑完，改从 partial 索引查到准
+  确版本 1.5.5+dfsg2-2build1 与源包名 libzstd，经 egress 代理从
+  azure.archive.ubuntu.com 直接下载 .deb，重打包放宽依赖
+  （`libzstd1 (>= 1.5.5)`）后装好，再 `dpkg --configure -a` 配好
+  8 个 -dev 包；旧 `libappindicator3-dev` 不在缓存里、其 .pc 仍
+  缺，Tauri 2 用的是 ayatana（已就绪），不影响。
+- 发版链（进行中）：v0.1.0-dev 将重打到清单同步提交，Release run
+  与 CI 结论待补充提交更新。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
   主轨行时才落主轨）；② Concat 计划 P0 六项已全部落地（P0-1 PUSH-54、
   P0-2 PUSH-55、P0-3 PUSH-56、P0-4 PUSH-99、P0-5 `edit_apply` 批量 +
   PUSH-95 紧凑摘要、P0-6 PUSH-63/64 APK 进发版），下一阶段 P1 等
-  用户决定自动换轨后再排；③ 稳定 Clip id 三步全部闭合，无遗留项。
+  用户决定自动换轨后再排；③ 稳定 Clip id 三步全部闭合，无遗留项；拖拽幽灵块 30px 刻度
+  近似本轮修掉（PUSH-109）。
 - 卡点（待用户动手）：① 两条日志 blob 域名审批（2026-11-29 18:29 /
   21:27 CST）——点“始终允许”；② 本机 JVM 直连 TCP 的 `other_tcp`
   Deny → Ask，否则 APK 只能由 CI 编、本地编不了。
-- 已知限制：拖拽幽灵块位置与落点计算共用转场标记 30px 宽
-  的刻度近似；标题卡底色卡是单张纯色卡，不参与卡片链 xfade
+- 已知限制：标题卡底色卡是单张纯色卡，不参与卡片链 xfade
   （设计如此，见 `docs/TIMELINE.md`）；字幕底框是 ASS
   `BorderStyle=4` 逐行底框，紧贴文字、无额外内边距，多行字幕每行
   各一个框；本机 libass 0.17.1 对 `BorderStyle=3` 完全不画底框，
