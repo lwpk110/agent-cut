@@ -127,6 +127,11 @@
 //     时长回到 10.5 秒，序列化与移开前逐字节一致（转场对、类型、
 //     时长一个不少）。第 48 项已覆盖单步移动的休眠与恢复，这里
 //     补的是批量打乱 + 序列化不变这一层。
+// 55. 拖拽幽灵块精确定位（PUSH-109）：laneClipLeftX / laneTimeToX
+//     按轨道实际布局换算——片段块宽、空白段、每处转场标记 30px 都
+//     计入；带转场的轨道上 6 秒不再是 288px，而是 342px（144 块 +
+//     30 标记 + 144 块 + 24 空白）；模拟落点后的时间线上，幽灵块
+//     左缘等于松手后片段块的左缘。
 
 import assert from "node:assert/strict";
 import {
@@ -141,6 +146,8 @@ import {
   followTransitionsOnSplit,
   isValidGapColor,
   isValidHexColor,
+  laneClipLeftX,
+  laneTimeToX,
   mainTrackId,
   nextClipId,
   parseTimeline,
@@ -1680,4 +1687,59 @@ check("移开再移回：批量打乱后转场全休眠、移回后序列化逐�
   assert.equal(serializeTimeline(t), before);
 });
 
-console.log(`\n${passed}/54 timeline-format assertions passed`);
+check("幽灵块精确定位：片段块左缘与时间点 x 按轨道实际布局算，转场标记 30px 计入", () => {
+  const t = placeFixture();
+  // 主轨 v1：a 块 144px + 转场标记 30px + b 块 144px；b 窗口 2.5..5.5 秒。
+  assert.equal(laneClipLeftX(t, "v1", 0), 0);
+  assert.equal(laneClipLeftX(t, "v1", 1), 174);
+  assert.equal(laneTimeToX(t, "v1", 0), 0);
+  // 2.5 秒是 b 的窗口开始、落在 a 的转场重叠区里：按先画的 a 块内偏移算。
+  assert.equal(laneTimeToX(t, "v1", 2.5), 120);
+  assert.equal(laneTimeToX(t, "v1", 3), 144);
+  // 5.5 秒是 b 的窗口结束：b 块左缘 174 + 3 秒 × 48 = 318。
+  assert.equal(laneTimeToX(t, "v1", 5.5), 318);
+  // 6 秒在轨尾之后：318 + 0.5 秒 × 48 = 342（旧的 秒数 × 48 近似会给 288）。
+  assert.equal(laneTimeToX(t, "v1", 6), 342);
+  // 叠加轨 v2：c 4 秒、d 2 秒顺序放，无转场标记，就是纯时间 × 48。
+  assert.equal(laneClipLeftX(t, "v2", 2), 0);
+  assert.equal(laneClipLeftX(t, "v2", 3), 192);
+  assert.equal(laneTimeToX(t, "v2", 4), 192);
+  assert.equal(laneTimeToX(t, "v2", 6), 288);
+  // 显式 start 留出的空白段同样按 48px/s 算：c 落到 2 秒处，块前 96px 空白。
+  t.clips[2].start = 2;
+  assert.equal(laneClipLeftX(t, "v2", 2), 96);
+  assert.equal(laneClipLeftX(t, "v2", 3), 288);
+  assert.equal(laneTimeToX(t, "v2", 1), 48);
+  assert.equal(laneTimeToX(t, "v2", 2), 96);
+  assert.equal(laneTimeToX(t, "v2", 7), 336);
+  // 空轨上时间直接按 48px/s 算。
+  assert.equal(laneTimeToX(t, "v3", 6), 288);
+  // 0.25 秒的短片段块按最窄 24px 画：块内时间仍按 48px/s，块后按 24px 累加。
+  const short = parseTimeline({
+    title: "short",
+    aspect: "9:16",
+    fps: 30,
+    tracks: [{ id: "v1", kind: "video", name: "V1" }],
+    clips: [
+      { src: "a.webp", duration: 0.25, track: "v1" },
+      { src: "b.webp", duration: 1, track: "v1" },
+    ],
+    transitions: [],
+    bgm: null,
+    subtitles: [],
+  });
+  assert.equal(laneClipLeftX(short, "v1", 1), 24);
+  assert.equal(laneTimeToX(short, "v1", 0.25), 12);
+  assert.equal(laneTimeToX(short, "v1", 0.5), 36);
+  // 模拟落点后的时间线：c 落到 v1 的 6 秒处，幽灵块左缘等于松手后 c 块的左缘。
+  const sim = placeFixture();
+  const placed = simulatePlaceClip(sim, 2, "v1", 6);
+  assert.equal(placed.ok, true);
+  const simTimeline = JSON.parse(JSON.stringify(sim));
+  simTimeline.clips[2].track = placed.track;
+  simTimeline.clips[2].start = placed.start ?? null;
+  assert.equal(laneClipLeftX(simTimeline, "v1", 2), 342);
+  assert.equal(laneTimeToX(simTimeline, "v1", 6), 342);
+});
+
+console.log(`\n${passed}/55 timeline-format assertions passed`);

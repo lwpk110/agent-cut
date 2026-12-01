@@ -7,7 +7,7 @@
 // Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
 // 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
 //
-// 三十五件事：
+// 三十六件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
 //     表格里的时长输入框同步变成 4；
 //  2. 在 BGM 选择器里点一首 CC BY 曲目，署名行出现，点「解码当前 BGM」
@@ -98,7 +98,7 @@
 // 23. 拖拽幽灵块：同轨右拖 96px（+2 秒）时 v2 行出现幽灵块，
 //     左偏移 96px、宽 480px（10 秒），松手后幽灵块消失、块前留出
 //     96px 空白，总时长仍 5.5 秒；撤销后空白消失。再向主轨行拖、
-//     向右 288px（+6 秒）时幽灵块出现在 v1 行 288px 处，松手落到
+//     向右 288px（+6 秒）时幽灵块出现在 v1 行 342px 处，松手落到
 //     主轨 6 秒处、总时长 16 秒、幽灵块消失；撤销后回到 5.5 秒。
 //     带转场的第 1 个片段往下拖到 v2 行时幽灵块变红虚线框，松手
 //     被拒绝、分布与总时长不变；只挪 2px 时不出现幽灵块。
@@ -172,6 +172,12 @@
 //     平移前移 / 后移成功后按钮与提示随新字幕重算；上传无字幕文
 //     件换时间线后同一倍数变合法、平移提示“暂无字幕可平移”
 //     （放在最后）。
+// 36. 幽灵块位置精确（PUSH-109）：上传双轨文件（v1 3+3 秒、转场
+//     0.5 秒，v2 10 秒）；把 v2 的第 3 个片段向主轨行拖、再向右
+//     336px（+7 秒），拖动中 v1 行幽灵块左偏移 390px（144 块 +
+//     30 转场标记 + 144 块 + 72 空白）；松手后片段块左缘与幽灵块
+//     左缘一致（390px）、总时长 17 秒、幽灵块消失；撤销后回到
+//     5.5 秒（放在最后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -1469,8 +1475,9 @@ async function main() {
     );
 
     // B. 跨轨：同一片段向下拖到 v1 行、再向右 288px（+6 秒），拖动
-    //    中幽灵块出现在 v1 行 288px 处；松手落到主轨 6 秒处，总时长
-    //    5.5 → 16 秒，幽灵块消失；撤销后回到 5.5 秒、两行 2,1。
+    //    中幽灵块出现在 v1 行 342px 处（144 块 + 30 转场标记 + 144
+    //    块 + 24 空白；PUSH-109 前的 秒数 × 48 近似会给 288px）；松手落到
+    //    主轨 6 秒处，总时长 5.5 → 16 秒，幽灵块消失；撤销后回到 5.5 秒、两行 2,1。
     const ghostBlockMain = await page.$('[data-track-clip="2"]');
     await ghostBlockMain.scrollIntoView();
     const ghostBoxMain = await ghostBlockMain.boundingBox();
@@ -1505,13 +1512,13 @@ async function main() {
       { timeout: 5000 },
     );
     record(
-      "拖拽幽灵块：跨轨拖到主轨 6 秒处时幽灵块在 v1 行 288px 处",
+      "拖拽幽灵块：跨轨拖到主轨 6 秒处时幽灵块在 v1 行 342px 处",
       ghostMainMid !== null &&
-        Math.abs(ghostMainMidLeft - 288) < 3 &&
+        Math.abs(ghostMainMidLeft - 342) < 3 &&
         ghostMainAfter === null &&
         ghostTotalMain === "16 秒" &&
         ghostCountsMain.join(",") === "3,0",
-      `拖动中 v1 行幽灵块左偏移 ${ghostMainMidLeft.toFixed(1)}px（期望 288px），松手后幽灵块：${ghostMainAfter === null ? "已消失" : "还在"}，总时长 ${ghostTotalMain}，每行片段数：${ghostCountsMain.join(",")}，撤销后回到 5.5 秒`,
+      `拖动中 v1 行幽灵块左偏移 ${ghostMainMidLeft.toFixed(1)}px（期望 342px），松手后幽灵块：${ghostMainAfter === null ? "已消失" : "还在"}，总时长 ${ghostTotalMain}，每行片段数：${ghostCountsMain.join(",")}，撤销后回到 5.5 秒`,
     );
 
     // C. 无效落点：带转场的第 1 个片段往下拖到 v2 行，幽灵块变红虚
@@ -2897,6 +2904,94 @@ async function main() {
         batchOnFile35.btnDisabled === false &&
         batchOnFile35.msg === "",
       `平移：前移禁用 ${shiftOnFile35.backDisabled}、后移禁用 ${shiftOnFile35.fwdDisabled}、提示“${shiftOnFile35.msg}”；缩放：按钮禁用 ${batchOnFile35.btnDisabled}、提示“${batchOnFile35.msg}”`,
+    );
+
+    // 36. 幽灵块位置精确（PUSH-109）：上传双轨文件（v1 3+3 秒、转场
+    //     0.5 秒，v2 10 秒）；把 v2 的第 3 个片段向主轨行拖、再向右
+    //     336px（+7 秒），拖动中 v1 行幽灵块左偏移 390px（144 块 +
+    //     30 转场标记 + 144 块 + 72 空白）；松手后片段块左缘与幽灵块
+    //     左缘一致（390px）、总时长 17 秒、幽灵块消失；撤销后回到
+    //     5.5 秒。
+    const ghostFile36 = join(tmpdir(), "agent-cut-ghost-exact.json");
+    writeFileSync(
+      ghostFile36,
+      JSON.stringify({
+        "agent-cut-project": 1,
+        title: "幽灵块精确定位",
+        aspect: "9:16",
+        fps: 30,
+        tracks: [
+          { id: "v1", kind: "video", name: "V1" },
+          { id: "v2", kind: "video", name: "V2" },
+        ],
+        clips: [
+          { src: "a.webp", duration: 3, track: "v1", caption: "一" },
+          { src: "b.webp", duration: 3, track: "v1", caption: "二" },
+          { src: "c.webp", duration: 10, track: "v2", caption: "三" },
+        ],
+        transitions: [{ type: "cross-fade", duration: 0.5 }],
+        bgm: null,
+        subtitles: [],
+      }),
+    );
+    const fileInput36 = await page.$("#file-input");
+    await fileInput36.uploadFile(ghostFile36);
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "5.5 秒",
+      { timeout: 5000 },
+    );
+    const ghostBlock36 = await page.$('[data-track-clip="2"]');
+    await ghostBlock36.scrollIntoView();
+    const ghostBox36 = await ghostBlock36.boundingBox();
+    const laneV1Ghost36 = await page.$('[data-lane="v1"]');
+    await laneV1Ghost36.scrollIntoView();
+    const boxV1Ghost36 = await laneV1Ghost36.boundingBox();
+    const clipsV1Ghost36 = await (
+      await page.$('[data-lane="v1"] .track-lane-clips')
+    ).boundingBox();
+    await page.mouse.move(
+      ghostBox36.x + ghostBox36.width / 2,
+      ghostBox36.y + ghostBox36.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      ghostBox36.x + ghostBox36.width / 2 + 336,
+      boxV1Ghost36.y + boxV1Ghost36.height / 2,
+      { steps: 12 },
+    );
+    await sleep(300);
+    const ghostMid36 = await page.$('[data-lane="v1"] .drag-ghost');
+    const ghostMidBox36 = ghostMid36 ? await ghostMid36.boundingBox() : null;
+    const ghostMidLeft36 = ghostMidBox36 ? ghostMidBox36.x - clipsV1Ghost36.x : -1;
+    const ghostMidWidth36 = ghostMidBox36 ? ghostMidBox36.width : -1;
+    await page.mouse.up();
+    await sleep(700);
+    const ghostAfter36 = await page.$(".drag-ghost");
+    const ghostBoxAfter36 = await (await page.$('[data-track-clip="2"]')).boundingBox();
+    const ghostClipsAfter36 = await (
+      await page.$('[data-lane="v1"] .track-lane-clips')
+    ).boundingBox();
+    const ghostGapAfter36 = ghostBoxAfter36.x - ghostClipsAfter36.x;
+    const ghostTotal36 = await page.$eval("#total-duration", (e) => e.textContent);
+    const ghostCounts36 = await page.$$eval("[data-lane]", (els) =>
+      els.map((e) => e.querySelectorAll("[data-track-clip]").length),
+    );
+    await page.click("#undo-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "5.5 秒",
+      { timeout: 5000 },
+    );
+    record(
+      "幽灵块位置精确：带转场标记的轨道上幽灵块左缘与松手后片段块左缘一致（390px）",
+      ghostMid36 !== null &&
+        Math.abs(ghostMidLeft36 - 390) < 3 &&
+        Math.abs(ghostMidWidth36 - 480) < 3 &&
+        ghostAfter36 === null &&
+        Math.abs(ghostGapAfter36 - 390) < 3 &&
+        Math.abs(ghostGapAfter36 - ghostMidLeft36) < 3 &&
+        ghostTotal36 === "17 秒" &&
+        ghostCounts36.join(",") === "3,0",
+      `拖动中 v1 行幽灵块左偏移 ${ghostMidLeft36.toFixed(1)}px（期望 390px）、宽 ${ghostMidWidth36.toFixed(1)}px（期望 480px），松手后片段块左缘 ${ghostGapAfter36.toFixed(1)}px、总时长 ${ghostTotal36}、每行片段数 ${ghostCounts36.join(",")}，幽灵块：${ghostAfter36 === null ? "已消失" : "还在"}，撤销后回到 5.5 秒`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});

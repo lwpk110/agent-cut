@@ -44,6 +44,14 @@ export const PROJECT_FORMAT_VERSION = 1;
  *  track 时都落到这条轨道（与后端 Rust `DEFAULT_TRACK_ID` 一致）。 */
 export const DEFAULT_TRACK_ID = "v1";
 
+/** 轨道上 1 秒 = 48px（轨道渲染与拖拽换算共用；与 main.ts、
+ *  style.css 的刻度一致）。 */
+export const PX_PER_SEC = 48;
+
+/** 转场标记在轨道上的固定宽度（px；与 style.css 的
+ *  `.transition-mark` 宽度一致）。标记不占时间，只占位置。 */
+export const TRANSITION_MARK_PX = 30;
+
 /** 轨道类型（与后端 Rust `TrackKind` 同步）：video 视频轨、
  *  audio 音频轨、title 标题轨。其他字符串解析时报错拒绝。 */
 export type TrackKind = "video" | "audio" | "title";
@@ -761,6 +769,70 @@ export function trackWindows(t: Timeline, trackId: string): ClipWindow[] {
 export function formatSecsShort(secs: number): string {
   if (!Number.isFinite(secs)) return String(secs);
   return `${formatSecsNum(secs)}s`;
+}
+
+/** 轨道上某片段块的左缘 x（px）：按 `renderTrack` 同规则走该
+ *  轨道的实际布局累加——片段块宽（时长 × 48px/s，最窄 24px）、
+ *  空白段（窗口开始 − 上一窗口结束）× 48px/s、每处转场标记 30px。
+ *  拖拽幽灵块用它定位：落点成功时在模拟出的落点后时间线上算，
+ *  幽灵块左缘与松手后片段块左缘一致（PUSH-109 前是 秒数 × 48
+ *  的近似，带转场的轨道上每过一个转场标记偏左 30px）。 */
+export function laneClipLeftX(t: Timeline, trackId: string, index: number): number {
+  const windows = new Map(trackWindows(t, trackId).map((w) => [w.index, w]));
+  const onTrack = t.clips
+    .map((_c, i) => i)
+    .filter((i) => (t.clips[i].track ?? DEFAULT_TRACK_ID) === trackId);
+  let x = 0;
+  let prevEndMs = 0;
+  for (let j = 0; j < onTrack.length; j++) {
+    const i = onTrack[j];
+    const c = t.clips[i];
+    const win = windows.get(i);
+    const startMs = win ? win.startMs : prevEndMs;
+    const endMs = win ? win.endMs : prevEndMs;
+    if (startMs > prevEndMs) x += ((startMs - prevEndMs) / 1000) * PX_PER_SEC;
+    if (i === index) return x;
+    x += Math.max(24, c.duration * PX_PER_SEC);
+    prevEndMs = Math.max(prevEndMs, endMs);
+    const next = onTrack[j + 1];
+    if (next === i + 1 && transitionAt(t, i)) x += TRANSITION_MARK_PX;
+  }
+  return x;
+}
+
+/** 轨道上某个时间点的 x（px）：按 `renderTrack` 同规则走该轨道
+ *  的实际布局——时间落在片段块内时按块内偏移算，落在空白段里时
+ *  按空白内的偏移算，落在转场重叠区时按先画的那片块内偏移算；
+ *  每处转场标记 30px 不占时间、只把后面的位置往右推。时间超过
+ *  轨尾时按最后一窗口结束后的偏移接着算；空轨上就是 秒数 × 48。
+ *  被拒绝的落点（红幽灵块）在指针所在行的当前布局里用它定位。 */
+export function laneTimeToX(t: Timeline, trackId: string, timeSecs: number): number {
+  const timeMs = Math.max(0, secsToMs(timeSecs));
+  const windows = new Map(trackWindows(t, trackId).map((w) => [w.index, w]));
+  const onTrack = t.clips
+    .map((_c, i) => i)
+    .filter((i) => (t.clips[i].track ?? DEFAULT_TRACK_ID) === trackId);
+  let x = 0;
+  let prevEndMs = 0;
+  for (let j = 0; j < onTrack.length; j++) {
+    const i = onTrack[j];
+    const c = t.clips[i];
+    const win = windows.get(i);
+    const startMs = win ? win.startMs : prevEndMs;
+    const endMs = win ? win.endMs : prevEndMs;
+    if (timeMs <= startMs) {
+      return x + (Math.max(0, timeMs - prevEndMs) / 1000) * PX_PER_SEC;
+    }
+    if (startMs > prevEndMs) x += ((startMs - prevEndMs) / 1000) * PX_PER_SEC;
+    if (timeMs <= endMs) {
+      return x + ((timeMs - startMs) / 1000) * PX_PER_SEC;
+    }
+    x += Math.max(24, c.duration * PX_PER_SEC);
+    prevEndMs = Math.max(prevEndMs, endMs);
+    const next = onTrack[j + 1];
+    if (next === i + 1 && transitionAt(t, i)) x += TRANSITION_MARK_PX;
+  }
+  return x + (Math.max(0, timeMs - prevEndMs) / 1000) * PX_PER_SEC;
 }
 
 /** “加到时间线”时新片段的时长（秒）。

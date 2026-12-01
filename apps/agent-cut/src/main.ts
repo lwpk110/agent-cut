@@ -114,7 +114,9 @@
 //     下时幽灵块会跳到能放下的同种轨道）；没有空轨、松手会新建一轨
 //     时幽灵块用点状边框、文案带“· 新轨道”；带转场等会被拒绝的落
 //     点幽灵块变红虚线框；4px 以内的点按、无操作落点、指针移出轨道
-//     行时不显示；松手或取消即移除，不进撤销栈。
+//     行时不显示；松手或取消即移除，不进撤销栈。幽灵块横坐标按轨
+//     道实际布局精确算（laneClipLeftX / laneTimeToX：片段块宽、空
+//     白段、每处转场标记 30px 都计入），左缘与松手后片段块左缘一致。
 // 24. 空白段底色（前端）：时间线信息区有颜色选择器，改后即时写
 //     timeline.gapColor（#RRGGBB，浏览器 color 输入恒合法）、触发
 //     重校验；点「恢复黑色」清掉 gapColor，缺省仍是黑色；保存时
@@ -157,6 +159,7 @@ import {
   DEFAULT_TRACK_ID,
   SAMPLE_TIMELINE,
   TRANSITION_TYPES,
+  PX_PER_SEC,
   addTransition,
   clipIdAt,
   clipIndexById,
@@ -169,6 +172,8 @@ import {
   isValidGapColor,
   isValidHexColor,
   isValidTransitionType,
+  laneClipLeftX,
+  laneTimeToX,
   mainTrackId,
   nextClipId,
   parseTimeline,
@@ -426,7 +431,8 @@ let pendingEditSnapshot: Timeline | null = null;
 let dragSnapshot: Timeline | null = null;
 
 // ---------- 时间轴拖拽 / 波形 / 预览播放 ----------
-const PX_PER_SEC = 48; // 轨道上 1 秒 = 48px
+// 轨道刻度 PX_PER_SEC 从 timeline.ts 导入（与 laneClipLeftX /
+// laneTimeToX 共用同一刻度）。
 let dragState: {
   index: number;
   startX: number;
@@ -2032,7 +2038,25 @@ function updateDragGhost(): void {
     : (sim.error ?? "该落点会被拒绝");
   ghost.classList.toggle("ghost-invalid", !sim.ok);
   ghost.classList.toggle("ghost-new-track", Boolean(sim.ok && sim.newTrack));
-  ghost.style.left = `${ghostStartSecs * PX_PER_SEC}px`;
+  // 幽灵块横坐标：落点在目标轨道渲染刻度上的精确位置——落点成功
+  // 时在模拟出的落点后时间线上按 laneClipLeftX 算（被拖片段已换
+  // 轨 / 改 start，幽灵块左缘与松手后片段块左缘一致）；没有空轨、
+  // 松手会新建一轨时新轨是空轨，时间直接按 48px/s 算；落点被拒绝
+  // 时在指针所在行的当前布局里按 laneTimeToX 算。三种都计入了转
+  // 场标记 30px 宽与空白段，PUSH-109 前的 秒数 × 48 近似在带转场
+  // 的轨道上每过一个标记偏左 30px。
+  let ghostLeftPx: number;
+  if (sim.ok && sim.newTrack) {
+    ghostLeftPx = ghostStartSecs * PX_PER_SEC;
+  } else if (sim.ok) {
+    const simTimeline = JSON.parse(JSON.stringify(timeline)) as Timeline;
+    simTimeline.clips[state.index].track = ghostLane;
+    simTimeline.clips[state.index].start = sim.start ?? null;
+    ghostLeftPx = laneClipLeftX(simTimeline, ghostLane, state.index);
+  } else {
+    ghostLeftPx = laneTimeToX(timeline, target, dropMs / 1000);
+  }
+  ghost.style.left = `${ghostLeftPx}px`;
   ghost.style.width = `${Math.max(24, clip.duration * PX_PER_SEC)}px`;
   if (ghost.parentElement !== laneClips) laneClips.appendChild(ghost);
 }
@@ -2061,8 +2085,9 @@ async function endMoveDrag(): Promise<void> {
     return;
   }
   // 落点 = 拖前窗口开始 + 横向位移（毫秒取整，不小于 0）；
-  // 纵向只定目标轨道。转场标记占 30px 宽，渲染上的时间刻度
-  // 本就有近似，落点按位移算，不按指针绝对 x 算。
+  // 纵向只定目标轨道。落点按位移算，不按指针绝对 x 算——转场标
+  // 记占 30px 宽只影响轨道上的渲染刻度（幽灵块按 laneClipLeftX /
+  // laneTimeToX 精确换算，见 updateDragGhost），不影响落点时间。
   const dropMs = dropMsOf(state);
   await placeClip(state.index, state.targetTrack, dropMs / 1000);
 }
