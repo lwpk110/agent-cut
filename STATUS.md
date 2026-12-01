@@ -1,9 +1,9 @@
 # agent-cut 本机验证状态
 
-## 当前状态（截至 PUSH-109，2026-12-01 20:26 CST）
+## 当前状态（截至 PUSH-110，2026-12-01 21:26 CST）
 
 - 项目：Rust 核心 + 无框架 TypeScript 前端 + Tauri 2 打包五端的 Agent
-  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，208 个提交
+  可用视频编辑器；仓库 https://github.com/lwpk110/agent-cut，211 个提交
   （本轮 3 个提交后：功能提交 + 清单同步提交 + 发版结论补充提交），
   默认分支 main，dev 预发布 `v0.1.0-dev` 覆盖重打。
 - 进度：P1-3 收尾 15 项全部落地（PUSH-78~86 的 9 项：叠加轨 xfade、
@@ -134,31 +134,43 @@
   落点后幽灵块左缘等于片段块左缘），e2e 新增第 36 项（拖到主轨
   7 秒处幽灵块 390px、松手后片段块左缘同样 390px），第 23 项 B
   期望值 288px 改 342px。
-- 门禁（本轮已重跑）：core 186/186、MCP 30 单元 + 1 stdio、Tauri
-  19/19（Rust 侧零改动重跑）；`cargo fmt` 通过；`cargo clippy
+  PUSH-110 歧义转场加载拒绝（修掉 PUSH-101 留下的已知限制）：手写
+  文件里某个片段 id 出现两次以上、且某条转场用 `left` / `right`
+  指了这个重复 id 时，加载在重命名之前就拒绝——core 新增
+  `TimelineError::AmbiguousTransitionClipId`（英文消息点名该 id、
+  请先改掉文件里的重复 id 再打开），`from_json` 里先调
+  `reject_ambiguous_transition_clip_ids()` 再 `assign_missing_clip_ids()`；
+  只带 `index` 的旧转场不参与检测、仍按 index 派生最终 id；只有
+  重复 id、无转场指它时仍按 PUSH-101 重命名加载（`validate` 仍有
+  意不拒绝单纯的重复 id）。前端 `parseTimeline` 同规则镜像（中文
+  错误，点名该 id），`main.ts` 的 `加载失败：<消息>` 路径零改动。
+  `docs/TIMELINE.md` 四处同步。core 测试新增
+  `ambiguous_transition_on_duplicate_clip_id_is_rejected`（歧义拒绝
+  + index 对照 + 无转场对照），前端断言第 56 项新增（同三层对照），
+  e2e 新增第 37 项（上传歧义文件提示加载失败并点名 `clip-0`、时间
+  线不被替换，改 index 后正常加载 8.5 秒）。
+- 门禁（本轮已重跑）：core 187/187、MCP 30 单元 + 1 stdio、Tauri
+  19/19；`cargo fmt` 通过；`cargo clippy
   --workspace --all-targets -- -D warnings` 干净；`npm run build`
-  通过；前端断言 55/55（新增第 55 项）、e2e 66/66（新增第 36 项，
-  第 23 项 B 期望值改写；第一次跑因行编辑误删一行在第 23 项 B 崩
-  掉，补行后重跑一次通过）。
-  环境修复：Tauri dev 包环境重启后第六次丢失——缓存里 148 个 .deb
+  通过；前端断言 56/56（新增第 56 项）、e2e 67/67（新增第 37 项，
+  一次通过；core 与前端断言第一版都把重命名期望写成 `clip-1`，
+  实际按最大后缀 + 1 规则是 `clip-3`，修正后一次通过）。
+  环境修复：Tauri dev 包环境重启后第七次丢失——缓存里 148 个 .deb
   用 `dpkg -i` 一次装回，8 个 -dev 包因 libzstd-dev 未满足留待配
-  置；libzstd-dev 缓存里没有、系统 os-intent 回放的 `apt-get
-  update`（自 12:26 起跑）至本轮仍未跑完，改从 partial 索引查到准
-  确版本 1.5.5+dfsg2-2build1 与源包名 libzstd，经 egress 代理从
-  azure.archive.ubuntu.com 直接下载 .deb，重打包放宽依赖
+  置；libzstd-dev 缓存里没有、`apt-get download` 因索引只在
+  partial 里而找不到包，改从 azure.archive.ubuntu.com 直接下载
+  1.5.5+dfsg2-2build1 的 .deb，重打包放宽依赖
   （`libzstd1 (>= 1.5.5)`）后装好，再 `dpkg --configure -a` 配好
-  8 个 -dev 包；旧 `libappindicator3-dev` 不在缓存里、其 .pc 仍
-  缺，Tauri 2 用的是 ayatana（已就绪），不影响。
-- 发版链已闭合：Release run 46649067269 completed SUCCESS（5 个 job 全
-  success，含 Build Android APK，约 15 分钟跑完）；CI run 46649002602
-  （5ba1642b）、46648976790（0c14bed8）均 completed SUCCESS；新 Release
-  id 464768425，15 个资产（含 arm64-debug APK + latest.json）。
+  8 个 -dev 包；重打包后的 .deb 已拷回缓存备下次用；旧
+  `libappindicator3-dev` 不在缓存里、其 .pc 仍缺，Tauri 2 用的是
+  ayatana（已就绪），不影响。
+- 发版链重打中（待核查，见 PUSH-110 清单“发版”一节）。
 - 下一步（按优先级）：① 等用户定自动换轨是否跳过主轨（只在明确拖到
   主轨行时才落主轨）；② Concat 计划 P0 六项已全部落地（P0-1 PUSH-54、
   P0-2 PUSH-55、P0-3 PUSH-56、P0-4 PUSH-99、P0-5 `edit_apply` 批量 +
   PUSH-95 紧凑摘要、P0-6 PUSH-63/64 APK 进发版），下一阶段 P1 等
   用户决定自动换轨后再排；③ 稳定 Clip id 三步全部闭合，无遗留项；拖拽幽灵块 30px 刻度
-  近似本轮修掉（PUSH-109）。
+  近似已修掉（PUSH-109）；PUSH-101 留下的歧义转场已知限制本轮修掉（PUSH-110）。
 - 卡点（待用户动手）：① 两条日志 blob 域名审批（2026-11-29 18:29 /
   21:27 CST）——点“始终允许”；② 本机 JVM 直连 TCP 的 `other_tcp`
   Deny → Ask，否则 APK 只能由 CI 编、本地编不了。
@@ -174,9 +186,9 @@
   过的文件（见 `docs/TIMELINE.md` 兼容承诺）；转场自 PUSH-101 起按
   片段 id 对认（见 `docs/TIMELINE.md`），旧版本读 PUSH-101 保存的
   文件会按 `left` / `right` 找不到 `index`、按数组位置理解转场——
-  不要用旧版本打开 PUSH-101 保存过的文件；手写文件同时“片段 id 重复”与“转场已用 `left` / `right` 指那个重
-  复 id”时，去重后转场静默改认第一个同 id 片段（见 PUSH-101 清单）；
-  id 唯一性不校验：手写文件里两个片段可以写同一个 id，`validate` 不拒绝（有意
+  不要用旧版本打开 PUSH-101 保存过的文件；转场用 `left` / `right`
+  指重复片段 id 的文件自 PUSH-110 起加载时拒绝（歧义，请先改掉文
+  件里的重复 id 再打开）；id 唯一性不校验：手写文件里两个片段可以写同一个 id，`validate` 不拒绝（有意
   不加；PUSH-101 定了加载时去重重命名规则，见 PUSH-101 清单）；id
   派生只发生在 `Timeline::from_json` 入口（本轮全
   部解析都走它），直接用 serde 反序列化 `Timeline` 会拿到空串 id，
