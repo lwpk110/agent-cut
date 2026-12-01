@@ -868,10 +868,21 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
 /// title has no card. With `subtitle_bg_color` set (PUSH-93),
 /// the `Default` style draws an opaque box behind the
 /// subtitle text (`BorderStyle=4`, `BackColour` = the color
-/// converted to `&H00BBGGRR`, `Outline=0`, `Shadow=0`); the
+/// converted to `&H00BBGGRR`, `Shadow=0`); the
 /// `Title` style never gets a box. `BorderStyle=4` (per-line
 /// box) is used instead of `3` because this machine's libass
 /// 0.17.1 draws no box at all for `3` (verified 2026-12-01).
+/// The box has 12px of padding per side (PUSH-112): libass
+/// expands a `BorderStyle=4` box by exactly `Outline` on
+/// every side, so the style sets `Outline=12` — about 19% of
+/// the 64pt font size, enough breathing room without a fat
+/// box (verified 2026-12-01: "字幕测试" at 64pt went from a
+/// 177x64 box at `Outline=0` to 201x88 at `Outline=12`, and a
+/// two-line subtitle's two boxes merge into one continuous
+/// block). `OutlineColour` is fully transparent (`&HFF000000`)
+/// so the 12px outline stroke around the glyphs themselves
+/// is invisible — the white text renders pixel-identically to
+/// `Outline=0` (same white-pixel count in the same test).
 /// With `subtitle_bg_opacity` set as well (PUSH-94), the
 /// box alpha byte follows the opacity: 100 is opaque (`00`,
 /// the PUSH-93 output), 50 is half (`80`), 0 is invisible
@@ -888,7 +899,7 @@ pub fn build_ass(timeline: &Timeline) -> String {
     // timeline, so it falls back to no box.
     let default_style = match &timeline.subtitle_bg_color {
         Some(hex) if is_valid_hex_color(hex) => format!(
-            "Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&H80000000,{},0,0,0,0,100,100,0,0,4,0,0,2,80,80,140,1",
+            "Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&HFF000000,{},0,0,0,0,100,100,0,0,4,12,0,2,80,80,140,1",
             ass_bgr_color_alpha(hex, timeline.subtitle_bg_opacity)
         ),
         _ => "Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&H80000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,80,80,140,1"
@@ -2222,14 +2233,18 @@ mod tests {
         // PUSH-93: with subtitle_bg_color set, the ASS
         // Default style draws an opaque box behind the
         // subtitle text (BorderStyle=4, BackColour = the
-        // color as &H00BBGGRR, Outline=0, Shadow=0); the
+        // color as &H00BBGGRR, Shadow=0); the
         // Title style is untouched, and without the color the
-        // Default line is exactly the old one.
+        // Default line is exactly the old one. PUSH-112: the
+        // box has 12px of padding per side via Outline=12
+        // (libass expands a BorderStyle=4 box by exactly
+        // Outline on every side), with a fully transparent
+        // OutlineColour so the glyph outline stays invisible.
         let mut t = sample();
         t.subtitle_bg_color = Some("#ff0000".into());
         let ass = build_ass(&t);
         assert!(
-            ass.contains("Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&H80000000,&H000000FF,0,0,0,0,100,100,0,0,4,0,0,2,80,80,140,1"),
+            ass.contains("Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&HFF000000,&H000000FF,0,0,0,0,100,100,0,0,4,12,0,2,80,80,140,1"),
             "boxed Default style: {ass}"
         );
         assert!(
@@ -2244,7 +2259,7 @@ mod tests {
         t.subtitle_bg_color = Some("#1a2b3c".into());
         let ass = build_ass(&t);
         assert!(
-            ass.contains("&H003C2B1A,0,0,0,0,100,100,0,0,4,0,0,2,80,80,140,1"),
+            ass.contains("&H003C2B1A,0,0,0,0,100,100,0,0,4,12,0,2,80,80,140,1"),
             "BGR conversion: {ass}"
         );
         t.subtitle_bg_color = None;
@@ -2255,6 +2270,36 @@ mod tests {
         );
         assert_eq!(ass_bgr_color_alpha("#ff0000", None), "&H000000FF");
         assert_eq!(ass_bgr_color_alpha("red", None), "&H80000000");
+    }
+
+    #[test]
+    fn subtitle_bg_box_has_padding() {
+        // PUSH-112: the box gets 12px of padding per side
+        // via Outline=12 — libass expands a BorderStyle=4
+        // box by exactly Outline on every side (verified
+        // 2026-12-01 against libass 0.17.1 with the ffmpeg
+        // ass filter: "字幕测试" at 64pt, box 177x64 at
+        // Outline=0 -> 201x88 at Outline=12). OutlineColour
+        // is fully transparent (&HFF000000) so the 12px
+        // stroke around the glyphs is invisible and the
+        // text renders exactly as with Outline=0. Field
+        // order: Name, Fontname, Fontsize, PrimaryColour,
+        // SecondaryColour, OutlineColour, BackColour, Bold,
+        // Italic, Underline, StrikeOut, ScaleX, ScaleY,
+        // Spacing, Angle, BorderStyle, Outline, Shadow, ...
+        let mut t = sample();
+        t.subtitle_bg_color = Some("#ff0000".into());
+        let ass = build_ass(&t);
+        let line = ass
+            .lines()
+            .find(|l| l.starts_with("Style: Default,"))
+            .expect("Default style line");
+        let f: Vec<&str> = line.split(',').collect();
+        assert_eq!(f.len(), 23, "style fields: {line}");
+        assert_eq!(f[5], "&HFF000000", "OutlineColour transparent: {line}");
+        assert_eq!(f[15], "4", "BorderStyle=4: {line}");
+        assert_eq!(f[16], "12", "Outline=12 is the padding: {line}");
+        assert_eq!(f[17], "0", "Shadow=0: {line}");
     }
 
     #[test]
@@ -2270,19 +2315,19 @@ mod tests {
         t.subtitle_bg_opacity = Some(100);
         let ass = build_ass(&t);
         assert!(
-            ass.contains("Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&H80000000,&H000000FF,0,0,0,0,100,100,0,0,4,0,0,2,80,80,140,1"),
+            ass.contains("Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&HFF000000,&H000000FF,0,0,0,0,100,100,0,0,4,12,0,2,80,80,140,1"),
             "100% opaque: {ass}"
         );
         t.subtitle_bg_opacity = Some(50);
         let ass = build_ass(&t);
         assert!(
-            ass.contains("&H800000FF,0,0,0,0,100,100,0,0,4,0,0,2,80,80,140,1"),
+            ass.contains("&H800000FF,0,0,0,0,100,100,0,0,4,12,0,2,80,80,140,1"),
             "50% alpha 80: {ass}"
         );
         t.subtitle_bg_opacity = Some(0);
         let ass = build_ass(&t);
         assert!(
-            ass.contains("&HFF0000FF,0,0,0,0,100,100,0,0,4,0,0,2,80,80,140,1"),
+            ass.contains("&HFF0000FF,0,0,0,0,100,100,0,0,4,12,0,2,80,80,140,1"),
             "0% alpha FF: {ass}"
         );
         // A second color converts the same way: #1a2b3c
@@ -2291,7 +2336,7 @@ mod tests {
         t.subtitle_bg_opacity = Some(50);
         let ass = build_ass(&t);
         assert!(
-            ass.contains("&H803C2B1A,0,0,0,0,100,100,0,0,4,0,0,2,80,80,140,1"),
+            ass.contains("&H803C2B1A,0,0,0,0,100,100,0,0,4,12,0,2,80,80,140,1"),
             "BGR + alpha: {ass}"
         );
         // No color: opacity is stored but the style line

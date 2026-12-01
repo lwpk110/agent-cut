@@ -626,7 +626,8 @@ export interface Timeline {
   titleCardColor?: string;
   /** 字幕轨底色（PUSH-93）：`#RRGGBB`，缺省（旧文件）为字幕
    *  无底框——字幕直接烧在画面上；设了才给字幕文字加一张同色
-   *  不透明底框（ASS `Default` 样式 `BorderStyle=4`）。与后端
+   *  不透明底框（ASS `Default` 样式 `BorderStyle=4`，每边 12px
+   *  内边距，PUSH-112）。与后端
    *  Timeline.subtitle_bg_color 同名字段 `subtitle_bg_color`
    *  对应。 */
   subtitleBgColor?: string;

@@ -121,7 +121,11 @@ pub struct Timeline {
     /// (ASS `Default` style, `BorderStyle=1`, semi-transparent
     /// `BackColour`). When set, the `Default` style gets an
     /// opaque box behind the subtitle text (`BorderStyle=4`,
-    /// `BackColour` = the color, `Outline=0`, `Shadow=0`),
+    /// `BackColour` = the color, `Shadow=0`), with 12px of
+    /// padding per side via `Outline=12` (PUSH-112: libass
+    /// expands a `BorderStyle=4` box by exactly `Outline` on
+    /// every side; `OutlineColour` is fully transparent so
+    /// the glyph outline itself stays invisible),
     /// same `#RRGGBB` mechanism as `gap_color` /
     /// `title_card_color`. `BorderStyle=4` (per-line box) is
     /// used instead of `3`: this machine's libass 0.17.1

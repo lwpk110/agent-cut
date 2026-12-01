@@ -1221,6 +1221,75 @@ mod tests {
     }
 
     #[test]
+    fn renders_subtitle_box_with_padding() {
+        // PUSH-112: same 2 s blue picture + 12-char subtitle
+        // + "#ff0000" box as the PUSH-93 box test, now with
+        // Outline=12 padding. The box is 12px taller on each
+        // side (measured 2026-12-01 with the ffmpeg ass
+        // filter on the exact style line: y 1716..1779 at
+        // Outline=0 -> 1704..1791 at Outline=12), so the
+        // 12px band just above the old box top (y 1704..1716)
+        // is red, while the 12px band just above the padded
+        // box (y 1692..1704) stays blue. Thresholds are the
+        // PUSH-93 ones (red V > 125 / U < 220; blue
+        // V < 118 / U > 228). Measured 2026-12-01: padding
+        // band YUV 59.9 / 169.4 / 171.5 (red), above band
+        // 41 / 240 / 110 (blue). Skipped where ffmpeg is
+        // unavailable.
+        if !tool_available("ffmpeg") || !tool_available("ffprobe") {
+            return;
+        }
+        let dir = test_dir("subtitle-bg-padding-render");
+        let blue = make_color_png(&dir, "blue.png", "blue");
+        let base = Timeline {
+            project_version: PROJECT_FORMAT_VERSION,
+            gap_color: None,
+            title_card_color: None,
+            subtitle_bg_color: Some("#ff0000".into()),
+            subtitle_bg_opacity: None,
+            title: "subtitle-bg-padding".into(),
+            aspect: Aspect::Portrait,
+            fps: 30,
+            tracks: vec![Track::main()],
+            clips: vec![Clip {
+                id: "clip-15".into(),
+                src: blue.to_string_lossy().into_owned(),
+                duration: Tick::from_seconds(2.0),
+                track: DEFAULT_TRACK_ID.into(),
+                start: None,
+                caption: None,
+                extra: Default::default(),
+            }],
+            transitions: vec![],
+            bgm: None,
+            subtitles: vec![Subtitle {
+                start: Tick::ZERO,
+                end: Tick::from_seconds(2.0),
+                text: "青溪县城雪夜长街望不尽".into(),
+            }],
+            extra: Default::default(),
+        };
+        let out = dir.join("subtitle-bg-padding.mp4");
+        let result = render(&base, &out, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        // Top padding band: red.
+        let pad = Some("crop=iw:12:0:1704");
+        let (y, u, v) = frame_yuv_averages_filtered(&out, 30, pad);
+        assert!(
+            v > 125.0 && u < 220.0,
+            "top padding band should be red (YUV {y:.0} {u:.0} {v:.0})"
+        );
+        // Just above the padded box: blue picture.
+        let above = Some("crop=iw:12:0:1692");
+        let (y, u, v) = frame_yuv_averages_filtered(&out, 30, above);
+        assert!(
+            v < 118.0 && u > 228.0,
+            "above the padded box should be blue (YUV {y:.0} {u:.0} {v:.0})"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn renders_overlay_transition_xfade() {
         // Real end-to-end proof that an overlay-track
         // transition renders: main track red 2 s, overlay
