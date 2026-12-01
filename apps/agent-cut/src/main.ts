@@ -186,7 +186,9 @@ import {
   transitionAt,
   transitionBetween,
   transitionBoundary,
+  validateClipDuration,
   validateLocally,
+  validateSubtitleRange,
   validateTransitionDuration,
 } from "./timeline";
 import type {
@@ -890,13 +892,17 @@ function renderTransitions(): void {
   refreshTransitionDurationHints();
 }
 
-/** 给一个转场时长输入框写即时校验提示（PUSH-103）：非法时红框
- *  + `aria-invalid` + 同行 `.field-hint` 里写原因，合法时清空。 */
+/** 给一个行内时长输入框写即时校验提示（PUSH-103，转场时长；
+ *  PUSH-105 起片段时长与字幕起止共用）：非法时红框 +
+ *  `aria-invalid` + 同行 `.field-hint` 里写原因，合法时清空。
+ *  提示位在最近的 `.sub-row` 里（转场行 / 字幕行）或最近的
+ *  `<tr>` 里（片段表行）。 */
 function setDurationHint(input: HTMLInputElement, err: string | null): void {
   input.classList.toggle("invalid", err !== null);
   if (err !== null) input.setAttribute("aria-invalid", "true");
   else input.removeAttribute("aria-invalid");
-  const hint = input.closest(".sub-row")?.querySelector(".field-hint");
+  const scope = input.closest(".sub-row") ?? input.closest("tr");
+  const hint = scope?.querySelector(".field-hint");
   if (hint) hint.textContent = err ?? "";
 }
 
@@ -955,6 +961,81 @@ function findInvalidChangedTransitionDuration(before: Timeline, after: Timeline)
     if (err) return err;
   }
   return null;
+}
+
+/** 找出本次行内编辑里被改成非法的片段时长（PUSH-105）：逐条比对
+ *  改前 / 改后片段，时长变了且新值 ≤ 0 时返回中文原因，否则 null。
+ *  调用方（`commitPendingEdit`）据此在失焦时直接回滚、不发命令
+ *  ——与 PUSH-103 的转场时长失焦回滚同一模式。 */
+function findInvalidChangedClipDuration(before: Timeline, after: Timeline): string | null {
+  if (before.clips.length !== after.clips.length) return null;
+  for (let i = 0; i < after.clips.length; i++) {
+    if (before.clips[i].duration === after.clips[i].duration) continue;
+    const err = validateClipDuration(after.clips[i].duration);
+    if (err) return `片段 ${i + 1}：${err}`;
+  }
+  return null;
+}
+
+/** 找出本次行内编辑里被改成非法的字幕起止（PUSH-105）：逐条比对
+ *  改前 / 改后字幕，起止变了且新值不满足“开始 ≥ 0、开始 < 结束、
+ *  结束 ≤ 总时长”时返回中文原因，否则 null。调用方
+ *  （`commitPendingEdit`）据此在失焦时直接回滚、不发命令。 */
+function findInvalidChangedSubtitleRange(before: Timeline, after: Timeline): string | null {
+  if (before.subtitles.length !== after.subtitles.length) return null;
+  const total = totalDuration(after);
+  for (let i = 0; i < after.subtitles.length; i++) {
+    const prev = before.subtitles[i];
+    const next = after.subtitles[i];
+    if (prev.start === next.start && prev.end === next.end) continue;
+    const err = validateSubtitleRange(next.start, next.end, total);
+    if (err) return `字幕 ${i + 1}：${err}`;
+  }
+  return null;
+}
+
+/** 刷新片段时长输入框的即时校验提示（PUSH-105）：逐行按当前
+ *  输入值算（时长须 > 0），非法时红框 + `aria-invalid` + 同行
+ *  `.field-hint` 写原因，合法时清空。只改提示位与红框，不重建
+ *  输入行、不动焦点。 */
+function refreshClipDurationHints(): void {
+  if (!timeline) return;
+  const body = document.getElementById("clip-rows");
+  if (!body) return;
+  body.querySelectorAll<HTMLInputElement>('input[data-field="duration"]').forEach((input) => {
+    setDurationHint(input, validateClipDuration(Number(input.value)));
+  });
+}
+
+/** 刷新字幕起止输入框的即时校验提示（PUSH-105）：逐行按当前
+ *  输入值算（开始 ≥ 0、开始 < 结束、结束 ≤ 总时长），非法时两
+ *  个输入框都红框 + `aria-invalid` + 行内 `.field-hint` 写原因，
+ *  合法时清空。输入框里的值以 DOM 为准（正在打的字还没写进时间
+ *  线也能判），非数字时回落到时间线里的值、不误报。只改提示位
+ *  与红框，不重建输入行、不动焦点。 */
+function refreshSubtitleRangeHints(): void {
+  if (!timeline) return;
+  const tl = timeline;
+  const box = document.getElementById("subtitle-rows");
+  if (!box) return;
+  const total = totalDuration(tl);
+  box.querySelectorAll<HTMLElement>(".sub-row").forEach((row) => {
+    const startInput = row.querySelector<HTMLInputElement>('input[data-field="start"]');
+    const endInput = row.querySelector<HTMLInputElement>('input[data-field="end"]');
+    if (!startInput || !endInput) return;
+    const idx = Number(startInput.dataset.sub);
+    const sub = tl.subtitles[idx];
+    if (!sub) return;
+    const start = Number.isFinite(Number(startInput.value))
+      ? Number(startInput.value)
+      : sub.start;
+    const end = Number.isFinite(Number(endInput.value)) ? Number(endInput.value) : sub.end;
+    const err = validateSubtitleRange(start, end, total);
+    setDurationHint(startInput, err);
+    endInput.classList.toggle("invalid", err !== null);
+    if (err !== null) endInput.setAttribute("aria-invalid", "true");
+    else endInput.removeAttribute("aria-invalid");
+  });
 }
 
 function updateTotal(): void {
@@ -1280,6 +1361,21 @@ async function commitPendingEdit(): Promise<void> {
     applySnapshot(before);
     return;
   }
+  // PUSH-105：行内改的片段时长 / 字幕起止若非法，失焦时不提交、
+  // 直接恢复改前值并提示——与上面转场时长的失焦回滚同一模式
+  // （不发命令；浏览器预览与 Tauri 接管都走这里）。
+  const badClipDuration = findInvalidChangedClipDuration(before, timeline);
+  if (badClipDuration) {
+    showEditRejection(badClipDuration);
+    applySnapshot(before);
+    return;
+  }
+  const badSubtitleRange = findInvalidChangedSubtitleRange(before, timeline);
+  if (badSubtitleRange) {
+    showEditRejection(badSubtitleRange);
+    applySnapshot(before);
+    return;
+  }
   const commands = diffTimelineCommands(before, timeline);
   if (!coreHistoryReady) {
     pushUndoSnapshot(before);
@@ -1316,7 +1412,7 @@ function renderClips(): void {
         <td>${i + 1}</td>
         <td><span class="src" title="${esc(c.src)}">${esc(fileNameOf(c.src))}</span></td>
         <td><input type="number" min="0.1" step="0.001" value="${formatSecsNum(c.duration)}"
-             data-clip="${i}" data-field="duration" aria-label="片段 ${i + 1} 时长" /></td>
+             data-clip="${i}" data-field="duration" aria-label="片段 ${i + 1} 时长" /> <span class="field-hint"></span></td>
         <td><select data-clip-track="${i}" aria-label="片段 ${i + 1} 轨道">${trackOptions(c.track ?? DEFAULT_TRACK_ID)}</select></td>
         <td><input type="text" value="${esc(c.caption ?? "")}"
              data-clip="${i}" data-field="caption" placeholder="无字幕"
@@ -1325,6 +1421,9 @@ function renderClips(): void {
       </tr>`,
     )
     .join("");
+  // 重建后按当前输入值刷一次即时校验提示（PUSH-105）：已填非法值
+  // 的行一出现就有红框 + 提示，不用等下一次输入。
+  refreshClipDurationHints();
 }
 
 /** 片段行“轨道”下拉框的选项：每条轨道一项；片段落在未知轨道
@@ -1363,6 +1462,7 @@ function renderSubtitles(): void {
           data-sub="${i}" data-field="start" aria-label="字幕 ${i + 1} 开始时间" /> —
         <input type="number" min="0" step="0.001" value="${formatSecsNum(s.end)}"
           data-sub="${i}" data-field="end" aria-label="字幕 ${i + 1} 结束时间" />
+        <span class="field-hint"></span>
         <input type="text" value="${esc(s.text)}"
           data-sub="${i}" data-field="text" placeholder="字幕文本"
           aria-label="字幕 ${i + 1} 文本" />
@@ -1370,6 +1470,9 @@ function renderSubtitles(): void {
       </div>`,
     )
     .join("");
+  // 重建后按当前输入值刷一次即时校验提示（PUSH-105）：已填非法值
+  // 的行一出现就有红框 + 提示，不用等下一次输入。
+  refreshSubtitleRangeHints();
 }
 
 // ---------- 背景音乐选择（音乐库） ----------
@@ -3510,6 +3613,8 @@ function wireEvents(): void {
       if (Number.isFinite(v)) timeline.clips[idx].duration = v;
       updateTotal();
       renderTrack();
+      // PUSH-105：改时长时即时校验提示（> 0），非法就红框 + 行内原因。
+      refreshClipDurationHints();
     } else if (field === "caption") {
       timeline.clips[idx].caption = input.value;
     }
@@ -3703,6 +3808,9 @@ function wireEvents(): void {
     if (field === "start" || field === "end") {
       const v = Number(input.value);
       if (Number.isFinite(v)) timeline.subtitles[idx][field] = v;
+      // PUSH-105：改起止时即时校验提示（开始 ≥ 0、开始 < 结束、
+      // 结束 ≤ 总时长），非法就红框 + 行内原因。
+      refreshSubtitleRangeHints();
     } else if (field === "text") {
       timeline.subtitles[idx].text = input.value;
     }

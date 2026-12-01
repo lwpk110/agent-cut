@@ -144,6 +144,13 @@
 //     0.5 秒后按钮恢复、点添加回到 10.5 秒；把第 2 个片段下移
 //     成 [a, c, b, d]，首行休眠时长输 99 秒即时提示，失焦后恢
 //     复 0.5 秒并提示被拒绝、总时长仍 12 秒（放在最后）。
+// 33. 片段时长与字幕起止即时校验（PUSH-105）：重载示例时间线；
+//     片段 1 时长输 0 即时红框 + 行内提示“片段时长必须大于 0”，
+//     改回 3 秒后提示清空；再输 0 后失焦不提交、恢复 3 秒并提示
+//     被拒绝、总时长仍 10.5 秒；字幕 1 开始输 5 秒（结束 3 秒）
+//     即时提示开始须小于结束、两框都红框，改回 0 秒后提示清空；
+//     字幕 4 结束输 12 秒即时提示不能超出总时长（10.5 秒），失焦
+//     后恢复 10.5 秒并提示被拒绝、总时长仍 10.5 秒（放在最后）。
 //
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
@@ -2302,6 +2309,163 @@ async function main() {
         dormantRolledBack32.hint === "" &&
         totalAfterDormantBlur32 === "12 秒",
       `休眠行 ${dormantRows32.length} 行；非法时提示“${dormantBadState32.hint}”；失焦后值回到 ${dormantRolledBack32.value}，总时长 ${totalAfterDormantBlur32}`,
+    );
+
+    // 33. 片段时长与字幕起止即时校验（PUSH-105）：重载示例时间线
+    //     （4 片各 3 秒、总时长 10.5 秒、字幕 0–3 / 3–6 / 6–9 /
+    //     9–10.5）。片段 1 时长输 0 即时红框 + 行内提示，改回 3 秒
+    //     后提示清空；再输 0 后失焦不提交、恢复 3 秒并提示被拒绝。
+    //     字幕 1 开始输 5 秒（结束 3 秒）即时提示开始须小于结束、
+    //     两框都红框，改回 0 秒后提示清空；字幕 4 结束输 12 秒即
+    //     时提示不能超出总时长（10.5 秒），失焦后恢复 10.5 秒并
+    //     提示被拒绝、总时长仍 10.5 秒。
+    const clipHintState33 = (selector) =>
+      page.$eval(selector, (input) => {
+        const hint = input.closest("tr")?.querySelector(".field-hint");
+        return {
+          value: input.value,
+          invalid: input.classList.contains("invalid"),
+          ariaInvalid: input.getAttribute("aria-invalid"),
+          hint: hint?.textContent ?? "",
+        };
+      });
+    const subHintState33 = (selector) =>
+      page.$eval(selector, (input) => {
+        const row = input.closest(".sub-row");
+        const hint = row?.querySelector(".field-hint");
+        const startInput = row?.querySelector('input[data-field="start"]');
+        const endInput = row?.querySelector('input[data-field="end"]');
+        return {
+          value: input.value,
+          invalid: input.classList.contains("invalid"),
+          ariaInvalid: input.getAttribute("aria-invalid"),
+          startInvalid: startInput?.classList.contains("invalid") ?? false,
+          endInvalid: endInput?.classList.contains("invalid") ?? false,
+          hint: hint?.textContent ?? "",
+        };
+      });
+    const clipHintHasRule33 = (sel) =>
+      document
+        .querySelector(sel)
+        ?.closest("tr")
+        ?.querySelector(".field-hint")
+        ?.textContent?.includes("片段时长必须大于 0");
+    const subHintHas33 = (sel, text) =>
+      document
+        .querySelector(sel)
+        ?.closest(".sub-row")
+        ?.querySelector(".field-hint")
+        ?.textContent?.includes(text);
+
+    await page.click("#sample-btn");
+    await page.waitForFunction(
+      () => document.querySelector("#total-duration")?.textContent === "10.5 秒",
+      { timeout: 5000 },
+    );
+    // A. 片段时长即时提示：片段 1 输 0 → 红框 + 行内提示；改回 3 秒 → 提示清空。
+    const clipDur33 = 'input[data-clip="0"][data-field="duration"]';
+    const clipDurEl33 = await page.$(clipDur33);
+    await clipDurEl33.scrollIntoView();
+    await page.click(clipDur33);
+    await setDurationInput32(clipDur33, "0");
+    await page.waitForFunction(clipHintHasRule33, { timeout: 5000 }, clipDur33);
+    const clipBad33 = await clipHintState33(clipDur33);
+    await setDurationInput32(clipDur33, "3");
+    await page.waitForFunction(
+      (sel) =>
+        document.querySelector(sel)?.closest("tr")?.querySelector(".field-hint")
+          ?.textContent === "" && !document.querySelector(sel)?.classList.contains("invalid"),
+      { timeout: 5000 },
+      clipDur33,
+    );
+    const clipOk33 = await clipHintState33(clipDur33);
+    record(
+      "片段时长即时校验：片段 1 输 0 即时红框 + 提示，改回 3 秒后提示清空",
+      clipBad33.invalid &&
+        clipBad33.ariaInvalid === "true" &&
+        clipBad33.hint === "片段时长必须大于 0" &&
+        clipOk33.hint === "" &&
+        !clipOk33.invalid &&
+        clipOk33.ariaInvalid === null,
+      `非法时红框 ${clipBad33.invalid}、aria-invalid ${clipBad33.ariaInvalid}、提示“${clipBad33.hint}”；合法时提示“${clipOk33.hint}”、红框 ${clipOk33.invalid}`,
+    );
+    // B. 片段时长失焦回滚：再输 0 后失焦，不提交、恢复 3 秒并提示被拒绝，总时长仍 10.5 秒。
+    await setDurationInput32(clipDur33, "0");
+    await blurDurationInput32(clipDur33);
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#load-msg")?.textContent?.includes("操作被拒绝") &&
+        document.querySelector('input[data-clip="0"][data-field="duration"]')?.value === "3",
+      { timeout: 5000 },
+    );
+    const loadMsgAfterClipBlur33 = await page.$eval("#load-msg", (e) => e.textContent);
+    const totalAfterClipBlur33 = await page.$eval("#total-duration", (e) => e.textContent);
+    const clipRolledBack33 = await clipHintState33(clipDur33);
+    record(
+      "片段时长即时校验：片段 1 非法值失焦后不提交、恢复 3 秒并提示被拒绝",
+      loadMsgAfterClipBlur33.includes("操作被拒绝") &&
+        loadMsgAfterClipBlur33.includes("片段 1") &&
+        clipRolledBack33.value === "3" &&
+        clipRolledBack33.hint === "" &&
+        totalAfterClipBlur33 === "10.5 秒",
+      `提示“${loadMsgAfterClipBlur33}”，输入值回到 ${clipRolledBack33.value}，总时长 ${totalAfterClipBlur33}`,
+    );
+    // C. 字幕起止即时提示：字幕 1 开始输 5 秒（结束 3 秒）→ 两框红框 + 行内提示；改回 0 秒 → 提示清空。
+    const subStart33 = 'input[data-sub="0"][data-field="start"]';
+    const subStartEl33 = await page.$(subStart33);
+    await subStartEl33.scrollIntoView();
+    await page.click(subStart33);
+    await setDurationInput32(subStart33, "5");
+    await page.waitForFunction(subHintHas33, { timeout: 5000 }, subStart33, "必须小于结束时间");
+    const subBad33 = await subHintState33(subStart33);
+    await setDurationInput32(subStart33, "0");
+    await page.waitForFunction(
+      (sel) =>
+        document.querySelector(sel)?.closest(".sub-row")?.querySelector(".field-hint")
+          ?.textContent === "" && !document.querySelector(sel)?.classList.contains("invalid"),
+      { timeout: 5000 },
+      subStart33,
+    );
+    const subOk33 = await subHintState33(subStart33);
+    record(
+      "字幕起止即时校验：字幕 1 开始输 5 秒即时红框 + 提示，改回 0 秒后提示清空",
+      subBad33.invalid &&
+        subBad33.startInvalid &&
+        subBad33.endInvalid &&
+        subBad33.hint.includes("必须小于结束时间") &&
+        subBad33.hint.includes("5 秒") &&
+        subOk33.hint === "" &&
+        !subOk33.invalid,
+      `非法时提示“${subBad33.hint}”、开始框红框 ${subBad33.startInvalid}、结束框红框 ${subBad33.endInvalid}；合法时提示“${subOk33.hint}”`,
+    );
+    // D. 字幕结束失焦回滚：字幕 4 结束输 12 秒（总时长 10.5 秒）→ 即时提示，失焦后恢复 10.5 秒并提示被拒绝、总时长仍 10.5 秒。
+    const subEnd33 = 'input[data-sub="3"][data-field="end"]';
+    const subEndEl33 = await page.$(subEnd33);
+    await subEndEl33.scrollIntoView();
+    await page.click(subEnd33);
+    await setDurationInput32(subEnd33, "12");
+    await page.waitForFunction(subHintHas33, { timeout: 5000 }, subEnd33, "不能超出总时长");
+    const subEndBad33 = await subHintState33(subEnd33);
+    await blurDurationInput32(subEnd33);
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#load-msg")?.textContent?.includes("操作被拒绝") &&
+        document.querySelector('input[data-sub="3"][data-field="end"]')?.value === "10.5",
+      { timeout: 5000 },
+    );
+    const loadMsgAfterSubBlur33 = await page.$eval("#load-msg", (e) => e.textContent);
+    const totalAfterSubBlur33 = await page.$eval("#total-duration", (e) => e.textContent);
+    const subEndRolledBack33 = await subHintState33(subEnd33);
+    record(
+      "字幕起止即时校验：字幕 4 结束输 12 秒即时提示，失焦后恢复 10.5 秒并提示被拒绝、总时长仍 10.5 秒",
+      subEndBad33.hint.includes("不能超出总时长") &&
+        subEndBad33.hint.includes("10.5 秒") &&
+        loadMsgAfterSubBlur33.includes("操作被拒绝") &&
+        loadMsgAfterSubBlur33.includes("字幕 4") &&
+        subEndRolledBack33.value === "10.5" &&
+        subEndRolledBack33.hint === "" &&
+        totalAfterSubBlur33 === "10.5 秒",
+      `非法时提示“${subEndBad33.hint}”；失焦后提示“${loadMsgAfterSubBlur33}”、值回到 ${subEndRolledBack33.value}，总时长 ${totalAfterSubBlur33}`,
     );
   } finally {
     if (browser) await browser.close().catch(() => {});

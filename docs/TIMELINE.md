@@ -224,6 +224,15 @@
   `validateTransitionDuration`（与后端 `validate` 的时长规则同源，
   `addTransition` / `setTransitionDurationByIds` 也共用它）；真正
   提交仍走后端 `validate` / 本地镜像，后端规则不动。
+- 片段时长与字幕起止即时校验（PUSH-105）：与转场时长同一模式
+  ——片段表时长输入框（时长须 > 0；后端没有上限，60 秒只是前端
+  微调 / 拖拽的上限）与字幕行起止输入框（开始 ≥ 0、开始 < 结束、
+  结束 ≤ 总时长，原因带具体秒数）输入时立即校验，非法时红框 +
+  `aria-invalid` + 行内 `.field-hint` 写中文原因（字幕行起止两框
+  同时标红）；非法值失焦时不提交、恢复改前值并提示。校验逻辑是
+  `timeline.ts` 的纯函数 `validateClipDuration` /
+  `validateSubtitleRange`（与后端 `validate` 的片段时长 / 字幕规
+  则同源）；真正提交仍走后端 `validate` / 本地镜像，后端规则不动。
 - 同一标题轨上相邻两张标题卡先链后 xfade（PUSH-81）；纯文字标题卡
   打断卡片链。
 

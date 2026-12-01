@@ -346,6 +346,43 @@ export function validateTransitionDuration(
   return null;
 }
 
+/** 片段时长即时校验（PUSH-105，后端 `validate` 时长规则的前端
+ *  镜像）：duration 必须 > 0；非法时返回中文原因，合法返回 null。
+ *  后端对片段时长没有上限（60 秒只是前端微调 / 拖拽的上限），
+ *  所以即时规则也只有 > 0 这一条，与 `validateLocally` 一致。
+ *  只服务前端即时提示与失焦回滚；真正提交仍走后端 validate /
+ *  本地镜像。 */
+export function validateClipDuration(duration: number): string | null {
+  if (!Number.isFinite(duration) || duration <= 0) {
+    return "片段时长必须大于 0";
+  }
+  return null;
+}
+
+/** 字幕起止即时校验（PUSH-105，后端 `validate` 字幕规则的前端
+ *  镜像）：start 须 ≥ 0、start < end、end ≤ 总时长；非法时返回
+ *  具体中文原因（带起止与总时长的秒数），合法返回 null。只服务
+ *  前端即时提示与失焦回滚；真正提交仍走后端 validate / 本地镜像。 */
+export function validateSubtitleRange(
+  start: number,
+  end: number,
+  total: number,
+): string | null {
+  if (!Number.isFinite(start) || !Number.isFinite(end)) {
+    return "字幕起止时间必须是数字";
+  }
+  if (start < 0) {
+    return "字幕开始时间不能为负";
+  }
+  if (start >= end) {
+    return `字幕开始时间（${formatSecsNum(start)} 秒）必须小于结束时间（${formatSecsNum(end)} 秒）`;
+  }
+  if (end > total) {
+    return `字幕结束时间（${formatSecsNum(end)} 秒）不能超出总时长（${formatSecs(total)}）`;
+  }
+  return null;
+}
+
 /** 在边界 `index` 上加一条转场（PUSH-98，后端 `AddTransition`
  *  的前端镜像，只服务 Tauri 不可用的本地降级）：合法时写入并
  *  返回 null；非法时不改时间线、返回中文原因。合法条件：边界

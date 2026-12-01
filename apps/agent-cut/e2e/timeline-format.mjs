@@ -93,6 +93,14 @@
 //     片算（与 addTransition / setTransitionDurationByIds 同规则）。
 //     行内提示、按钮禁用与失焦回滚是 main.ts 的 DOM 行为，见
 //     e2e/interaction.mjs 第 32 项。
+// 51. 片段时长与字幕起止即时校验（PUSH-105）：纯函数
+//     validateClipDuration——合法（> 0）返回 null，0 / 负数 /
+//     非数字返回“片段时长必须大于 0”（后端对片段时长没有上限，
+//     60 秒只是前端微调 / 拖拽的上限）；纯函数
+//     validateSubtitleRange——合法（开始 ≥ 0、开始 < 结束、
+//     结束 ≤ 总时长）返回 null，否则返回带具体秒数的中文原因。
+//     行内提示与失焦回滚是 main.ts 的 DOM 行为，见
+//     e2e/interaction.mjs 第 33 项。
 
 import assert from "node:assert/strict";
 import {
@@ -122,7 +130,9 @@ import {
   totalDuration,
   trackWindows,
   transitionBoundary,
+  validateClipDuration,
   validateLocally,
+  validateSubtitleRange,
   validateTransitionDuration,
 } from "../src/timeline.ts";
 
@@ -1412,4 +1422,55 @@ check("转场时长即时校验：合法返回 null，非法与未知 id 返回�
   assert.match(setTransitionDurationByIds(t, "clip-1", "clip-2", 0), /大于 0/);
 });
 
-console.log(`\n${passed}/50 timeline-format assertions passed`);
+check("片段时长与字幕起止即时校验：合法返回 null，非法返回带具体秒数的中文原因", () => {
+  // validateClipDuration：只有 > 0 一条规则（后端没有上限，
+  // 60 秒只是前端微调 / 拖拽的上限，大于 60 也合法）。
+  assert.equal(validateClipDuration(3), null);
+  assert.equal(validateClipDuration(0.001), null);
+  assert.equal(validateClipDuration(61), null);
+  assert.equal(validateClipDuration(0), "片段时长必须大于 0");
+  assert.equal(validateClipDuration(-1), "片段时长必须大于 0");
+  assert.equal(validateClipDuration(Number.NaN), "片段时长必须大于 0");
+  // validateSubtitleRange：总时长 10.5 秒。合法的起止返回 null；
+  // 开始为负、开始 ≥ 结束、结束超出总时长时各有具体原因。
+  assert.equal(validateSubtitleRange(0, 3, 10.5), null);
+  assert.equal(validateSubtitleRange(9, 10.5, 10.5), null);
+  assert.equal(validateSubtitleRange(-0.5, 3, 10.5), "字幕开始时间不能为负");
+  assert.equal(
+    validateSubtitleRange(5, 3, 10.5),
+    "字幕开始时间（5 秒）必须小于结束时间（3 秒）",
+  );
+  assert.equal(
+    validateSubtitleRange(3, 3, 10.5),
+    "字幕开始时间（3 秒）必须小于结束时间（3 秒）",
+  );
+  assert.equal(
+    validateSubtitleRange(9, 12, 10.5),
+    "字幕结束时间（12 秒）不能超出总时长（10.5 秒）",
+  );
+  assert.equal(validateSubtitleRange(Number.NaN, 3, 10.5), "字幕起止时间必须是数字");
+  // 与 validateLocally 同规则：上面三条非法起止在整条时间线
+  // 校验里同样报错，合法起止同样通过。
+  const bad = parseTimeline({
+    title: "subtitle-range",
+    aspect: "9:16",
+    fps: 30,
+    clips: [{ src: "a.webp", duration: 10.5 }],
+    transitions: [],
+    bgm: null,
+    subtitles: [{ start: 9, end: 12, text: "越界" }],
+  });
+  assert.match(validateLocally(bad).errors.join(" "), /字幕 1 的时间范围无效/);
+  const good = parseTimeline({
+    title: "subtitle-range",
+    aspect: "9:16",
+    fps: 30,
+    clips: [{ src: "a.webp", duration: 10.5 }],
+    transitions: [],
+    bgm: null,
+    subtitles: [{ start: 9, end: 10.5, text: "正好到头" }],
+  });
+  assert.equal(validateLocally(good).ok, true);
+});
+
+console.log(`\n${passed}/51 timeline-format assertions passed`);
