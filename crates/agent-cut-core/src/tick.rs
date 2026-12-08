@@ -111,6 +111,12 @@ impl Tick {
     }
 }
 
+impl Default for Tick {
+    fn default() -> Self {
+        Tick::ZERO
+    }
+}
+
 impl std::iter::Sum for Tick {
     fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
         iter.fold(Tick::ZERO, |acc, t| acc + t)
@@ -124,6 +130,10 @@ impl std::iter::Sum for Tick {
 pub mod tick_seconds {
     use super::Tick;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn is_zero(tick: &Tick) -> bool {
+        tick.is_zero()
+    }
 
     pub fn serialize<S: Serializer>(tick: &Tick, serializer: S) -> Result<S::Ok, S::Error> {
         tick.to_seconds().serialize(serializer)
@@ -162,6 +172,31 @@ pub mod tick_seconds_opt {
                 serde::de::Error::custom(format!("时间秒数必须有限且在可表示范围内，得到 {secs}"))
             }),
             None => Ok(None),
+        }
+    }
+}
+
+/// Same as [`tick_seconds`], but missing or `null` deserializes as
+/// [`Tick::ZERO`] (used by optional offset fields like `Clip::in_point`).
+pub mod tick_seconds_default_zero {
+    use super::Tick;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn is_zero(tick: &Tick) -> bool {
+        tick.is_zero()
+    }
+
+    pub fn serialize<S: Serializer>(tick: &Tick, serializer: S) -> Result<S::Ok, S::Error> {
+        tick.to_seconds().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Tick, D::Error> {
+        let secs: Option<f64> = Option::deserialize(deserializer)?;
+        match secs {
+            Some(secs) => Tick::try_from_seconds(secs).ok_or_else(|| {
+                serde::de::Error::custom(format!("时间秒数必须有限且在可表示范围内，得到 {secs}"))
+            }),
+            None => Ok(Tick::ZERO),
         }
     }
 }
@@ -363,6 +398,51 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&Holder { start: None }).unwrap(),
             r#"{"start":null}"#
+        );
+    }
+
+    #[test]
+    fn tick_seconds_default_zero_handles_missing_null_and_value() {
+        #[derive(Serialize, Deserialize, PartialEq, Debug)]
+        struct Holder {
+            #[serde(
+                default,
+                with = "super::tick_seconds_default_zero",
+                skip_serializing_if = "super::tick_seconds_default_zero::is_zero"
+            )]
+            in_point: Tick,
+        }
+        assert_eq!(
+            serde_json::from_str::<Holder>(r#"{}"#).unwrap(),
+            Holder {
+                in_point: Tick::ZERO
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Holder>(r#"{"in_point": null}"#).unwrap(),
+            Holder {
+                in_point: Tick::ZERO
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Holder>(r#"{"in_point": 2.5}"#).unwrap(),
+            Holder {
+                in_point: Tick::from_seconds(2.5)
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&Holder {
+                in_point: Tick::ZERO
+            })
+            .unwrap(),
+            r#"{}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Holder {
+                in_point: Tick::from_seconds(2.5)
+            })
+            .unwrap(),
+            r#"{"in_point":2.5}"#
         );
     }
 }

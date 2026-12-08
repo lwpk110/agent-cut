@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::tick::{tick_seconds, tick_seconds_opt, Tick};
+use crate::tick::{tick_seconds, tick_seconds_default_zero, tick_seconds_opt, Tick};
 
 /// Project file format version, written as `"agent-cut-project": 1`
 /// at the top of timeline.json. Old files without the field are
@@ -332,6 +332,116 @@ fn default_clip_track() -> String {
     DEFAULT_TRACK_ID.into()
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Vertical placement of a title-track caption in ASS:
+/// `"top"` (`Alignment=8`), `"center"` (`Alignment=5`, default),
+/// or `"bottom"` (`Alignment=2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TitlePosition {
+    Top,
+    #[default]
+    Center,
+    Bottom,
+}
+
+impl TitlePosition {
+    /// ASS v4+ `Alignment` numpad code (`8` top-centre, `5` middle-centre,
+    /// `2` bottom-centre).
+    pub fn ass_alignment(self) -> u8 {
+        match self {
+            TitlePosition::Top => 8,
+            TitlePosition::Center => 5,
+            TitlePosition::Bottom => 2,
+        }
+    }
+
+    /// Default vertical margin (PlayResY pixels) so top/bottom title text
+    /// sits cleanly inside safe viewing bounds (e.g. for 1080×1920 portrait:
+    /// top 230px, center 0px, bottom 288px).
+    pub fn default_margin_v(self, height: u32) -> u32 {
+        match self {
+            TitlePosition::Top => (height as f64 * 0.12).round() as u32,
+            TitlePosition::Center => 0,
+            TitlePosition::Bottom => (height as f64 * 0.15).round() as u32,
+        }
+    }
+}
+
+/// Optional styling for a title-track caption (`Clip::title_style`).
+/// All fields are optional and backward compatible; omitted fields fall
+/// back to the built-in `Title` style (96 pt, white text, semi-transparent
+/// black 2 px outline, middle-centre).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TitleStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<TitlePosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<u32>,
+    #[serde(
+        default,
+        alias = "outline_width",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub outline: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin_v: Option<u32>,
+}
+
+impl TitleStyle {
+    /// True when every field is `None`.
+    pub fn is_empty(&self) -> bool {
+        self.position.is_none()
+            && self.font_size.is_none()
+            && self.outline.is_none()
+            && self.color.is_none()
+            && self.outline_color.is_none()
+            && self.margin_v.is_none()
+    }
+
+    /// True when rendering with the stock `Title` ASS style produces the
+    /// exact same look (all fields absent or default centre with no overrides).
+    pub fn is_default_look(&self) -> bool {
+        matches!(self.position, None | Some(TitlePosition::Center))
+            && self.font_size.is_none()
+            && self.outline.is_none()
+            && self.color.is_none()
+            && self.outline_color.is_none()
+            && self.margin_v.is_none()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(0) = self.font_size {
+            return Err("font_size must be > 0".into());
+        }
+        if let Some(outline) = self.outline {
+            if !outline.is_finite() || outline < 0.0 {
+                return Err(format!("outline must be finite and >= 0, got {outline}"));
+            }
+        }
+        if let Some(color) = &self.color {
+            if !is_valid_hex_color(color) {
+                return Err(format!("color \"{color}\" must be a #RRGGBB hex color"));
+            }
+        }
+        if let Some(outline_color) = &self.outline_color {
+            if !is_valid_hex_color(outline_color) {
+                return Err(format!(
+                    "outline_color \"{outline_color}\" must be a #RRGGBB hex color"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Clip {
     pub src: String,
@@ -358,8 +468,31 @@ pub struct Clip {
         skip_serializing_if = "Option::is_none"
     )]
     pub start: Option<Tick>,
+    /// Source in-point offset as integer [`Tick`]s (decimal
+    /// seconds on the wire). Defaults to `0` (start of source)
+    /// and is omitted from timeline.json when `0`. Must be >= 0.
+    /// Ignored for still-image inputs.
+    #[serde(
+        default,
+        with = "tick_seconds_default_zero",
+        skip_serializing_if = "tick_seconds_default_zero::is_zero"
+    )]
+    pub in_point: Tick,
+    /// Per-clip audio volume multiplier. `None` defaults to `1.0`.
+    /// Must be finite and >= 0.0 (`0.0` mutes the clip's audio).
+    /// Omitted from timeline.json when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f64>,
+    /// Mute this clip's audio when `true`. Defaults to `false`
+    /// and is omitted from timeline.json when `false`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub muted: bool,
     #[serde(default)]
     pub caption: Option<String>,
+    /// Optional title-track text styling (position, font size,
+    /// outline, colors, vertical margin). Omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_style: Option<TitleStyle>,
     /// Stable clip id (PUSH-100, step 1 of the stable-clip-id
     /// plan): every clip has one. Old files without `id` get
     /// `clip-{n}` derived from the clip's position on load (see
@@ -375,6 +508,36 @@ pub struct Clip {
     /// Unknown clip fields, kept verbatim and written back on save.
     #[serde(flatten, default)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Default for Clip {
+    fn default() -> Self {
+        Self {
+            src: String::new(),
+            duration: Tick::ZERO,
+            track: default_clip_track(),
+            start: None,
+            in_point: Tick::ZERO,
+            volume: None,
+            muted: false,
+            caption: None,
+            title_style: None,
+            id: String::new(),
+            extra: Default::default(),
+        }
+    }
+}
+
+impl Clip {
+    /// Effective linear volume multiplier (`0.0` when `muted` is true,
+    /// otherwise `volume.unwrap_or(1.0)`).
+    pub fn effective_volume(&self) -> f64 {
+        if self.muted {
+            0.0
+        } else {
+            self.volume.unwrap_or(1.0)
+        }
+    }
 }
 
 /// A transition joins two clips (PUSH-101: keyed by the
@@ -580,6 +743,12 @@ pub enum TimelineError {
     EmptyClips,
     #[error("clip {0} has non-positive duration {1}")]
     BadClipDuration(usize, Tick),
+    #[error("clip {0} has negative in_point {1}")]
+    BadClipInPoint(usize, Tick),
+    #[error("clip {0} volume {1} must be finite and >= 0")]
+    BadClipVolume(usize, f64),
+    #[error("clip {0} has invalid title_style: {1}")]
+    InvalidTitleStyle(usize, String),
     #[error("clip {0} has empty src")]
     EmptyClipSrc(usize),
     #[error("transition {0} → {1} duration {2} must be > 0 and shorter than neighbouring clips")]
@@ -727,6 +896,19 @@ impl Timeline {
             }
             if !c.duration.is_positive() {
                 return Err(TimelineError::BadClipDuration(i, c.duration));
+            }
+            if c.in_point < Tick::ZERO {
+                return Err(TimelineError::BadClipInPoint(i, c.in_point));
+            }
+            if let Some(vol) = c.volume {
+                if !vol.is_finite() || vol < 0.0 {
+                    return Err(TimelineError::BadClipVolume(i, vol));
+                }
+            }
+            if let Some(style) = &c.title_style {
+                style
+                    .validate()
+                    .map_err(|msg| TimelineError::InvalidTitleStyle(i, msg))?;
             }
             if !self.tracks.iter().any(|t| t.id == c.track) {
                 return Err(TimelineError::UnknownClipTrack(i, c.track.clone()));
@@ -1602,7 +1784,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-2".into(),
@@ -1611,7 +1793,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![Transition {
@@ -1822,7 +2004,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-4".into(),
@@ -1831,7 +2013,7 @@ mod tests {
                     track: "v2".into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![],
@@ -1871,7 +2053,7 @@ mod tests {
                     track: "v2".into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-6".into(),
@@ -1880,7 +2062,7 @@ mod tests {
                     track: "v2".into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-7".into(),
@@ -1889,7 +2071,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![Transition {
@@ -1975,7 +2157,7 @@ mod tests {
             track: DEFAULT_TRACK_ID.into(),
             start: Some(Tick::from_seconds(6.0)),
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         t.validate().unwrap();
         assert_eq!(t.total_duration(), Tick::from_seconds(8.0));
@@ -2185,7 +2367,7 @@ mod tests {
             track: "v2".into(),
             start: Some(Tick::from_seconds(5.0)),
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         t.validate().unwrap();
         assert_eq!(
@@ -2216,7 +2398,7 @@ mod tests {
             track: "v2".into(),
             start: Some(Tick::from_seconds(1.0)),
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         assert!(matches!(
             t.validate(),
@@ -2264,7 +2446,7 @@ mod tests {
                 track: "v2".into(),
                 start: start.map(Tick::from_seconds),
                 caption: None,
-                extra: Default::default(),
+                ..Default::default()
             });
         }
         t.validate().unwrap();
@@ -2695,5 +2877,157 @@ mod tests {
         assert_eq!(t.clips[0].id, "clip-0");
         assert_eq!(t.clips[1].id, "clip-3");
         assert_eq!(t.clips[2].id, "clip-2");
+    }
+
+    #[test]
+    fn clip_audio_in_point_and_title_style_roundtrip_and_backward_compat() {
+        // Old JSON without the new fields loads with defaults and
+        // serializes without emitting default noise.
+        let legacy = r#"{
+            "title": "legacy",
+            "aspect": "9:16",
+            "fps": 30,
+            "clips": [{"src": "a.mp4", "duration": 3}]
+        }"#;
+        let t = Timeline::from_json(legacy).unwrap();
+        assert_eq!(t.clips[0].in_point, Tick::ZERO);
+        assert_eq!(t.clips[0].volume, None);
+        assert!(!t.clips[0].muted);
+        assert_eq!(t.clips[0].effective_volume(), 1.0);
+        assert_eq!(t.clips[0].title_style, None);
+        let clip_json = serde_json::to_string(&t.clips[0]).unwrap();
+        assert!(!clip_json.contains("in_point"), "{clip_json}");
+        assert!(!clip_json.contains("volume"), "{clip_json}");
+        assert!(!clip_json.contains("muted"), "{clip_json}");
+        assert!(!clip_json.contains("title_style"), "{clip_json}");
+
+        // Full new fields round-trip cleanly, including outline_width alias.
+        let rich = r##"{
+            "title": "ep1",
+            "aspect": "9:16",
+            "fps": 30,
+            "tracks": [
+                {"id": "v1", "kind": "video", "name": "V1"},
+                {"id": "t1", "kind": "title", "name": "花字"}
+            ],
+            "clips": [
+                {
+                    "src": "shot1.mp4",
+                    "duration": 2.5,
+                    "in_point": 1.25,
+                    "volume": 0.25,
+                    "muted": false
+                },
+                {
+                    "src": "shot2.mp4",
+                    "duration": 3.0,
+                    "muted": true
+                },
+                {
+                    "src": "",
+                    "duration": 2.5,
+                    "track": "t1",
+                    "start": 0,
+                    "caption": "萧惊鸿 · 第一集",
+                    "title_style": {
+                        "position": "top",
+                        "font_size": 76,
+                        "outline_width": 4,
+                        "color": "#FFF6D6",
+                        "outline_color": "#1A120B",
+                        "margin_v": 220
+                    }
+                }
+            ]
+        }"##;
+        let t2 = Timeline::from_json(rich).unwrap();
+        assert_eq!(t2.clips[0].in_point, Tick::from_seconds(1.25));
+        assert_eq!(t2.clips[0].volume, Some(0.25));
+        assert!((t2.clips[0].effective_volume() - 0.25).abs() < 1e-9);
+        assert!(t2.clips[1].muted);
+        assert_eq!(t2.clips[1].effective_volume(), 0.0);
+        let style = t2.clips[2].title_style.as_ref().unwrap();
+        assert_eq!(style.position, Some(TitlePosition::Top));
+        assert_eq!(style.font_size, Some(76));
+        assert_eq!(style.outline, Some(4.0));
+        assert_eq!(style.color.as_deref(), Some("#FFF6D6"));
+        assert_eq!(style.outline_color.as_deref(), Some("#1A120B"));
+        assert_eq!(style.margin_v, Some(220));
+        let out = serde_json::to_string(&t2).unwrap();
+        let reloaded = Timeline::from_json(&out).unwrap();
+        assert_eq!(reloaded.clips[0].in_point, Tick::from_seconds(1.25));
+        assert_eq!(reloaded.clips[2].title_style, t2.clips[2].title_style);
+    }
+
+    #[test]
+    fn validates_clip_volume_in_point_and_title_style() {
+        let base_json = r#"{
+            "title": "x", "aspect": "9:16", "fps": 30,
+            "clips": [{"src": "a.mp4", "duration": 3}]
+        }"#;
+        let base = Timeline::from_json(base_json).unwrap();
+
+        // Negative, NaN, Inf volumes rejected; 0.0 and >1.0 (gain boost) accepted.
+        for bad_vol in [-0.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut t = base.clone();
+            t.clips[0].volume = Some(bad_vol);
+            assert!(matches!(
+                t.validate(),
+                Err(TimelineError::BadClipVolume(0, _))
+            ));
+        }
+        for ok_vol in [0.0, 0.25, 1.0, 1.5] {
+            let mut t = base.clone();
+            t.clips[0].volume = Some(ok_vol);
+            assert!(t.validate().is_ok(), "volume {ok_vol} should be valid");
+        }
+
+        // Negative in_point rejected.
+        let mut t = base.clone();
+        t.clips[0].in_point = Tick::from_seconds(-0.5);
+        assert!(matches!(
+            t.validate(),
+            Err(TimelineError::BadClipInPoint(0, _))
+        ));
+
+        // Invalid title styles rejected.
+        let bad_styles = [
+            TitleStyle {
+                font_size: Some(0),
+                ..Default::default()
+            },
+            TitleStyle {
+                outline: Some(-1.0),
+                ..Default::default()
+            },
+            TitleStyle {
+                outline: Some(f64::NAN),
+                ..Default::default()
+            },
+            TitleStyle {
+                color: Some("red".into()),
+                ..Default::default()
+            },
+            TitleStyle {
+                outline_color: Some("#12345".into()),
+                ..Default::default()
+            },
+        ];
+        for style in bad_styles {
+            let mut t = base.clone();
+            t.clips[0].title_style = Some(style);
+            assert!(matches!(
+                t.validate(),
+                Err(TimelineError::InvalidTitleStyle(0, _))
+            ));
+        }
+
+        // TitlePosition alignment and safe margins.
+        assert_eq!(TitlePosition::Top.ass_alignment(), 8);
+        assert_eq!(TitlePosition::Center.ass_alignment(), 5);
+        assert_eq!(TitlePosition::Bottom.ass_alignment(), 2);
+        assert_eq!(TitlePosition::Top.default_margin_v(1920), 230);
+        assert_eq!(TitlePosition::Center.default_margin_v(1920), 0);
+        assert_eq!(TitlePosition::Bottom.default_margin_v(1920), 288);
     }
 }

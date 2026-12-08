@@ -1,5 +1,95 @@
+use std::collections::HashMap;
+
+use crate::media::MediaKind;
 use crate::tick::Tick;
-use crate::timeline::{is_valid_hex_color, Clip, Timeline, TimelineError, TrackKind};
+use crate::timeline::{
+    is_valid_hex_color, Clip, Timeline, TimelineError, TitlePosition, TrackKind,
+};
+
+/// Optional external facts passed into [`plan_ffmpeg_with_options`],
+/// such as per-file audio stream availability detected via `ffprobe`.
+///
+/// Any `src` path absent from `has_audio_by_src` falls back to extension
+/// heuristics (video/audio files are assumed to carry an audio stream;
+/// image files and empty `src` are assumed to have none).
+#[derive(Debug, Clone, Default)]
+pub struct RenderPlanOptions {
+    pub has_audio_by_src: HashMap<String, bool>,
+}
+
+/// True for still-image extensions fed to ffmpeg with `-loop 1 -t <dur>`
+/// (no audio stream, no `in_point` offset).
+pub(crate) fn is_still_image_src(src: &str) -> bool {
+    let lower = src.to_ascii_lowercase();
+    lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp")
+}
+
+/// True for any image extension (including `.gif`), which has no audio
+/// stream and does not advance `in_point` on split.
+pub(crate) fn is_image_src(src: &str) -> bool {
+    is_still_image_src(src) || MediaKind::from_path(src) == MediaKind::Image
+}
+
+fn clip_has_usable_audio(clip: &Clip, track_muted: bool, options: &RenderPlanOptions) -> bool {
+    if track_muted || clip.muted || clip.src.trim().is_empty() {
+        return false;
+    }
+    if clip.effective_volume() <= 0.0 {
+        return false;
+    }
+    if is_image_src(&clip.src) {
+        return false;
+    }
+    options
+        .has_audio_by_src
+        .get(&clip.src)
+        .copied()
+        .unwrap_or(true)
+}
+
+fn volume_filter_suffix(clip: &Clip) -> String {
+    let vol = clip.effective_volume();
+    if (vol - 1.0).abs() > 1e-9 {
+        format!(",volume={vol}")
+    } else {
+        String::new()
+    }
+}
+
+fn video_trim_expr(clip: &Clip, dur: Tick) -> String {
+    if is_still_image_src(&clip.src) {
+        format!("trim=0:{}", dur.to_seconds())
+    } else {
+        format!(
+            "trim=start={}:duration={}",
+            clip.in_point.to_seconds(),
+            dur.to_seconds()
+        )
+    }
+}
+
+fn audio_trim_expr(clip: &Clip, dur: Tick, force_start_duration: bool) -> String {
+    if force_start_duration || clip.in_point.is_positive() {
+        format!(
+            "atrim=start={}:duration={}",
+            clip.in_point.to_seconds(),
+            dur.to_seconds()
+        )
+    } else {
+        format!("atrim=0:{}", dur.to_seconds())
+    }
+}
+
+fn silence_filter(dur: Tick, label: &str) -> String {
+    format!(
+        "anullsrc=r=48000:cl=stereo,atrim=0:{dur},asetpts=PTS-STARTPTS[{label}]",
+        dur = dur.to_seconds(),
+        label = label,
+    )
+}
 
 /// Pure ffmpeg command-line planner.
 ///
@@ -166,6 +256,16 @@ pub(crate) fn needs_ass(timeline: &Timeline) -> bool {
 }
 
 pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, TimelineError> {
+    plan_ffmpeg_with_options(timeline, output, &RenderPlanOptions::default())
+}
+
+/// Same as [`plan_ffmpeg`], accepting probed per-file metadata (such as
+/// whether each video input actually carries an audio stream).
+pub fn plan_ffmpeg_with_options(
+    timeline: &Timeline,
+    output: &str,
+    options: &RenderPlanOptions,
+) -> Result<Vec<String>, TimelineError> {
     timeline.validate()?;
     let (w, h) = timeline.aspect.size();
     let fps = timeline.fps;
@@ -239,11 +339,7 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
         {
             continue;
         }
-        let lower = clip.src.to_ascii_lowercase();
-        let is_image = lower.ends_with(".png")
-            || lower.ends_with(".jpg")
-            || lower.ends_with(".jpeg")
-            || lower.ends_with(".webp");
+        let is_image = is_still_image_src(&clip.src);
         if is_image {
             cmd.push("-loop".to_string());
             cmd.push("1".to_string());
@@ -260,9 +356,12 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
     }
     // Audio-track clips follow the video inputs, in clip
     // order, each as a plain `-i <src>` (no -loop/-t: an
-    // audio clip is exactly its own file).
+    // audio clip is exactly its own file). Muted or zero-volume
+    // audio clips (or files probed without audio) need no input.
     for (gi, clip) in timeline.clips.iter().enumerate() {
-        if clip_kinds[gi] != TrackKind::Audio || clip_muted[gi] {
+        if clip_kinds[gi] != TrackKind::Audio
+            || !clip_has_usable_audio(clip, clip_muted[gi], options)
+        {
             continue;
         }
         cmd.push("-i".to_string());
@@ -271,6 +370,8 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
         next_input += 1;
     }
     if let Some(bgm) = &timeline.bgm {
+        cmd.push("-stream_loop".to_string());
+        cmd.push("-1".to_string());
         cmd.push("-i".to_string());
         cmd.push(bgm.src.clone());
     }
@@ -289,13 +390,14 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
     let mut filters: Vec<String> = Vec::new();
     for &(gi, clip) in &main_clips {
         let inp = input_index[gi].expect("main-track clip is a video input");
+        let vtrim = video_trim_expr(clip, clip.duration);
         filters.push(format!(
-            "[{inp}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps={fps},format=yuv420p,trim=0:{dur},setpts=PTS-STARTPTS[v{gi}]",
+            "[{inp}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,format=yuv420p,{vtrim},setpts=PTS-STARTPTS,fps={fps}[v{gi}]",
             inp = inp,
             w = w,
             h = h,
+            vtrim = vtrim,
             fps = fps,
-            dur = clip.duration.to_seconds(),
             gi = gi,
         ));
     }
@@ -470,12 +572,13 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
                 } else {
                     clip.duration
                 };
+                let vtrim = video_trim_expr(clip, dur);
                 filters.push(format!(
-                    "[{inp}:v]scale={pip_w}:-2,setsar=1,fps={fps},format=yuva420p,trim=0:{dur},setpts=PTS-STARTPTS[ov{gi}]",
+                    "[{inp}:v]scale={pip_w}:-2,setsar=1,format=yuva420p,{vtrim},setpts=PTS-STARTPTS,fps={fps}[ov{gi}]",
                     inp = inp,
                     pip_w = pip_w,
+                    vtrim = vtrim,
                     fps = fps,
-                    dur = dur.to_seconds(),
                     gi = gi,
                 ));
             }
@@ -626,13 +729,14 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
                 timeline.clips[gi].duration
             };
             let scaled = format!("tc{gi}");
+            let vtrim = video_trim_expr(&timeline.clips[gi], dur);
             filters.push(format!(
-                "[{inp}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps={fps},format=yuva420p,trim=0:{dur},setpts=PTS-STARTPTS[{scaled}]",
+                "[{inp}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,format=yuva420p,{vtrim},setpts=PTS-STARTPTS,fps={fps}[{scaled}]",
                 inp = inp,
                 w = w,
                 h = h,
+                vtrim = vtrim,
                 fps = fps,
-                dur = dur.to_seconds(),
                 scaled = scaled,
             ));
         }
@@ -692,6 +796,166 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
         last_v = "vsub".to_string();
     }
 
+    // Audio mix assembly:
+    // 1. Main video track's own audio (when the main track is not
+    //    muted and at least one clip has usable audio). Segments
+    //    without audio (blank gaps, images, muted/zero-volume clips,
+    //    or probed silent videos) emit exact-duration `anullsrc`
+    //    silence and join with `acrossfade` (where video uses `xfade`)
+    //    or `concat=n=2:v=0:a=1` (hard cuts / gaps) so A/V stays in
+    //    lockstep.
+    // 2. Non-muted overlay video tracks' own audio (chained like
+    //    audio tracks, with `anullsrc` fallback for silent members).
+    // 3. External `TrackKind::Audio` tracks.
+    // 4. BGM (auto-looped with `-stream_loop -1`, trimmed to total).
+    let mut audio_labels: Vec<String> = Vec::new();
+    let main_track_muted = timeline
+        .tracks
+        .iter()
+        .find(|t| t.id == main_id)
+        .map(|t| t.muted)
+        .unwrap_or(false);
+    let main_has_audio = !main_track_muted
+        && main_clips
+            .iter()
+            .any(|&(_, clip)| clip_has_usable_audio(clip, false, options));
+    if main_has_audio {
+        for (seg_idx, (_, seg_dur, seg_gi)) in segments.iter().enumerate() {
+            let label = format!("ma{seg_idx}");
+            match seg_gi {
+                Some(gi) if clip_has_usable_audio(&timeline.clips[*gi], false, options) => {
+                    let clip = &timeline.clips[*gi];
+                    let inp = input_index[*gi].expect("main-track clip is a video input");
+                    let atrim = audio_trim_expr(clip, *seg_dur, true);
+                    let vol = volume_filter_suffix(clip);
+                    filters.push(format!(
+                        "[{inp}:a]aformat=sample_rates=48000:channel_layouts=stereo,{atrim},asetpts=PTS-STARTPTS{vol}[{label}]",
+                    ));
+                }
+                _ => {
+                    filters.push(silence_filter(*seg_dur, &label));
+                }
+            }
+        }
+        let mut cur_a = "ma0".to_string();
+        for (n, win) in segments.windows(2).enumerate() {
+            let (_, _, prev_gi) = &win[0];
+            let (_, _, next_gi) = &win[1];
+            let next_a = format!("ma{}", n + 1);
+            let joined = match (prev_gi, next_gi) {
+                (Some(p), Some(q)) => *q == *p + 1 && timeline.transition_at(*p).is_some(),
+                _ => false,
+            };
+            if joined {
+                let p = prev_gi.unwrap();
+                let t = timeline
+                    .transition_at(p)
+                    .expect("joined pair has a transition");
+                let d = t.duration.min(Tick::SECOND);
+                let nxt = format!("max{p}");
+                filters.push(format!(
+                    "[{cur_a}][{next_a}]acrossfade=d={d}[{nxt}]",
+                    d = d.to_seconds(),
+                ));
+                cur_a = nxt;
+            } else {
+                let nxt = format!("mac{n}");
+                filters.push(format!("[{cur_a}][{next_a}]concat=n=2:v=0:a=1[{nxt}]"));
+                cur_a = nxt;
+            }
+        }
+        audio_labels.push(cur_a);
+    }
+
+    // Overlay video tracks' audio (non-muted video tracks other than main).
+    for track in &timeline.tracks {
+        if track.kind != TrackKind::Video || track.id == main_id || track.muted {
+            continue;
+        }
+        let track_clips = timeline.clips_on_track(&track.id);
+        let mut track_time = Tick::ZERO;
+        let mut i = 0usize;
+        while i < track_clips.len() {
+            let mut chain: Vec<(usize, &Clip)> = vec![track_clips[i]];
+            let mut chain_span = track_clips[i].1.duration;
+            while i + 1 < track_clips.len() {
+                let (prev_gi, _) = track_clips[i];
+                let (next_gi, next) = track_clips[i + 1];
+                let joined = next_gi == prev_gi + 1 && timeline.transition_at(prev_gi).is_some();
+                if !joined {
+                    break;
+                }
+                let d = timeline
+                    .transition_at(prev_gi)
+                    .expect("joined pair has a transition")
+                    .duration
+                    .min(Tick::SECOND);
+                chain.push(track_clips[i + 1]);
+                chain_span += next.duration - d;
+                i += 1;
+            }
+            let start = chain[0].1.start.unwrap_or(track_time);
+            track_time = start + chain_span;
+            i += 1;
+            if start >= total {
+                continue;
+            }
+            if !chain
+                .iter()
+                .any(|&(_, clip)| clip_has_usable_audio(clip, false, options))
+            {
+                continue;
+            }
+            let end = (start + chain_span).min(total);
+            let shown = end - start;
+            for &(gi, clip) in &chain {
+                let dur = if chain.len() == 1 {
+                    shown
+                } else {
+                    clip.duration
+                };
+                let label = format!("ova{gi}");
+                if clip_has_usable_audio(clip, false, options) {
+                    let inp = input_index[gi].expect("overlay clip is a video input");
+                    let atrim = audio_trim_expr(clip, dur, true);
+                    let vol = volume_filter_suffix(clip);
+                    filters.push(format!(
+                        "[{inp}:a]aformat=sample_rates=48000:channel_layouts=stereo,{atrim},asetpts=PTS-STARTPTS{vol}[{label}]",
+                    ));
+                } else {
+                    filters.push(silence_filter(dur, &label));
+                }
+            }
+            let mut cur = format!("ova{}", chain[0].0);
+            for win in chain.windows(2) {
+                let (prev_gi, _) = win[0];
+                let (next_gi, _) = win[1];
+                let t = timeline
+                    .transition_at(prev_gi)
+                    .expect("joined pair has a transition");
+                let d = t.duration.min(Tick::SECOND);
+                let nxt = format!("ovax{prev_gi}");
+                filters.push(format!(
+                    "[{cur}][ova{next_gi}]acrossfade=d={d}[{nxt}]",
+                    d = d.to_seconds(),
+                ));
+                cur = nxt;
+            }
+            if chain.len() > 1 {
+                let trimmed = format!("ovat{}", chain[0].0);
+                filters.push(format!(
+                    "[{cur}]atrim=0:{shown},asetpts=PTS-STARTPTS[{trimmed}]",
+                    shown = shown.to_seconds(),
+                ));
+                cur = trimmed;
+            }
+            let delayed = format!("ovad{}", chain[0].0);
+            let ms = start.to_millis();
+            filters.push(format!("[{cur}]adelay={ms}|{ms}[{delayed}]"));
+            audio_labels.push(delayed);
+        }
+    }
+
     // Audio tracks, in tracks[] order: clips on one track
     // play in order from t=0 of that track, unless a clip
     // carries an explicit `start` — then it plays at that
@@ -704,7 +968,6 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
     // normalised to 48 kHz stereo first, so amix /
     // acrossfade never fail on mismatched sample rates or
     // channel layouts.
-    let mut audio_labels: Vec<String> = Vec::new();
     for track in &timeline.tracks {
         if track.kind != TrackKind::Audio || track.muted {
             continue;
@@ -745,6 +1008,12 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
             if start >= total {
                 continue;
             }
+            if !chain
+                .iter()
+                .any(|&(_, clip)| clip_has_usable_audio(clip, false, options))
+            {
+                continue;
+            }
             let end = (start + chain_span).min(total);
             let shown = end - start;
             // Normalise every clip in the chain. A lone clip
@@ -753,18 +1022,21 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
             // stream is cut to `shown` below, so a chain
             // running past the total length does not dangle.
             for &(gi, clip) in &chain {
-                let inp = audio_input_index[gi].expect("audio clip is an audio input");
                 let dur = if chain.len() == 1 {
                     shown
                 } else {
                     clip.duration
                 };
-                filters.push(format!(
-                    "[{inp}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=0:{dur},asetpts=PTS-STARTPTS[a{gi}]",
-                    inp = inp,
-                    dur = dur.to_seconds(),
-                    gi = gi,
-                ));
+                if clip_has_usable_audio(clip, false, options) {
+                    let inp = audio_input_index[gi].expect("audio clip is an audio input");
+                    let atrim = audio_trim_expr(clip, dur, false);
+                    let vol = volume_filter_suffix(clip);
+                    filters.push(format!(
+                        "[{inp}:a]aformat=sample_rates=48000:channel_layouts=stereo,{atrim},asetpts=PTS-STARTPTS{vol}[a{gi}]",
+                    ));
+                } else {
+                    filters.push(silence_filter(dur, &format!("a{gi}")));
+                }
             }
             // acrossfade-join the chain. Unlike xfade there
             // is no offset parameter: acrossfade always fades
@@ -813,11 +1085,14 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
 
     let mut audio_maps: Vec<String> = Vec::new();
     if let Some(bgm) = &timeline.bgm {
+        let total_secs = total.to_seconds();
+        let bgm_fade = 1.0f64.min(total_secs / 2.0);
         filters.push(format!(
-            "[{bgm_idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=0:{total:.3},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=1,afade=t=out:st={out:.3}:d=1,volume={vol}[abgm]",
+            "[{bgm_idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=0:{total:.3},asetpts=PTS-STARTPTS,afade=t=in:st=0:d={fade},afade=t=out:st={out:.3}:d={fade},volume={vol}[abgm]",
             bgm_idx = bgm_idx,
-            total = total.to_seconds(),
-            out = total.to_seconds() - 1.0,
+            total = total_secs,
+            fade = bgm_fade,
+            out = (total_secs - bgm_fade).max(0.0),
             vol = bgm.volume,
         ));
         audio_labels.push("abgm".to_string());
@@ -852,6 +1127,11 @@ pub fn plan_ffmpeg(timeline: &Timeline, output: &str) -> Result<Vec<String>, Tim
         "libx264".to_string(),
         "-pix_fmt".to_string(),
         "yuv420p".to_string(),
+    ]);
+    if !audio_labels.is_empty() {
+        cmd.extend(["-c:a".to_string(), "aac".to_string()]);
+    }
+    cmd.extend([
         "-movflags".to_string(),
         "+faststart".to_string(),
         output.to_string(),
@@ -905,6 +1185,54 @@ pub fn build_ass(timeline: &Timeline) -> String {
         _ => "Style: Default,Noto Sans CJK SC,64,&H00FFFFFF,&H000000FF,&H80000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,80,80,140,1"
             .to_string(),
     };
+    let mut custom_title_styles: Vec<String> = Vec::new();
+    let mut title_dialogues: Vec<String> = Vec::new();
+    // Title-track captions: one dialogue per window. Clips without
+    // a custom `title_style` (or with the default look) use the
+    // built-in `Title` style; clips with custom position / size /
+    // outline / colors get their own `Title_{gi}` style line.
+    for (gi, start, end) in title_windows(timeline) {
+        let clip = &timeline.clips[gi];
+        let caption = clip.caption.as_deref().unwrap_or("").trim();
+        if caption.is_empty() {
+            continue;
+        }
+        let style_name = match &clip.title_style {
+            Some(style) if !style.is_default_look() => {
+                let name = format!("Title_{gi}");
+                let pos = style.position.unwrap_or(TitlePosition::Center);
+                let fs = style.font_size.unwrap_or(96);
+                let primary = style
+                    .color
+                    .as_deref()
+                    .filter(|hex| is_valid_hex_color(hex))
+                    .map(|hex| ass_bgr_color_alpha(hex, None))
+                    .unwrap_or_else(|| "&H00FFFFFF".to_string());
+                let outline_col = style
+                    .outline_color
+                    .as_deref()
+                    .filter(|hex| is_valid_hex_color(hex))
+                    .map(|hex| ass_bgr_color_alpha(hex, None))
+                    .unwrap_or_else(|| "&H80000000".to_string());
+                let outline = format_ass_outline(style.outline.unwrap_or(2.0));
+                let align = pos.ass_alignment();
+                let margin_v = style.margin_v.unwrap_or_else(|| pos.default_margin_v(h));
+                custom_title_styles.push(format!(
+                    "Style: {name},Noto Sans CJK SC,{fs},{primary},&H000000FF,{outline_col},&H80000000,1,0,0,0,100,100,0,0,1,{outline},0,{align},80,80,{margin_v},1",
+                ));
+                name
+            }
+            _ => "Title".to_string(),
+        };
+        let text = caption.replace('\n', "\\N");
+        title_dialogues.push(format!(
+            "Dialogue: 0,{},{},{},,0,0,0,,{}",
+            fmt_ass_time(start),
+            fmt_ass_time(end),
+            style_name,
+            text
+        ));
+    }
     let mut lines: Vec<String> = vec![
         "[Script Info]".to_string(),
         "ScriptType: v4.00+".to_string(),
@@ -915,10 +1243,14 @@ pub fn build_ass(timeline: &Timeline) -> String {
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding".to_string(),
         default_style,
         "Style: Title,Noto Sans CJK SC,96,&H00FFFFFF,&H000000FF,&H80000000,&H80000000,1,0,0,0,100,100,0,0,1,2,0,5,80,80,0,1".to_string(),
+    ];
+    lines.extend(custom_title_styles);
+    lines.extend([
         String::new(),
         "[Events]".to_string(),
-        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text".to_string(),
-    ];
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
+            .to_string(),
+    ]);
     for s in &timeline.subtitles {
         if s.start >= total {
             continue;
@@ -932,24 +1264,22 @@ pub fn build_ass(timeline: &Timeline) -> String {
             text
         ));
     }
-    // Title-track captions: one centred dialogue per window.
-    // A caption-only title needs no card; a card with a
-    // caption gets the text drawn on top of it by this later
-    // filter, after the card overlay.
-    for (gi, start, end) in title_windows(timeline) {
-        let caption = timeline.clips[gi].caption.as_deref().unwrap_or("").trim();
-        if caption.is_empty() {
-            continue;
-        }
-        let text = caption.replace('\n', "\\N");
-        lines.push(format!(
-            "Dialogue: 0,{},{},Title,,0,0,0,,{}",
-            fmt_ass_time(start),
-            fmt_ass_time(end),
-            text
-        ));
-    }
+    lines.extend(title_dialogues);
     lines.join("\n")
+}
+
+fn format_ass_outline(v: f64) -> String {
+    if !v.is_finite() || v < 0.0 {
+        return "2".to_string();
+    }
+    if (v - v.round()).abs() < 1e-6 {
+        format!("{}", v.round() as i64)
+    } else {
+        format!("{v:.2}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    }
 }
 
 /// Convert a validated `#RRGGBB` hex color to an ASS
@@ -1029,7 +1359,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: Some("青溪雪夜".into()),
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-1".into(),
@@ -1038,7 +1368,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![Transition {
@@ -1151,7 +1481,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-3".into(),
@@ -1160,7 +1490,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-4".into(),
@@ -1169,7 +1499,7 @@ mod tests {
                     track: "v2".into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![Transition {
@@ -1223,7 +1553,7 @@ mod tests {
             track: "v2".into(),
             start: None,
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         t.clips[2].duration = Tick::from_seconds(1.0);
         let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
@@ -1248,7 +1578,7 @@ mod tests {
             track: "v2".into(),
             start: None,
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
         let joined = cmd.join(" ");
@@ -1287,7 +1617,7 @@ mod tests {
             track: DEFAULT_TRACK_ID.into(),
             start: None,
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         // 3 + 3 + 3 - 0.5 = 8.5.
         assert_eq!(t.total_duration(), Tick::from_seconds(8.5));
@@ -1320,7 +1650,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-9".into(),
@@ -1329,7 +1659,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![],
@@ -1424,7 +1754,7 @@ mod tests {
             track: DEFAULT_TRACK_ID.into(),
             start: Some(Tick::from_seconds(6.0)),
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         assert_eq!(t.total_duration(), Tick::from_seconds(7.0));
         let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
@@ -1465,7 +1795,7 @@ mod tests {
             track: "v2".into(),
             start: None,
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         t.clips.push(Clip {
             id: "clip-12".into(),
@@ -1474,7 +1804,7 @@ mod tests {
             track: "v2".into(),
             start: None,
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         // Total is 2 + 2 = 4 (no transition), so the first
         // overlay clip is trimmed to 0..4 and the second (5..6)
@@ -1507,7 +1837,7 @@ mod tests {
             track: "v3".into(),
             start: None,
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
         let joined = cmd.join(" ");
@@ -1568,7 +1898,7 @@ mod tests {
                     track: "v2".into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-15".into(),
@@ -1577,7 +1907,7 @@ mod tests {
                     track: "v2".into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-16".into(),
@@ -1586,7 +1916,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![Transition {
@@ -1669,7 +1999,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-18".into(),
@@ -1678,7 +2008,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-19".into(),
@@ -1687,7 +2017,7 @@ mod tests {
                     track: "v2".into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-20".into(),
@@ -1696,7 +2026,7 @@ mod tests {
                     track: "v2".into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![Transition {
@@ -1743,7 +2073,7 @@ mod tests {
                 track: "v2".into(),
                 start: None,
                 caption: None,
-                extra: Default::default(),
+                ..Default::default()
             },
         );
         let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
@@ -1806,7 +2136,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-23".into(),
@@ -1815,7 +2145,7 @@ mod tests {
                     track: "a1".into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![],
@@ -1884,7 +2214,7 @@ mod tests {
             track: "a1".into(),
             start: None,
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
         let joined = cmd.join(" ");
@@ -1912,7 +2242,7 @@ mod tests {
             track: "a1".into(),
             start: None,
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
         let joined = cmd.join(" ");
@@ -1944,7 +2274,7 @@ mod tests {
                 track: "a1".into(),
                 start: None,
                 caption: None,
-                extra: Default::default(),
+                ..Default::default()
             },
             Clip {
                 id: "clip-27".into(),
@@ -1953,7 +2283,7 @@ mod tests {
                 track: "a1".into(),
                 start: None,
                 caption: None,
-                extra: Default::default(),
+                ..Default::default()
             },
             Clip {
                 id: "clip-28".into(),
@@ -1962,7 +2292,7 @@ mod tests {
                 track: DEFAULT_TRACK_ID.into(),
                 start: None,
                 caption: None,
-                extra: Default::default(),
+                ..Default::default()
             },
         ];
         t.transitions = vec![Transition {
@@ -2004,7 +2334,7 @@ mod tests {
             track: "a1".into(),
             start: None,
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         assert_eq!(t.total_duration(), Tick::from_seconds(2.0));
         let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
@@ -2057,7 +2387,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-31".into(),
@@ -2066,7 +2396,7 @@ mod tests {
                     track: "t1".into(),
                     start: None,
                     caption: Some("第一章".into()),
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-32".into(),
@@ -2075,7 +2405,7 @@ mod tests {
                     track: "t1".into(),
                     start: None,
                     caption: Some("第二章".into()),
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![],
@@ -2438,7 +2768,7 @@ mod tests {
                     track: "t1".into(),
                     start: None,
                     caption: Some("第一章".into()),
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-34".into(),
@@ -2447,7 +2777,7 @@ mod tests {
                     track: "t1".into(),
                     start: None,
                     caption: Some("第二章".into()),
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-35".into(),
@@ -2456,7 +2786,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![Transition {
@@ -2532,7 +2862,7 @@ mod tests {
                 track: "t1".into(),
                 start: None,
                 caption: None,
-                extra: Default::default(),
+                ..Default::default()
             },
         );
         let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
@@ -2566,7 +2896,7 @@ mod tests {
                 track: "t1".into(),
                 start: None,
                 caption: Some("插曲".into()),
-                extra: Default::default(),
+                ..Default::default()
             },
         );
         t.transitions.push(Transition {
@@ -2615,5 +2945,333 @@ mod tests {
             joined.contains("overlay=x=0:y=0:enable='between(t,0.000,2.000)'"),
             "window clamped: {joined}"
         );
+    }
+
+    #[test]
+    fn main_track_video_audio_extracts_mixes_and_syncs_acrossfade() {
+        // Two mp4 clips joined by a 0.5 s cross-fade + BGM:
+        // video uses xfade, audio uses acrossfade=d=0.5, clip 0 has
+        // volume=0.25, clip 1 has in_point=3.0, BGM auto-loops with
+        // -stream_loop -1, and both mix via amix=inputs=2:normalize=0
+        // with -c:a aac.
+        let json = r#"{
+            "title": "video-audio",
+            "aspect": "9:16",
+            "fps": 30,
+            "clips": [
+                {"src": "shot1.mp4", "duration": 3.0, "volume": 0.25},
+                {"src": "shot2.mp4", "duration": 4.0, "in_point": 3.0}
+            ],
+            "transitions": [{"index": 0, "type": "cross-fade", "duration": 0.5}],
+            "bgm": {"src": "bgm.mp3", "volume": 0.15}
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+
+        // Video trim uses start/duration and fps after setpts.
+        assert!(
+            joined.contains("trim=start=0:duration=3,setpts=PTS-STARTPTS,fps=30[v0]"),
+            "v0 trim: {joined}"
+        );
+        assert!(
+            joined.contains("trim=start=3:duration=4,setpts=PTS-STARTPTS,fps=30[v1]"),
+            "v1 in_point trim: {joined}"
+        );
+        // Audio extraction + uniform 48kHz stereo + volume + in_point + acrossfade.
+        assert!(
+            joined.contains(
+                "[0:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=start=0:duration=3,asetpts=PTS-STARTPTS,volume=0.25[ma0]"
+            ),
+            "ma0 audio: {joined}"
+        );
+        assert!(
+            joined.contains(
+                "[1:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=start=3:duration=4,asetpts=PTS-STARTPTS[ma1]"
+            ),
+            "ma1 audio: {joined}"
+        );
+        assert!(
+            joined.contains("[ma0][ma1]acrossfade=d=0.5[max0]"),
+            "audio acrossfade sync: {joined}"
+        );
+        // BGM auto-loop before -i bgm.mp3, trimmed to total 6.5 s.
+        let bgm_pos = cmd.iter().position(|a| a == "bgm.mp3").unwrap();
+        assert_eq!(cmd[bgm_pos - 3], "-stream_loop");
+        assert_eq!(cmd[bgm_pos - 2], "-1");
+        assert_eq!(cmd[bgm_pos - 1], "-i");
+        assert!(joined.contains("atrim=0:6.500"), "bgm trimmed: {joined}");
+        assert!(
+            joined.contains("[max0][abgm]amix=inputs=2:normalize=0[aout]"),
+            "amix: {joined}"
+        );
+        assert!(joined.contains("-c:a aac"), "aac codec: {joined}");
+        assert!(!joined.contains("-an"), "must not have -an: {joined}");
+    }
+
+    #[test]
+    fn missing_audio_clips_safely_fallback_to_anullsrc() {
+        // Mixed main track:
+        // - clip 0: audible video (has audio)
+        // - clip 1: silent MP4 (probed has_audio = false)
+        // - clip 2: muted video (muted = true)
+        // - clip 3: zero-volume video (volume = 0.0)
+        // - clip 4: still image (png) with in_point ignored
+        // - gap before clip 4 (explicit start)
+        let json = r#"{
+            "title": "mixed-audio",
+            "aspect": "9:16",
+            "fps": 30,
+            "clips": [
+                {"src": "audible.mp4", "duration": 2.0},
+                {"src": "silent.mp4", "duration": 2.0},
+                {"src": "muted.mp4", "duration": 2.0, "muted": true},
+                {"src": "zero.mp4", "duration": 2.0, "volume": 0.0},
+                {"src": "still.png", "duration": 2.0, "start": 9.0, "in_point": 5.0}
+            ]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        let mut opts = RenderPlanOptions::default();
+        opts.has_audio_by_src.insert("audible.mp4".into(), true);
+        opts.has_audio_by_src.insert("silent.mp4".into(), false);
+        let cmd = plan_ffmpeg_with_options(&t, "out.mp4", &opts).unwrap();
+        let joined = cmd.join(" ");
+
+        assert!(joined.contains("[0:a]"), "audible uses [0:a]: {joined}");
+        assert!(
+            !joined.contains("[1:a]"),
+            "silent mp4 must not use [1:a]: {joined}"
+        );
+        assert!(
+            !joined.contains("[2:a]"),
+            "muted clip must not use [2:a]: {joined}"
+        );
+        assert!(
+            !joined.contains("[3:a]"),
+            "zero vol clip must not use [3:a]: {joined}"
+        );
+        assert!(
+            !joined.contains("[4:a]"),
+            "image clip must not use [4:a]: {joined}"
+        );
+        // Still image ignores in_point=5.0.
+        assert!(
+            joined.contains("[4:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,format=yuv420p,trim=0:2,setpts=PTS-STARTPTS,fps=30[v4]"),
+            "image ignores in_point: {joined}"
+        );
+        // 5 silent segments: silent.mp4, muted.mp4, zero.mp4, 1s gap, still.png.
+        assert_eq!(
+            joined.matches("anullsrc=r=48000:cl=stereo").count(),
+            5,
+            "expected 5 anullsrc fallbacks: {joined}"
+        );
+        assert!(
+            joined.contains("concat=n=2:v=0:a=1"),
+            "audio segments concat: {joined}"
+        );
+        assert!(joined.contains("-c:a aac"), "aac codec: {joined}");
+    }
+
+    #[test]
+    fn all_silent_or_muted_video_track_without_bgm_stays_silent() {
+        let json = r#"{
+            "title": "all-silent",
+            "aspect": "9:16",
+            "fps": 30,
+            "tracks": [{"id": "v1", "kind": "video", "muted": true}],
+            "clips": [{"src": "a.mp4", "duration": 2.0}]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(joined.contains("-an"), "muted main track -> -an: {joined}");
+        assert!(!joined.contains("[0:a]"), "{joined}");
+
+        // Unmuted track where every clip is probed has_audio=false -> -an.
+        let mut t2 = t.clone();
+        t2.tracks[0].muted = false;
+        let mut opts = RenderPlanOptions::default();
+        opts.has_audio_by_src.insert("a.mp4".into(), false);
+        let cmd2 = plan_ffmpeg_with_options(&t2, "out.mp4", &opts).unwrap();
+        assert!(cmd2.join(" ").contains("-an"));
+    }
+
+    #[test]
+    fn overlay_video_track_audio_mixes_when_unmuted_and_skips_when_muted() {
+        let json = r#"{
+            "title": "overlay-audio",
+            "aspect": "9:16",
+            "fps": 30,
+            "tracks": [
+                {"id": "v1", "kind": "video"},
+                {"id": "v2", "kind": "video"}
+            ],
+            "clips": [
+                {"src": "main.mp4", "duration": 5.0, "track": "v1"},
+                {"src": "pip.mp4", "duration": 2.0, "track": "v2", "start": 1.5, "volume": 0.6}
+            ]
+        }"#;
+        let t = Timeline::from_json(json).unwrap();
+        let cmd = plan_ffmpeg(&t, "out.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(joined.contains("[1:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=start=0:duration=2,asetpts=PTS-STARTPTS,volume=0.6[ova1]"), "{joined}");
+        assert!(joined.contains("[ova1]adelay=1500|1500[ovad1]"), "{joined}");
+        assert!(
+            joined.contains("[ma0][ovad1]amix=inputs=2:normalize=0[aout]"),
+            "{joined}"
+        );
+
+        // Muting v2 omits overlay audio and maps main audio directly.
+        let mut t_muted = t.clone();
+        t_muted.tracks[1].muted = true;
+        let cmd2 = plan_ffmpeg(&t_muted, "out.mp4").unwrap();
+        let joined2 = cmd2.join(" ");
+        assert!(!joined2.contains("[1:a]"), "{joined2}");
+        assert!(!joined2.contains("amix="), "{joined2}");
+        assert!(joined2.contains("-map [ma0]"), "{joined2}");
+    }
+
+    #[test]
+    fn title_style_position_size_outline_and_colors_render_in_ass() {
+        let json = r##"{
+            "title": "styled-titles",
+            "aspect": "9:16",
+            "fps": 30,
+            "tracks": [
+                {"id": "v1", "kind": "video"},
+                {"id": "t1", "kind": "title", "name": "花字"}
+            ],
+            "clips": [
+                {"src": "bg.webp", "duration": 10.0, "track": "v1"},
+                {
+                    "src": "",
+                    "duration": 2.5,
+                    "track": "t1",
+                    "start": 0,
+                    "caption": "顶部花字",
+                    "title_style": {
+                        "position": "top",
+                        "font_size": 76,
+                        "outline": 4,
+                        "color": "#FFF6D6",
+                        "outline_color": "#1A120B"
+                    }
+                },
+                {
+                    "src": "",
+                    "duration": 2.5,
+                    "track": "t1",
+                    "start": 3.0,
+                    "caption": "默认居中"
+                },
+                {
+                    "src": "",
+                    "duration": 3.0,
+                    "track": "t1",
+                    "start": 7.0,
+                    "caption": "底部花字",
+                    "title_style": {
+                        "position": "bottom",
+                        "font_size": 84,
+                        "outline": 3.5
+                    }
+                }
+            ]
+        }"##;
+        let t = Timeline::from_json(json).unwrap();
+        let ass = build_ass(&t);
+        // Stock Title style remains untouched for unstyled clip 2.
+        assert!(
+            ass.contains("Style: Title,Noto Sans CJK SC,96,&H00FFFFFF,&H000000FF,&H80000000,&H80000000,1,0,0,0,100,100,0,0,1,2,0,5,80,80,0,1"),
+            "stock Title style: {ass}"
+        );
+        assert!(
+            ass.contains("Dialogue: 0,0:00:03.00,0:00:05.50,Title,,0,0,0,,默认居中"),
+            "default title dialogue: {ass}"
+        );
+        // Clip 1: top (Alignment=8, MarginV=230), 76pt, outline=4, color #FFF6D6 -> &H00D6F6FF, outline #1A120B -> &H000B121A.
+        assert!(
+            ass.contains("Style: Title_1,Noto Sans CJK SC,76,&H00D6F6FF,&H000000FF,&H000B121A,&H80000000,1,0,0,0,100,100,0,0,1,4,0,8,80,80,230,1"),
+            "top title style: {ass}"
+        );
+        assert!(
+            ass.contains("Dialogue: 0,0:00:00.00,0:00:02.50,Title_1,,0,0,0,,顶部花字"),
+            "top title dialogue: {ass}"
+        );
+        // Clip 3: bottom (Alignment=2, MarginV=288), 84pt, outline=3.5.
+        assert!(
+            ass.contains("Style: Title_3,Noto Sans CJK SC,84,&H00FFFFFF,&H000000FF,&H80000000,&H80000000,1,0,0,0,100,100,0,0,1,3.5,0,2,80,80,288,1"),
+            "bottom title style: {ass}"
+        );
+        assert!(
+            ass.contains("Dialogue: 0,0:00:07.00,0:00:10.00,Title_3,,0,0,0,,底部花字"),
+            "bottom title dialogue: {ass}"
+        );
+    }
+
+    #[test]
+    fn ep1_24s_five_shot_scenario_plan_is_complete_and_valid() {
+        // Simulated 《萧惊鸿》Ep1 24s 9:16 5-shot timeline:
+        // - Shot 1: 2.5s, low ambient audio (0.25) + top title
+        // - Shots 2..4: 5.5s, 6.0s, 5.5s with full dialogue audio + subtitles
+        // - Shot 5: 4.5s starting at in_point=3.5s, low ambient audio (0.3) + ending title
+        // Total = 2.5 + 5.5 + 6.0 + 5.5 + 4.5 = 24.0s, looped BGM volume 0.15.
+        let json = r##"{
+            "title": "萧惊鸿-第1集-24s无旁白精剪",
+            "aspect": "9:16",
+            "fps": 30,
+            "tracks": [
+                {"id": "v1", "kind": "video", "name": "主视频"},
+                {"id": "t1", "kind": "title", "name": "花字"}
+            ],
+            "clips": [
+                {"src": "ep1_s1.mp4", "duration": 2.5, "volume": 0.25},
+                {"src": "ep1_s2.mp4", "duration": 5.5},
+                {"src": "ep1_s3.mp4", "duration": 6.0},
+                {"src": "ep1_s4.mp4", "duration": 5.5},
+                {"src": "ep1_s5.mp4", "duration": 4.5, "in_point": 3.5, "volume": 0.3},
+                {
+                    "src": "",
+                    "duration": 2.5,
+                    "track": "t1",
+                    "start": 0,
+                    "caption": "萧惊鸿 · 第一集",
+                    "title_style": {"position": "top", "font_size": 76, "outline": 4, "color": "#FFF6D6", "outline_color": "#1A120B"}
+                },
+                {
+                    "src": "",
+                    "duration": 4.0,
+                    "track": "t1",
+                    "start": 20.0,
+                    "caption": "未完待续",
+                    "title_style": {"position": "center", "font_size": 88, "outline": 4}
+                }
+            ],
+            "bgm": {"src": "guzheng_loop.mp3", "volume": 0.15},
+            "subtitles": [
+                {"start": 2.8, "end": 7.8, "text": "你以为，这一剑我真不敢落？"},
+                {"start": 8.2, "end": 13.8, "text": "萧氏满门血债，今日先讨第一笔。"},
+                {"start": 14.2, "end": 19.3, "text": "记住我的名字——萧惊鸿。"}
+            ]
+        }"##;
+        let t = Timeline::from_json(json).unwrap();
+        assert_eq!(t.total_duration(), Tick::from_seconds(24.0));
+        let cmd = plan_ffmpeg(&t, "ep1_24s.mp4").unwrap();
+        let joined = cmd.join(" ");
+        assert!(joined.contains("-stream_loop -1 -i guzheng_loop.mp3"));
+        assert!(joined.contains("trim=start=3.5:duration=4.5,setpts=PTS-STARTPTS,fps=30[v4]"));
+        assert!(
+            joined.contains("atrim=start=3.5:duration=4.5,asetpts=PTS-STARTPTS,volume=0.3[ma4]")
+        );
+        assert!(joined.contains("volume=0.25[ma0]"));
+        assert!(joined.contains("atrim=0:24.000"));
+        assert!(joined.contains("amix=inputs=2:normalize=0[aout]"));
+        assert!(joined.contains("-c:a aac"));
+        assert!(joined.contains("subtitles='ep1_24s.ass'"));
+        let ass = build_ass(&t);
+        assert!(ass.contains("Style: Title_5,"));
+        assert!(ass.contains(",8,80,80,230,1"));
+        assert!(ass.contains("Style: Title_6,"));
+        assert!(ass.contains("记住我的名字——萧惊鸿。"));
     }
 }

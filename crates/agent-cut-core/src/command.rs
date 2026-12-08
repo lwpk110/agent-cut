@@ -39,10 +39,10 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::tick::{tick_seconds, tick_seconds_opt, Tick};
+use crate::tick::{tick_seconds, tick_seconds_default_zero, tick_seconds_opt, Tick};
 use crate::timeline::{
-    is_valid_gap_color, is_valid_hex_color, Aspect, Bgm, Clip, Subtitle, Timeline, Track,
-    TrackKind, Transition, TransitionKind,
+    is_valid_gap_color, is_valid_hex_color, Aspect, Bgm, Clip, Subtitle, Timeline, TitlePosition,
+    TitleStyle, Track, TrackKind, Transition, TransitionKind,
 };
 
 /// One timeline edit, as data.
@@ -53,13 +53,29 @@ use crate::timeline::{
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Command {
-    /// Append a clip at the end of the timeline.
+    /// Append a clip at the end of the timeline (defaults to main
+    /// track; optional `track`, `start`, `in_point`, `volume`,
+    /// `muted`, `title_style`). Empty `src` is allowed on a `title`
+    /// track when `caption` is non-empty.
     AddClip {
+        #[serde(default)]
         src: String,
         #[serde(with = "tick_seconds")]
         duration: Tick,
         #[serde(default)]
         caption: Option<String>,
+        #[serde(default)]
+        track: Option<String>,
+        #[serde(default, with = "tick_seconds_opt")]
+        start: Option<Tick>,
+        #[serde(default, with = "tick_seconds_default_zero")]
+        in_point: Tick,
+        #[serde(default)]
+        volume: Option<f64>,
+        #[serde(default)]
+        muted: bool,
+        #[serde(default)]
+        title_style: Option<TitleStyle>,
     },
     /// Remove the clip at `index`. The transitions touching
     /// the removed clip are discarded with it (PUSH-101
@@ -125,6 +141,8 @@ pub enum Command {
     /// any track holding clips are rejected (move the clips
     /// off first); an empty non-main track deletes cleanly.
     DeleteTrack { track: String },
+    /// Mute or unmute a track by id.
+    SetTrackMuted { track: String, muted: bool },
     /// Copy the clip at `index` right after itself.
     /// Transitions need no remap (PUSH-101): the copy carries
     /// no transition of its own, and the original's pair goes
@@ -149,6 +167,41 @@ pub enum Command {
         index: usize,
         #[serde(default)]
         caption: Option<String>,
+    },
+    /// Set one clip's audio volume (`null` resets to default `1.0`).
+    /// Must be finite and >= 0.0 (`0.0` mutes the clip).
+    SetClipVolume {
+        index: usize,
+        #[serde(default)]
+        volume: Option<f64>,
+    },
+    /// Mute or unmute one clip's audio.
+    SetClipMuted { index: usize, muted: bool },
+    /// Set one clip's source in-point offset in seconds (>= 0).
+    SetClipInPoint {
+        index: usize,
+        #[serde(with = "tick_seconds")]
+        in_point: Tick,
+    },
+    /// Set, partially update, or clear (`clear: true`) one clip's
+    /// title-track text styling (`position`, `font_size`, `outline` /
+    /// `outline_width`, `color`, `outline_color`, `margin_v`).
+    SetClipTitleStyle {
+        index: usize,
+        #[serde(default)]
+        position: Option<TitlePosition>,
+        #[serde(default)]
+        font_size: Option<u32>,
+        #[serde(default, alias = "outline_width")]
+        outline: Option<f64>,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        outline_color: Option<String>,
+        #[serde(default)]
+        margin_v: Option<u32>,
+        #[serde(default)]
+        clear: bool,
     },
     /// Set every clip to the same duration.
     SetAllClipDurations {
@@ -367,10 +420,15 @@ impl Command {
             Command::AddTrack { .. } => "add_track",
             Command::RenameTrack { .. } => "rename_track",
             Command::DeleteTrack { .. } => "delete_track",
+            Command::SetTrackMuted { .. } => "set_track_muted",
             Command::DuplicateClip { .. } => "duplicate_clip",
             Command::SplitClip { .. } => "split_clip",
             Command::SetClipDuration { .. } => "set_clip_duration",
             Command::SetClipCaption { .. } => "set_clip_caption",
+            Command::SetClipVolume { .. } => "set_clip_volume",
+            Command::SetClipMuted { .. } => "set_clip_muted",
+            Command::SetClipInPoint { .. } => "set_clip_in_point",
+            Command::SetClipTitleStyle { .. } => "set_clip_title_style",
             Command::SetAllClipDurations { .. } => "set_all_clip_durations",
             Command::SetTransitionDuration { .. } => "set_transition_duration",
             Command::SetTransitionType { .. } => "set_transition_type",
@@ -447,8 +505,25 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             src,
             duration,
             caption,
+            track,
+            start,
+            in_point,
+            volume,
+            muted,
+            title_style,
         } => {
-            if src.trim().is_empty() {
+            let target_track = track
+                .clone()
+                .unwrap_or_else(|| timeline.main_track_id().to_string());
+            let Some(track_info) = timeline.tracks.iter().find(|t| t.id == target_track) else {
+                return Err(reject(format!("add_clip: 轨道 {target_track} 不存在")));
+            };
+            let text_only_title = track_info.kind == TrackKind::Title
+                && caption
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+            if src.trim().is_empty() && !text_only_title {
                 return Err(reject("add_clip: src 不能为空"));
             }
             if !duration.is_positive() {
@@ -456,6 +531,31 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
                     "add_clip: duration 必须大于 0，得到 {duration}"
                 )));
             }
+            if *in_point < Tick::ZERO {
+                return Err(reject(format!(
+                    "add_clip: in_point 不能为负，得到 {in_point}"
+                )));
+            }
+            if let Some(v) = volume {
+                if !v.is_finite() || *v < 0.0 {
+                    return Err(reject(format!(
+                        "add_clip: volume 必须为非负有限数，得到 {v}"
+                    )));
+                }
+            }
+            let normalized_style = match title_style {
+                Some(style) => {
+                    style
+                        .validate()
+                        .map_err(|msg| reject(format!("add_clip: title_style 非法: {msg}")))?;
+                    if style.is_empty() {
+                        None
+                    } else {
+                        Some(style.clone())
+                    }
+                }
+                None => None,
+            };
             // New clips get a fresh stable id (PUSH-100):
             // one past the largest `clip-N` suffix in use, so
             // it never reuses an id still on the timeline.
@@ -464,15 +564,21 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
                 id,
                 src: src.clone(),
                 duration: *duration,
-                // New clips land on the main track; move them
-                // with `MoveClipToTrack` afterwards.
-                track: timeline.main_track_id().to_string(),
-                // Sequential placement: no explicit start.
-                start: None,
+                track: target_track,
+                start: *start,
+                in_point: *in_point,
+                volume: *volume,
+                muted: *muted,
                 caption: caption.clone(),
+                title_style: normalized_style,
                 extra: Default::default(),
             });
-            Ok(format!("添加片段 {src}（{duration}）"))
+            let label = if src.trim().is_empty() {
+                caption.as_deref().unwrap_or("标题")
+            } else {
+                src.as_str()
+            };
+            Ok(format!("添加片段 {label}（{duration}）"))
         }
         Command::RemoveClip { index } => {
             let _ = clip_at(timeline, *index, "remove_clip")?;
@@ -655,6 +761,17 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             timeline.tracks.retain(|t| t.id != *track);
             Ok(format!("删除轨道 {track}"))
         }
+        Command::SetTrackMuted { track, muted } => {
+            let Some(t) = timeline.tracks.iter_mut().find(|t| t.id == *track) else {
+                return Err(reject(format!("set_track_muted: 轨道 {track} 不存在")));
+            };
+            t.muted = *muted;
+            Ok(if *muted {
+                format!("轨道 {track} 已静音")
+            } else {
+                format!("轨道 {track} 取消静音")
+            })
+        }
         Command::DuplicateClip { index } => {
             let mut clip = clip_at(timeline, *index, "duplicate_clip")?.clone();
             // The copy lands sequentially right after the
@@ -684,6 +801,13 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             timeline.clips[*index].duration = half;
             let mut second = timeline.clips[*index].clone();
             second.duration = half;
+            // Advance the second half's in_point for time-based media
+            // (video/audio) so it continues seamlessly from where the
+            // first half ended. Still images and text-only titles keep
+            // in_point unchanged.
+            if !crate::render::is_image_src(&second.src) && !second.src.trim().is_empty() {
+                second.in_point += half;
+            }
             // The second half starts where the first half ends:
             // it never inherits an explicit start, or it would
             // overlap the first half and `validate` would
@@ -726,6 +850,95 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             Ok(match caption {
                 Some(text) => format!("第 {} 个片段字幕设为 {text}", index + 1),
                 None => format!("清除第 {} 个片段字幕", index + 1),
+            })
+        }
+        Command::SetClipVolume { index, volume } => {
+            let _ = clip_at(timeline, *index, "set_clip_volume")?;
+            if let Some(v) = volume {
+                if !v.is_finite() || *v < 0.0 {
+                    return Err(reject(format!(
+                        "set_clip_volume: 音量必须为非负有限数，得到 {v}"
+                    )));
+                }
+            }
+            timeline.clips[*index].volume = *volume;
+            Ok(match volume {
+                Some(v) => format!("第 {} 个片段音量设为 {v:.2}", index + 1),
+                None => format!("第 {} 个片段音量恢复默认（1.00）", index + 1),
+            })
+        }
+        Command::SetClipMuted { index, muted } => {
+            let _ = clip_at(timeline, *index, "set_clip_muted")?;
+            timeline.clips[*index].muted = *muted;
+            Ok(if *muted {
+                format!("第 {} 个片段已静音", index + 1)
+            } else {
+                format!("第 {} 个片段取消静音", index + 1)
+            })
+        }
+        Command::SetClipInPoint { index, in_point } => {
+            let _ = clip_at(timeline, *index, "set_clip_in_point")?;
+            if *in_point < Tick::ZERO {
+                return Err(reject(format!(
+                    "set_clip_in_point: in_point 不能为负，得到 {in_point}"
+                )));
+            }
+            timeline.clips[*index].in_point = *in_point;
+            Ok(format!("第 {} 个片段入点设为 {in_point}", index + 1))
+        }
+        Command::SetClipTitleStyle {
+            index,
+            position,
+            font_size,
+            outline,
+            color,
+            outline_color,
+            margin_v,
+            clear,
+        } => {
+            let _ = clip_at(timeline, *index, "set_clip_title_style")?;
+            let patch = TitleStyle {
+                position: *position,
+                font_size: *font_size,
+                outline: *outline,
+                color: color.clone(),
+                outline_color: outline_color.clone(),
+                margin_v: *margin_v,
+            };
+            patch
+                .validate()
+                .map_err(|msg| reject(format!("set_clip_title_style: {msg}")))?;
+            if *clear {
+                timeline.clips[*index].title_style = None;
+            }
+            let patch_empty = patch.is_empty();
+            if !patch_empty {
+                let style = timeline.clips[*index]
+                    .title_style
+                    .get_or_insert_with(TitleStyle::default);
+                if let Some(p) = patch.position {
+                    style.position = Some(p);
+                }
+                if let Some(fs) = patch.font_size {
+                    style.font_size = Some(fs);
+                }
+                if let Some(o) = patch.outline {
+                    style.outline = Some(o);
+                }
+                if let Some(c) = patch.color {
+                    style.color = Some(c);
+                }
+                if let Some(oc) = patch.outline_color {
+                    style.outline_color = Some(oc);
+                }
+                if let Some(mv) = patch.margin_v {
+                    style.margin_v = Some(mv);
+                }
+            }
+            Ok(if *clear && patch_empty {
+                format!("清除第 {} 个片段花字样式", index + 1)
+            } else {
+                format!("更新第 {} 个片段花字样式", index + 1)
             })
         }
         Command::SetAllClipDurations { duration } => {
@@ -1218,7 +1431,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: Some("青溪雪夜".into()),
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-2".into(),
@@ -1227,7 +1440,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![Transition {
@@ -1256,6 +1469,12 @@ mod tests {
                 src: "c.webp".into(),
                 duration: Tick::from_seconds(2.0),
                 caption: None,
+                track: None,
+                start: None,
+                in_point: Tick::ZERO,
+                volume: None,
+                muted: false,
+                title_style: None,
             },
         )
         .unwrap()
@@ -1277,6 +1496,12 @@ mod tests {
                 src: "c.webp".into(),
                 duration: Tick::from_seconds(2.0),
                 caption: None,
+                track: None,
+                start: None,
+                in_point: Tick::ZERO,
+                volume: None,
+                muted: false,
+                title_style: None,
             },
         )
         .unwrap();
@@ -1375,7 +1600,13 @@ mod tests {
             Command::AddClip {
                 src: "  ".into(),
                 duration: Tick::from_seconds(1.0),
-                caption: None
+                caption: None,
+                track: None,
+                start: None,
+                in_point: Tick::ZERO,
+                volume: None,
+                muted: false,
+                title_style: None,
             }
         )
         .is_err());
@@ -1416,6 +1647,12 @@ mod tests {
                         src: "c.webp".into(),
                         duration: Tick::from_seconds(2.0),
                         caption: None,
+                        track: None,
+                        start: None,
+                        in_point: Tick::ZERO,
+                        volume: None,
+                        muted: false,
+                        title_style: None,
                     },
                     Command::RemoveClip { index: 99 },
                 ],
@@ -1486,6 +1723,12 @@ mod tests {
             src: "a.webp".into(),
             duration: Tick::from_seconds(0.8),
             caption: None,
+            track: None,
+            start: None,
+            in_point: Tick::ZERO,
+            volume: None,
+            muted: false,
+            title_style: None,
         };
         let json = serde_json::to_string(&cmd).unwrap();
         assert!(json.contains("\"duration\":0.8"), "{json}");
@@ -1732,6 +1975,12 @@ mod tests {
                 src: "c.webp".into(),
                 duration: Tick::from_seconds(3.0),
                 caption: None,
+                track: None,
+                start: None,
+                in_point: Tick::ZERO,
+                volume: None,
+                muted: false,
+                title_style: None,
             },
         )
         .unwrap();
@@ -2076,7 +2325,7 @@ mod tests {
             track: "v2".into(),
             start: Some(Tick::from_seconds(5.0)),
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         apply(&mut t, Command::DuplicateClip { index: 2 }).unwrap();
         assert_eq!(t.clips.len(), 4);
@@ -2111,7 +2360,7 @@ mod tests {
             track: "v2".into(),
             start: Some(Tick::from_seconds(5.0)),
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         apply(&mut t, Command::SplitClip { index: 2 }).unwrap();
         assert_eq!(t.clips.len(), 4);
@@ -2140,7 +2389,7 @@ mod tests {
                 track: DEFAULT_TRACK_ID.into(),
                 start: None,
                 caption: None,
-                extra: Default::default(),
+                ..Default::default()
             });
         }
         // Transitions join clip-2 → clip-3 and clip-3 → clip-4.
@@ -2367,7 +2616,7 @@ mod tests {
             track: DEFAULT_TRACK_ID.into(),
             start: None,
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         t.transitions.push(Transition {
             left: "clip-2".into(),
@@ -2407,7 +2656,7 @@ mod tests {
             track: DEFAULT_TRACK_ID.into(),
             start: None,
             caption: None,
-            extra: Default::default(),
+            ..Default::default()
         });
         t.transitions.push(Transition {
             left: "clip-2".into(),
@@ -2740,6 +2989,12 @@ mod tests {
             src: "c.webp".into(),
             duration: Tick::from_seconds(2.0),
             caption: None,
+            track: None,
+            start: None,
+            in_point: Tick::ZERO,
+            volume: None,
+            muted: false,
+            title_style: None,
         })
         .unwrap();
         h.apply(Command::SetClipDuration {
@@ -3214,6 +3469,12 @@ mod tests {
                     src: format!("r{}.webp", next_rand() % 5),
                     duration: Tick::from_seconds(0.5 + (next_rand() % 10) as f64 * 0.5),
                     caption: None,
+                    track: None,
+                    start: None,
+                    in_point: Tick::ZERO,
+                    volume: None,
+                    muted: false,
+                    title_style: None,
                 },
                 1 => Command::RemoveClip {
                     index: next_rand() % (n_clips + 1),
@@ -3251,5 +3512,156 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn clip_volume_muted_track_muted_in_point_and_title_style_commands() {
+        let mut h = History::new(base_timeline());
+
+        // Set & reset volume, mute/unmute clip, mute/unmute track, set in_point.
+        h.apply(Command::from_json(r#"{"op":"set_clip_volume","index":0,"volume":0.25}"#).unwrap())
+            .unwrap();
+        assert_eq!(h.current().clips[0].volume, Some(0.25));
+        h.apply(Command::from_json(r#"{"op":"set_clip_volume","index":0,"volume":null}"#).unwrap())
+            .unwrap();
+        assert_eq!(h.current().clips[0].volume, None);
+
+        h.apply(Command::from_json(r#"{"op":"set_clip_muted","index":1,"muted":true}"#).unwrap())
+            .unwrap();
+        assert!(h.current().clips[1].muted);
+
+        h.apply(
+            Command::from_json(r#"{"op":"set_track_muted","track":"v1","muted":true}"#).unwrap(),
+        )
+        .unwrap();
+        assert!(h.current().tracks[0].muted);
+        h.apply(
+            Command::from_json(r#"{"op":"set_track_muted","track":"v1","muted":false}"#).unwrap(),
+        )
+        .unwrap();
+        assert!(!h.current().tracks[0].muted);
+
+        h.apply(
+            Command::from_json(r#"{"op":"set_clip_in_point","index":0,"in_point":1.5}"#).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(h.current().clips[0].in_point, Tick::from_seconds(1.5));
+
+        // Add a title track and a text-only styled title clip via add_clip,
+        // then partially update and clear its style via set_clip_title_style.
+        h.apply(Command::from_json(r#"{"op":"add_track","kind":"title","name":"花字"}"#).unwrap())
+            .unwrap();
+        h.apply(
+            Command::from_json(
+                r##"{
+                    "op": "add_clip",
+                    "src": "",
+                    "duration": 2.5,
+                    "track": "t1",
+                    "start": 0,
+                    "caption": "萧惊鸿 · 第一集",
+                    "title_style": {"position": "top", "font_size": 72}
+                }"##,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let idx = h.current().clips.len() - 1;
+        assert_eq!(h.current().clips[idx].track, "t1");
+        assert_eq!(h.current().clips[idx].src, "");
+        assert_eq!(
+            h.current().clips[idx]
+                .title_style
+                .as_ref()
+                .unwrap()
+                .position,
+            Some(TitlePosition::Top)
+        );
+        // Partial merge keeps position=top and font_size=72 while adding outline & colors.
+        h.apply(
+            Command::from_json(&format!(
+                r##"{{"op":"set_clip_title_style","index":{idx},"outline_width":4,"color":"#FFFFFF","outline_color":"#000000"}}"##
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let style = h.current().clips[idx].title_style.as_ref().unwrap();
+        assert_eq!(style.position, Some(TitlePosition::Top));
+        assert_eq!(style.font_size, Some(72));
+        assert_eq!(style.outline, Some(4.0));
+        assert_eq!(style.color.as_deref(), Some("#FFFFFF"));
+        assert_eq!(style.outline_color.as_deref(), Some("#000000"));
+        // Clear resets to None, and undo restores it.
+        h.apply(
+            Command::from_json(&format!(
+                r#"{{"op":"set_clip_title_style","index":{idx},"clear":true}}"#
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(h.current().clips[idx].title_style, None);
+        assert!(h.undo());
+        assert!(h.current().clips[idx].title_style.is_some());
+
+        // Bad inputs are rejected atomically.
+        assert!(h
+            .apply(Command::SetClipVolume {
+                index: 0,
+                volume: Some(-0.5),
+            })
+            .is_err());
+        assert!(h
+            .apply(Command::SetClipVolume {
+                index: 0,
+                volume: Some(f64::NAN),
+            })
+            .is_err());
+        assert!(h
+            .apply(Command::SetClipInPoint {
+                index: 0,
+                in_point: Tick::from_seconds(-1.0),
+            })
+            .is_err());
+        assert!(h
+            .apply(Command::SetTrackMuted {
+                track: "missing".into(),
+                muted: true,
+            })
+            .is_err());
+        assert!(h
+            .apply(
+                Command::from_json(
+                    r#"{"op":"add_clip","src":"","duration":2,"track":"v1","caption":"不允许"}"#
+                )
+                .unwrap()
+            )
+            .is_err());
+        assert!(h
+            .apply(
+                Command::from_json(&format!(
+                    r#"{{"op":"set_clip_title_style","index":{idx},"font_size":0}}"#
+                ))
+                .unwrap()
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn split_clip_advances_in_point_for_video_and_keeps_zero_for_image() {
+        let mut t = base_timeline();
+        t.clips[0].src = "scene.mp4".into();
+        t.clips[0].duration = Tick::from_seconds(6.0);
+        t.clips[0].in_point = Tick::from_seconds(2.0);
+        t.transitions.clear();
+        apply(&mut t, Command::SplitClip { index: 0 }).unwrap();
+        assert_eq!(t.clips[0].duration, Tick::from_seconds(3.0));
+        assert_eq!(t.clips[0].in_point, Tick::from_seconds(2.0));
+        assert_eq!(t.clips[1].duration, Tick::from_seconds(3.0));
+        assert_eq!(t.clips[1].in_point, Tick::from_seconds(5.0));
+
+        // Image clip at index 2 (b.webp, 3 s) stays at in_point 0 on both halves.
+        apply(&mut t, Command::SplitClip { index: 2 }).unwrap();
+        assert_eq!(t.clips[2].in_point, Tick::ZERO);
+        assert_eq!(t.clips[3].in_point, Tick::ZERO);
     }
 }
