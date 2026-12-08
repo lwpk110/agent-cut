@@ -63,7 +63,7 @@ pub fn list_tools() -> Vec<Tool> {
                 json!({
                     "timeline_json": {
                         "type": "string",
-                        "description": "时间线 JSON。字段：title、aspect（\"9:16\" 或 \"16:9\"）、fps、clips[{src, duration, caption?}]、transitions[{left, right, type, duration}]（left / right 是两片段的稳定 id；旧文件用 index 时按 index 找左右两片读、缺 index 时按数组位置读；type 可选 cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；旧文件里的 fade 等同 cross-fade）、bgm?、subtitles[{start, end, text}]。"
+                        "description": "时间线 JSON。字段：title、aspect（\"9:16\" 或 \"16:9\"）、fps、tracks?[{id, kind(\"video\"|\"audio\"|\"title\"), name?, visible?, muted?}]、clips[{src, duration, track?, start?, in_point?, volume?, muted?, caption?, title_style?{position?(\"top\"|\"center\"|\"bottom\"), font_size?, outline?, color?, outline_color?, margin_v?}, id?}]、transitions[{left, right, type, duration}]（left / right 是两片段的稳定 id；旧文件用 index 时按 index 找左右两片读、缺 index 时按数组位置读；type 可选 cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；旧文件里的 fade 等同 cross-fade）、bgm?{src, volume?}、subtitles[{start, end, text}]、gap_color?、title_card_color?、subtitle_bg_color?、subtitle_bg_opacity?。"
                     }
                 }),
                 &["timeline_json"],
@@ -153,7 +153,15 @@ pub fn list_tools() -> Vec<Tool> {
         },
         Tool {
             name: "edit_apply",
-            description: "批量编辑时间线：一次传入多个操作，按顺序执行，一批算一步。操作名（op 字段）：add_clip{src, duration, caption?}、remove_clip{index}、move_clip{index, to}、move_clip_to_track{index, track}（把片段移到指定轨道 id；目标轨道必须存在，换轨不丢弃转场，相邻转场休眠、移回同轨恢复）、place_clip{index, track, start}（把片段放到某轨道某时间点；首选轨道放不下时自动换到同种空轨道，都没有则新建一轨；主轨也可落点，空隙渲染为空白段；带转场的片段先移除转场）、add_track{kind, name?}（新增空轨道，kind 为 video / audio / title，id 按 v / a / t + 最小未用序号自动编，name 不给时默认 V2 / A1 这类）、rename_track{track, name}（轨道改名，空名拒绝）、delete_track{track}（删轨道；主轨与有片段的轨道删不掉）、duplicate_clip{index}、split_clip{index}（中点切两段）、set_clip_duration{index, duration}、set_all_clip_durations{duration}（全部片段设为同一时长）、set_transition_duration{index, duration}、set_transition_type{index, type}（cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；fade 等同 cross-fade）、add_transition{index, duration, type?}（在边界上新建转场；两片段须同轨相邻、该边界尚无转场，时长须短于两片段，type 缺省为 cross-fade）、remove_transition{index}（删掉边界上的转场；该边界没有转场时拒绝）、set_transition_duration_by_ids{left, right, duration}、set_transition_type_by_ids{left, right, type}、remove_transition_by_ids{left, right}（按片段 id 对寻址、改或删没有边界的休眠转场；该 id 对没有转场时拒绝）、scale_clips{factor}（片段与字幕同倍数缩放）、shift_subtitles{seconds}、set_bgm{src, volume?}、clear_bgm{}。序号均为 0 起。任一操作失败或最终校验不通过时整批不做、原时间线不变；不静默截断或修正。返回新的时间线 JSON 与紧凑摘要。只改内存里的时间线，不写文件、不渲染、不联网。",
+            description: "批量编辑时间线：一次传入多个操作，按顺序执行，一批算一步。操作名（op 字段）：\
+片段：add_clip{src?, duration, caption?, track?, start?, in_point?, volume?, muted?, title_style?}（默认落主轨；title 轨配合非空 caption 可省略或置空 src）、remove_clip{index}、move_clip{index, to}、move_clip_to_track{index, track}（把片段移到指定轨道 id；换轨不丢弃转场，相邻转场休眠、移回同轨恢复）、place_clip{index, track, start}（落点到指定轨道时间点；首选轨道放不下时自动换同种空轨道，否则新建一轨；主轨也可落点，空隙渲染为空白段；带转场片段须先移除转场）、duplicate_clip{index}、split_clip{index}（中点切两段；音视频后半段自动顺延 in_point）、set_clip_duration{index, duration}、set_clip_caption{index, caption}（null 清除）、set_clip_volume{index, volume}（非负有限数，0 静音，null 恢复 1.0）、set_clip_muted{index, muted}、set_clip_in_point{index, in_point}（非负入点秒数，裁切素材起始偏移）、set_clip_title_style{index, position?, font_size?, outline?, color?, outline_color?, margin_v?, clear?}（花字样式：position 为 top/center/bottom，font_size>0，outline/outline_width>=0，color/outline_color 为 #RRGGBB，clear=true 重置默认）、set_all_clip_durations{duration}（全部片段设为同一时长）、scale_clips{factor}（片段与字幕同倍数缩放）；\
+轨道：add_track{kind, name?}（kind 为 video / audio / title，id 按 v/a/t + 最小未用序号自动编）、rename_track{track, name}（空名拒绝）、delete_track{track}（主轨与有片段的轨道不可删）、set_track_muted{track, muted}（轨道静音开关）；\
+转场：add_transition{index, duration, type?}（在同轨相邻边界新建转场，时长须短于两片段，type 缺省 cross-fade）、remove_transition{index}、set_transition_duration{index, duration}、set_transition_type{index, type}（cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；fade 等同 cross-fade）、set_transition_duration_by_ids{left, right, duration}、set_transition_type_by_ids{left, right, type}、remove_transition_by_ids{left, right}（按片段 id 对编辑或删除休眠转场）；\
+字幕：add_subtitle{start, end, text?}、remove_subtitle{index}、set_subtitle{index, start?, end?, text?}（局部更新字幕字段）、shift_subtitles{seconds}；\
+全局与外观：set_title{title}、set_aspect{aspect}（\"9:16\" 或 \"16:9\"）、set_fps{fps}（>0）、set_gap_color{color}（#RRGGBB 或 null 恢复黑色）、set_title_card_color{color}（#RRGGBB 或 null 清除）、set_subtitle_bg_color{color}（#RRGGBB 或 null 清除）、set_subtitle_bg_opacity{opacity}（0-100 或 null 恢复完全不透明）；\
+BGM：set_bgm{src, volume?}（渲染自动循环并截断至总时长）、set_bgm_volume{volume}（0-1，无 BGM 时拒绝）、clear_bgm{}；\
+组合：batch{commands}（嵌套子操作数组，展平为同一原子批处理）。\
+序号均为 0 起。任一操作失败或最终校验不通过时整批不做、原时间线不变；不静默截断或修正。返回新的时间线 JSON 与紧凑摘要。只改内存里的时间线，不写文件、不渲染、不联网。",
             input_schema: object_schema(
                 json!({
                     "timeline_json": {
@@ -427,15 +435,29 @@ pub fn timeline_summary(timeline: &agent_cut_core::timeline::Timeline) -> Value 
                     (s, e)
                 }
             };
-            json!({
-                "index": i,
-                "track": clip.track,
-                "src": clip.src,
-                "duration": clip.duration.to_seconds(),
-                "start": clip_start.to_seconds(),
-                "end": clip_end.to_seconds(),
-                "caption": clip.caption,
-            })
+            let mut entry = serde_json::Map::new();
+            entry.insert("index".into(), json!(i));
+            entry.insert("track".into(), json!(clip.track));
+            entry.insert("src".into(), json!(clip.src));
+            entry.insert("duration".into(), json!(clip.duration.to_seconds()));
+            entry.insert("start".into(), json!(clip_start.to_seconds()));
+            entry.insert("end".into(), json!(clip_end.to_seconds()));
+            entry.insert("caption".into(), json!(clip.caption));
+            if clip.in_point.is_positive() {
+                entry.insert("in_point".into(), json!(clip.in_point.to_seconds()));
+            }
+            if let Some(vol) = clip.volume {
+                entry.insert("volume".into(), json!(vol));
+            }
+            if clip.muted {
+                entry.insert("muted".into(), json!(true));
+            }
+            if let Some(style) = &clip.title_style {
+                if !style.is_empty() {
+                    entry.insert("title_style".into(), json!(style));
+                }
+            }
+            Value::Object(entry)
         })
         .collect();
     let transitions: Vec<Value> = timeline
@@ -1472,5 +1494,144 @@ mod tests {
         assert_eq!(out["clips"][2]["end"], json!(2.0));
         assert_eq!(out["clips"][3]["start"], json!(1.5));
         assert_eq!(out["clips"][3]["end"], json!(3.5));
+    }
+
+    #[test]
+    fn edit_apply_description_documents_every_command_op() {
+        let edit_tool = list_tools()
+            .into_iter()
+            .find(|t| t.name == "edit_apply")
+            .expect("edit_apply tool");
+        let desc = edit_tool.description;
+        let all_ops = [
+            "add_clip",
+            "remove_clip",
+            "move_clip",
+            "move_clip_to_track",
+            "place_clip",
+            "add_track",
+            "rename_track",
+            "delete_track",
+            "set_track_muted",
+            "duplicate_clip",
+            "split_clip",
+            "set_clip_duration",
+            "set_clip_caption",
+            "set_clip_volume",
+            "set_clip_muted",
+            "set_clip_in_point",
+            "set_clip_title_style",
+            "set_all_clip_durations",
+            "set_transition_duration",
+            "set_transition_type",
+            "add_transition",
+            "remove_transition",
+            "set_transition_duration_by_ids",
+            "set_transition_type_by_ids",
+            "remove_transition_by_ids",
+            "add_subtitle",
+            "remove_subtitle",
+            "set_subtitle",
+            "set_title",
+            "set_aspect",
+            "set_fps",
+            "set_gap_color",
+            "set_title_card_color",
+            "set_subtitle_bg_color",
+            "set_subtitle_bg_opacity",
+            "set_bgm_volume",
+            "scale_clips",
+            "shift_subtitles",
+            "set_bgm",
+            "clear_bgm",
+            "batch",
+        ];
+        for op in all_ops {
+            assert!(
+                desc.contains(op),
+                "edit_apply description is missing op `{op}`"
+            );
+        }
+    }
+
+    #[test]
+    fn edit_apply_and_plan_render_ep1_24s_workflow() {
+        // Start from a minimal 1-clip timeline and build the 5-shot 24s
+        // 《萧惊鸿》Ep1 timeline purely through `edit_apply`.
+        let seed = r#"{
+            "title": "草稿",
+            "aspect": "9:16",
+            "fps": 30,
+            "clips": [{"src": "ep1_s1.mp4", "duration": 2.5}]
+        }"#;
+        let ops = json!([
+            {"op": "set_title", "title": "萧惊鸿-第1集-24s"},
+            {"op": "set_clip_volume", "index": 0, "volume": 0.25},
+            {"op": "add_clip", "src": "ep1_s2.mp4", "duration": 5.5},
+            {"op": "add_clip", "src": "ep1_s3.mp4", "duration": 6.0},
+            {"op": "add_clip", "src": "ep1_s4.mp4", "duration": 5.5},
+            {"op": "add_clip", "src": "ep1_s5.mp4", "duration": 4.5, "in_point": 3.5, "volume": 0.3},
+            {"op": "add_track", "kind": "title", "name": "花字"},
+            {
+                "op": "add_clip",
+                "src": "",
+                "duration": 2.5,
+                "track": "t1",
+                "start": 0,
+                "caption": "萧惊鸿 · 第一集",
+                "title_style": {"position": "top", "font_size": 76, "outline": 4}
+            },
+            {
+                "op": "add_clip",
+                "src": "",
+                "duration": 4.0,
+                "track": "t1",
+                "start": 20.0,
+                "caption": "未完待续"
+            },
+            {
+                "op": "set_clip_title_style",
+                "index": 6,
+                "position": "center",
+                "font_size": 88,
+                "outline": 4,
+                "color": "#FFFFFF",
+                "outline_color": "#000000"
+            },
+            {"op": "add_subtitle", "start": 2.8, "end": 7.8, "text": "你以为，这一剑我真不敢落？"},
+            {"op": "add_subtitle", "start": 8.2, "end": 13.8, "text": "萧氏满门血债，今日先讨第一笔。"},
+            {"op": "add_subtitle", "start": 14.2, "end": 19.3, "text": "记住我的名字——萧惊鸿。"},
+            {"op": "set_bgm", "src": "bgm_loop.mp3", "volume": 0.15}
+        ]);
+        let edited = edit_apply_json(seed, &ops).unwrap();
+        assert_eq!(edited["ok"], json!(true));
+        assert!((edited["total_duration_secs"].as_f64().unwrap() - 24.0).abs() < 1e-9);
+        assert_eq!(edited["summary"]["clips"][0]["volume"], json!(0.25));
+        assert_eq!(edited["summary"]["clips"][4]["in_point"], json!(3.5));
+
+        let new_json = edited["timeline_json"].as_str().unwrap();
+        let validated = validate_timeline_json(new_json).unwrap();
+        assert_eq!(validated["ok"], json!(true));
+
+        let plan = plan_render_json(new_json, "ep1_24s.mp4").unwrap();
+        let argv: Vec<&str> = plan["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let joined = argv.join(" ");
+        assert!(
+            joined.contains("-stream_loop -1 -i bgm_loop.mp3"),
+            "{joined}"
+        );
+        assert!(joined.contains("trim=start=3.5:duration=4.5"), "{joined}");
+        assert!(joined.contains("atrim=start=3.5:duration=4.5"), "{joined}");
+        assert!(joined.contains("volume=0.25"), "{joined}");
+        assert!(
+            joined.contains("amix=inputs=2:normalize=0[aout]"),
+            "{joined}"
+        );
+        assert!(joined.contains("-c:a aac"), "{joined}");
     }
 }

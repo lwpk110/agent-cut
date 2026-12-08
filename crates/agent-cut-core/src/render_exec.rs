@@ -47,8 +47,10 @@
 //! execution (not confirmed, invalid timeline, cannot start the
 //! process) and for I/O failures such as writing the ASS file.
 
-use crate::render::{build_ass, needs_ass, plan_ffmpeg};
-use crate::timeline::{Timeline, TimelineError};
+use crate::render::{
+    build_ass, is_image_src, needs_ass, plan_ffmpeg_with_options, RenderPlanOptions,
+};
+use crate::timeline::{Timeline, TimelineError, TrackKind};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -143,7 +145,8 @@ pub fn render_with_tools(
     }
     timeline.validate()?;
 
-    let argv = plan_ffmpeg(timeline, &output.to_string_lossy())?;
+    let plan_options = probe_audio_availability(timeline, ffprobe);
+    let argv = plan_ffmpeg_with_options(timeline, &output.to_string_lossy(), &plan_options)?;
 
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() {
@@ -224,6 +227,42 @@ pub fn render_with_tools(
             )),
         }),
     }
+}
+
+/// Probe distinct local video/audio clip inputs before planning so
+/// video clips without an audio stream safely fall back to `anullsrc`
+/// instead of referencing a missing `[{inp}:a]` stream.
+///
+/// Missing files or probe failures are ignored here so ffmpeg (or a
+/// test stub binary) still reports the error cleanly.
+fn probe_audio_availability(timeline: &Timeline, ffprobe: &Path) -> RenderPlanOptions {
+    let mut options = RenderPlanOptions::default();
+    for clip in &timeline.clips {
+        if clip.src.trim().is_empty()
+            || clip.muted
+            || clip.effective_volume() <= 0.0
+            || is_image_src(&clip.src)
+        {
+            continue;
+        }
+        let track = timeline.tracks.iter().find(|t| t.id == clip.track);
+        if track.is_some_and(|t| t.muted || t.kind == TrackKind::Title) {
+            continue;
+        }
+        if options.has_audio_by_src.contains_key(&clip.src) {
+            continue;
+        }
+        let path = Path::new(&clip.src);
+        if !path.is_file() {
+            continue;
+        }
+        if let Ok(probe) = probe_file(path, ffprobe) {
+            options
+                .has_audio_by_src
+                .insert(clip.src.clone(), probe.has_audio);
+        }
+    }
+    options
 }
 
 /// Run ffprobe on `path` and parse the result.
@@ -345,7 +384,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: Some("青溪雪夜".into()),
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-1".into(),
@@ -354,7 +393,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![Transition {
@@ -582,7 +621,7 @@ mod tests {
                 track: DEFAULT_TRACK_ID.into(),
                 start: None,
                 caption: None,
-                extra: Default::default(),
+                ..Default::default()
             }],
             transitions: vec![],
             bgm: None,
@@ -617,7 +656,7 @@ mod tests {
             .arg(&src)
             .output();
         assert!(
-            matches!(made, Ok(o) if o.status.success()) && src.exists(),
+            matches!(made, Ok(ref o) if o.status.success()) && src.exists(),
             "failed to make {name}"
         );
         src
@@ -663,7 +702,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-4".into(),
@@ -672,7 +711,7 @@ mod tests {
                     track: "v2".into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![],
@@ -732,7 +771,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-6".into(),
@@ -741,7 +780,7 @@ mod tests {
                     track: "v2".into(),
                     start: Some(Tick::from_seconds(1.0)),
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![],
@@ -792,7 +831,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-8".into(),
@@ -801,7 +840,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: Some(Tick::from_seconds(3.0)),
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![],
@@ -875,7 +914,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-10".into(),
@@ -884,7 +923,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: Some(Tick::from_seconds(3.0)),
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![],
@@ -1027,7 +1066,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-12".into(),
@@ -1036,7 +1075,7 @@ mod tests {
                     track: "t1".into(),
                     start: None,
                     caption: Some("标题".into()),
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![],
@@ -1106,7 +1145,7 @@ mod tests {
                 track: DEFAULT_TRACK_ID.into(),
                 start: None,
                 caption: None,
-                extra: Default::default(),
+                ..Default::default()
             }],
             transitions: vec![],
             bgm: None,
@@ -1186,7 +1225,7 @@ mod tests {
                 track: DEFAULT_TRACK_ID.into(),
                 start: None,
                 caption: None,
-                extra: Default::default(),
+                ..Default::default()
             }],
             transitions: vec![],
             bgm: None,
@@ -1258,7 +1297,7 @@ mod tests {
                 track: DEFAULT_TRACK_ID.into(),
                 start: None,
                 caption: None,
-                extra: Default::default(),
+                ..Default::default()
             }],
             transitions: vec![],
             bgm: None,
@@ -1330,7 +1369,7 @@ mod tests {
                     track: "v2".into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-16".into(),
@@ -1339,7 +1378,7 @@ mod tests {
                     track: "v2".into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-17".into(),
@@ -1348,7 +1387,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![Transition {
@@ -1389,7 +1428,7 @@ mod tests {
             .arg(&src)
             .output();
         assert!(
-            matches!(made, Ok(o) if o.status.success()) && src.exists(),
+            matches!(made, Ok(ref o) if o.status.success()) && src.exists(),
             "failed to make {name}"
         );
         src
@@ -1435,7 +1474,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-19".into(),
@@ -1444,7 +1483,7 @@ mod tests {
                     track: "a1".into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![],
@@ -1507,7 +1546,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-21".into(),
@@ -1516,7 +1555,7 @@ mod tests {
                     track: "t1".into(),
                     start: None,
                     caption: Some("第一章".into()),
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-22".into(),
@@ -1525,7 +1564,7 @@ mod tests {
                     track: "t1".into(),
                     start: None,
                     caption: Some("第二章".into()),
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![],
@@ -1590,7 +1629,7 @@ mod tests {
                     track: "t1".into(),
                     start: None,
                     caption: Some("第一章".into()),
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-24".into(),
@@ -1599,7 +1638,7 @@ mod tests {
                     track: "t1".into(),
                     start: None,
                     caption: Some("第二章".into()),
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-25".into(),
@@ -1608,7 +1647,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![Transition {
@@ -1666,7 +1705,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-27".into(),
@@ -1675,7 +1714,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
                 Clip {
                     id: "clip-28".into(),
@@ -1684,7 +1723,7 @@ mod tests {
                     track: DEFAULT_TRACK_ID.into(),
                     start: None,
                     caption: None,
-                    extra: Default::default(),
+                    ..Default::default()
                 },
             ],
             transitions: vec![Transition {
@@ -1704,6 +1743,127 @@ mod tests {
         let duration = result.duration_secs.expect("duration");
         assert!((duration - 1.3).abs() < 0.15, "duration {duration}");
         assert!(out.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn make_video_mp4(dir: &Path, name: &str, color: &str, dur: f64, freq: Option<u32>) -> PathBuf {
+        let src = dir.join(name);
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args([
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("color=c={color}:s=320x240:d={dur}:r=30"),
+        ]);
+        if let Some(f) = freq {
+            cmd.args([
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("sine=frequency={f}:duration={dur}:sample_rate=44100"),
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ]);
+        } else {
+            cmd.args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-an"]);
+        }
+        let made = cmd.arg(&src).output();
+        assert!(
+            matches!(made, Ok(ref o) if o.status.success()) && src.exists(),
+            "failed to make {name}: {:?}",
+            made.map(|o| String::from_utf8_lossy(&o.stderr).into_owned())
+        );
+        src
+    }
+
+    #[test]
+    fn renders_video_audio_mix_silent_mp4_in_point_looped_bgm_and_styled_titles() {
+        // Real end-to-end smoke test covering all P0 + P1 features:
+        // - Shot 1: 2.0s MP4 WITH audio (440 Hz, 44.1kHz mono -> resampled to 48kHz stereo), volume 0.3
+        // - Shot 2: 2.0s SILENT MP4 (no audio stream -> probed by ffprobe & safely bridged via anullsrc),
+        //   joined to Shot 1 via 0.5s cross-fade (xfade + acrossfade)
+        // - Shot 3: 2.0s MP4 WITH audio (880 Hz), trimmed from in_point=1.5s of a 4.0s source
+        // - Short 1.0s BGM looped via -stream_loop -1 and trimmed to total 5.5s
+        // - Top-aligned and bottom-aligned styled Title captions + subtitle
+        if !tool_available("ffmpeg") || !tool_available("ffprobe") {
+            return;
+        }
+        let dir = test_dir("p0-p1-full-render");
+        let shot1 = make_video_mp4(&dir, "shot1.mp4", "red", 2.5, Some(440));
+        let shot2 = make_video_mp4(&dir, "shot2_silent.mp4", "green", 2.5, None);
+        let shot3 = make_video_mp4(&dir, "shot3.mp4", "blue", 4.0, Some(880));
+        let short_bgm = make_tone_wav(&dir, "short_bgm.wav", 220, 1.0);
+
+        let timeline_json = serde_json::json!({
+            "title": "p0-p1-smoke",
+            "aspect": "9:16",
+            "fps": 30,
+            "tracks": [
+                {"id": "v1", "kind": "video", "name": "主轨"},
+                {"id": "t1", "kind": "title", "name": "花字"}
+            ],
+            "clips": [
+                {"src": shot1.to_string_lossy(), "duration": 2.0, "volume": 0.3},
+                {"src": shot2.to_string_lossy(), "duration": 2.0},
+                {"src": shot3.to_string_lossy(), "duration": 2.0, "in_point": 1.5, "volume": 0.8},
+                {
+                    "src": "",
+                    "duration": 2.0,
+                    "track": "t1",
+                    "start": 0.0,
+                    "caption": "萧惊鸿 · 第一集",
+                    "title_style": {
+                        "position": "top",
+                        "font_size": 76,
+                        "outline": 4,
+                        "color": "#FFF6D6",
+                        "outline_color": "#1A120B"
+                    }
+                },
+                {
+                    "src": "",
+                    "duration": 2.0,
+                    "track": "t1",
+                    "start": 3.5,
+                    "caption": "未完待续",
+                    "title_style": {
+                        "position": "bottom",
+                        "font_size": 80,
+                        "outline": 3
+                    }
+                }
+            ],
+            "transitions": [{"index": 0, "type": "cross-fade", "duration": 0.5}],
+            "bgm": {"src": short_bgm.to_string_lossy(), "volume": 0.15},
+            "subtitles": [
+                {"start": 1.5, "end": 4.0, "text": "这一剑，我等了十年。"}
+            ]
+        })
+        .to_string();
+        let timeline = Timeline::from_json(&timeline_json).unwrap();
+        // Total = 2.0 + 2.0 - 0.5 + 2.0 = 5.5 s.
+        assert_eq!(timeline.total_duration(), Tick::from_seconds(5.5));
+
+        let out = dir.join("ep1_smoke.mp4");
+        let result = render(&timeline, &out, true).unwrap();
+        assert!(result.success, "render failed: {:?}", result.error);
+        assert_eq!(result.ffmpeg_exit_code, Some(0));
+        assert_eq!(result.width, Some(1080));
+        assert_eq!(result.height, Some(1920));
+        assert!(result.has_audio, "output must carry mixed audio");
+        let duration = result.duration_secs.expect("duration");
+        assert!(
+            (duration - 5.5).abs() < 0.2,
+            "expected ~5.5s, got {duration}"
+        );
+        assert!(out.exists());
+        assert!(dir.join("ep1_smoke.ass").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

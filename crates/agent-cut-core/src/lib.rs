@@ -15,4 +15,6 @@ pub mod timeline;
 
 pub use command::{apply, Command, CommandError, Commit, History};
 pub use tick::{Tick, TICKS_PER_SECOND};
-pub use timeline::{Bgm, Clip, Subtitle, Timeline, Track, TrackKind, Transition};
+pub use timeline::{
+    Bgm, Clip, Subtitle, Timeline, TitlePosition, TitleStyle, Track, TrackKind, Transition,
+};
