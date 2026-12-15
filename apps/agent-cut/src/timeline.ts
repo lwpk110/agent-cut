@@ -44,13 +44,8 @@ export const PROJECT_FORMAT_VERSION = 1;
  *  track 时都落到这条轨道（与后端 Rust `DEFAULT_TRACK_ID` 一致）。 */
 export const DEFAULT_TRACK_ID = "v1";
 
-/** 轨道上 1 秒 = 48px（轨道渲染与拖拽换算共用；与 main.ts、
- *  style.css 的刻度一致）。 */
+/** 缩放的初始值，播放头和拖动共用同一比例。 */
 export const PX_PER_SEC = 48;
-
-/** 转场标记在轨道上的固定宽度（px；与 style.css 的
- *  `.transition-mark` 宽度一致）。标记不占时间，只占位置。 */
-export const TRANSITION_MARK_PX = 30;
 
 /** 轨道类型（与后端 Rust `TrackKind` 同步）：video 视频轨、
  *  audio 音频轨、title 标题轨。其他字符串解析时报错拒绝。 */
@@ -234,8 +229,29 @@ export interface Clip {
    *  也接受显式开始时间（空隙渲染为空白段，见 validateLocally）。 */
   start?: number | null;
   caption?: string | null;
+  /** 源素材入点秒数。旧工程缺省为 0，必须是非负有限数。 */
+  in_point?: number;
+  /** 原声音轨音量倍率。旧工程缺省为 1，字段省略时沿用该值。 */
+  volume?: number;
+  /** 静音源素材原声。旧工程缺省为 false。 */
+  muted?: boolean;
+  /** 标题轨花字样式；未知子字段随对象一并保留。 */
+  title_style?: TitleStyle;
   /** 未知 clip 字段，解析时收进、序列化时原样写回。 */
   extra?: Record<string, unknown>;
+}
+
+export type TitlePosition = "top" | "center" | "bottom";
+
+/** 与 Rust `TitleStyle` 对齐，同时保留未来版本添加的样式键。 */
+export interface TitleStyle {
+  position?: TitlePosition;
+  font_size?: number;
+  outline?: number;
+  color?: string;
+  outline_color?: string;
+  margin_v?: number;
+  [key: string]: unknown;
 }
 
 export interface Transition {
@@ -569,8 +585,8 @@ export function removeTransitionByIds(
 
 /** 转场类型（与后端 Rust `TransitionKind` 同步）：
  *  cross-fade 交叉淡化（默认）、fade-black 淡入黑场、fade-white
- *  淡入白场、wipe-left 左擦除、wipe-right 右擦除、dissolve 溶解
- *  （旧版遗留，仍可加载）。旧名单词 `fade` 等同 cross-fade，
+ *  淡入白场、wipe-left 左擦除、wipe-right 右擦除、dissolve 逐像素溶解。
+ *  旧名单词 `fade` 等同 cross-fade，
  *  解析时归一化；其他字符串加载时保留原值、校验时报错拒绝。 */
 export const TRANSITION_TYPES: ReadonlyArray<{
   value: string;
@@ -772,68 +788,9 @@ export function formatSecsShort(secs: number): string {
   return `${formatSecsNum(secs)}s`;
 }
 
-/** 轨道上某片段块的左缘 x（px）：按 `renderTrack` 同规则走该
- *  轨道的实际布局累加——片段块宽（时长 × 48px/s，最窄 24px）、
- *  空白段（窗口开始 − 上一窗口结束）× 48px/s、每处转场标记 30px。
- *  拖拽幽灵块用它定位：落点成功时在模拟出的落点后时间线上算，
- *  幽灵块左缘与松手后片段块左缘一致（PUSH-109 前是 秒数 × 48
- *  的近似，带转场的轨道上每过一个转场标记偏左 30px）。 */
-export function laneClipLeftX(t: Timeline, trackId: string, index: number): number {
-  const windows = new Map(trackWindows(t, trackId).map((w) => [w.index, w]));
-  const onTrack = t.clips
-    .map((_c, i) => i)
-    .filter((i) => (t.clips[i].track ?? DEFAULT_TRACK_ID) === trackId);
-  let x = 0;
-  let prevEndMs = 0;
-  for (let j = 0; j < onTrack.length; j++) {
-    const i = onTrack[j];
-    const c = t.clips[i];
-    const win = windows.get(i);
-    const startMs = win ? win.startMs : prevEndMs;
-    const endMs = win ? win.endMs : prevEndMs;
-    if (startMs > prevEndMs) x += ((startMs - prevEndMs) / 1000) * PX_PER_SEC;
-    if (i === index) return x;
-    x += Math.max(24, c.duration * PX_PER_SEC);
-    prevEndMs = Math.max(prevEndMs, endMs);
-    const next = onTrack[j + 1];
-    if (next === i + 1 && transitionAt(t, i)) x += TRANSITION_MARK_PX;
-  }
-  return x;
-}
-
-/** 轨道上某个时间点的 x（px）：按 `renderTrack` 同规则走该轨道
- *  的实际布局——时间落在片段块内时按块内偏移算，落在空白段里时
- *  按空白内的偏移算，落在转场重叠区时按先画的那片块内偏移算；
- *  每处转场标记 30px 不占时间、只把后面的位置往右推。时间超过
- *  轨尾时按最后一窗口结束后的偏移接着算；空轨上就是 秒数 × 48。
- *  被拒绝的落点（红幽灵块）在指针所在行的当前布局里用它定位。 */
-export function laneTimeToX(t: Timeline, trackId: string, timeSecs: number): number {
-  const timeMs = Math.max(0, secsToMs(timeSecs));
-  const windows = new Map(trackWindows(t, trackId).map((w) => [w.index, w]));
-  const onTrack = t.clips
-    .map((_c, i) => i)
-    .filter((i) => (t.clips[i].track ?? DEFAULT_TRACK_ID) === trackId);
-  let x = 0;
-  let prevEndMs = 0;
-  for (let j = 0; j < onTrack.length; j++) {
-    const i = onTrack[j];
-    const c = t.clips[i];
-    const win = windows.get(i);
-    const startMs = win ? win.startMs : prevEndMs;
-    const endMs = win ? win.endMs : prevEndMs;
-    if (timeMs <= startMs) {
-      return x + (Math.max(0, timeMs - prevEndMs) / 1000) * PX_PER_SEC;
-    }
-    if (startMs > prevEndMs) x += ((startMs - prevEndMs) / 1000) * PX_PER_SEC;
-    if (timeMs <= endMs) {
-      return x + ((timeMs - startMs) / 1000) * PX_PER_SEC;
-    }
-    x += Math.max(24, c.duration * PX_PER_SEC);
-    prevEndMs = Math.max(prevEndMs, endMs);
-    const next = onTrack[j + 1];
-    if (next === i + 1 && transitionAt(t, i)) x += TRANSITION_MARK_PX;
-  }
-  return x + (Math.max(0, timeMs - prevEndMs) / 1000) * PX_PER_SEC;
+/** 所有轨道共享工程时间。转场和极短片段都不能挤开后续的切点。 */
+export function laneTimeToX(seconds: number, pxPerSec = PX_PER_SEC) {
+  return Math.max(0, seconds) * pxPerSec;
 }
 
 /** “加到时间线”时新片段的时长（秒）。
@@ -949,10 +906,10 @@ export function scaleSubtitles(
 
 /** 浏览器预览模式下的本地校验（与后端 Rust validate() 同规则）。
  *  在 Tauri 里优先调 validate_timeline 命令；只有调不到命令时才用它。 */
-export function validateLocally(t: Timeline): ValidationResult {
+export function validateLocally(t: Timeline, draft = false): ValidationResult {
   const errors: string[] = [];
   if (!t.fps || t.fps <= 0) errors.push(`fps 必须大于 0，当前 ${t.fps}`);
-  if (t.clips.length === 0) errors.push("timeline 没有片段（clips 为空）");
+  if (!draft && t.clips.length === 0) errors.push("timeline 没有片段（clips 为空）");
   const trackIds = new Set<string>();
   t.tracks.forEach((tr, i) => {
     if (!tr.id) {
@@ -978,6 +935,34 @@ export function validateLocally(t: Timeline): ValidationResult {
     }
     if (!Number.isFinite(c.duration) || c.duration <= 0) {
       errors.push(`片段 ${i + 1} 的时长必须大于 0，当前 ${Number.isFinite(c.duration) ? formatSecs(c.duration) : c.duration}`);
+    }
+    const inPoint = c.in_point ?? 0;
+    if (!Number.isFinite(inPoint) || inPoint < 0) {
+      errors.push(`片段 ${i + 1} 的入点必须是大于或等于 0 的有限秒数，当前 ${inPoint}`);
+    }
+    if (c.volume !== undefined && (!Number.isFinite(c.volume) || c.volume < 0)) {
+      errors.push(`片段 ${i + 1} 的原声音量必须是大于或等于 0 的有限数，当前 ${c.volume}`);
+    }
+    if (c.title_style) {
+      const style = c.title_style as Record<string, unknown>;
+      if (style.position !== undefined && !["top", "center", "bottom"].includes(String(style.position))) {
+        errors.push(`片段 ${i + 1} 的花字位置必须是 top、center 或 bottom`);
+      }
+      if (style.font_size !== undefined && (!Number.isInteger(style.font_size) || Number(style.font_size) <= 0)) {
+        errors.push(`片段 ${i + 1} 的花字字号必须是大于 0 的整数`);
+      }
+      if (style.outline !== undefined && (typeof style.outline !== "number" || !Number.isFinite(style.outline) || style.outline < 0)) {
+        errors.push(`片段 ${i + 1} 的花字描边宽度必须是大于或等于 0 的有限数`);
+      }
+      for (const field of ["color", "outline_color"] as const) {
+        const value = style[field];
+        if (value !== undefined && (typeof value !== "string" || !isValidHexColor(value))) {
+          errors.push(`片段 ${i + 1} 的花字颜色必须是 #RRGGBB 格式`);
+        }
+      }
+      if (style.margin_v !== undefined && (!Number.isInteger(style.margin_v) || Number(style.margin_v) < 0)) {
+        errors.push(`片段 ${i + 1} 的花字垂直边距必须是大于或等于 0 的整数`);
+      }
     }
     if (!trackIds.has(trackId)) {
       errors.push(`片段 ${i + 1} 的轨道 "${trackId}" 不存在`);
@@ -1101,7 +1086,7 @@ export function validateLocally(t: Timeline): ValidationResult {
       !Number.isFinite(s.end) ||
       s.start < 0 ||
       s.start >= s.end ||
-      s.end > total
+      (!draft && s.end > total)
     ) {
       errors.push(`字幕 ${i + 1} 的时间范围无效（${formatSecsNum(s.start)}..${formatSecsNum(s.end)}，总时长 ${formatSecs(total)}）`);
     }
@@ -1196,7 +1181,10 @@ export function parseTimeline(raw: unknown): Timeline {
   for (const [k, v] of Object.entries(obj)) {
     if (!KNOWN_TOP.has(k)) extra[k] = v;
   }
-  const KNOWN_CLIP = new Set(["id", "src", "duration", "track", "start", "caption"]);
+  const KNOWN_CLIP = new Set([
+    "id", "src", "duration", "track", "start", "caption",
+    "in_point", "volume", "muted", "title_style",
+  ]);
 
   // 片段 id（PUSH-100 派生、PUSH-101 去重，与后端
   // `assign_missing_clip_ids` 同规则）：有就原样保留，缺失
@@ -1208,11 +1196,27 @@ export function parseTimeline(raw: unknown): Timeline {
   // 加载直接拒绝，请先改掉文件里的重复 id 再打开；只给 index
   // 的旧转场不受影响，按 index 派生最终 id。所以解析后每片段
   // 都有唯一的 id。
-  const parsedClips: Clip[] = clips.map((c) => {
+  const parsedClips: Clip[] = clips.map((c, clipIndex) => {
     const clip = c as Record<string, unknown>;
     const clipExtra: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(clip)) {
       if (!KNOWN_CLIP.has(k)) clipExtra[k] = v;
+    }
+    if (clip.in_point !== undefined && typeof clip.in_point !== "number") {
+      throw new Error(`片段 ${clipIndex + 1} 的 in_point 必须是数字`);
+    }
+    if (clip.volume !== undefined && clip.volume !== null && typeof clip.volume !== "number") {
+      throw new Error(`片段 ${clipIndex + 1} 的 volume 必须是数字`);
+    }
+    if (clip.muted !== undefined && typeof clip.muted !== "boolean") {
+      throw new Error(`片段 ${clipIndex + 1} 的 muted 必须是布尔值`);
+    }
+    let titleStyle: TitleStyle | undefined;
+    if (clip.title_style !== undefined && clip.title_style !== null) {
+      if (typeof clip.title_style !== "object" || Array.isArray(clip.title_style)) {
+        throw new Error(`片段 ${clipIndex + 1} 的 title_style 必须是对象`);
+      }
+      titleStyle = { ...(clip.title_style as Record<string, unknown>) } as TitleStyle;
     }
     return {
       id: typeof clip.id === "string" && clip.id ? clip.id : undefined,
@@ -1225,6 +1229,10 @@ export function parseTimeline(raw: unknown): Timeline {
       start: typeof clip.start === "number" ? clip.start : undefined,
       caption:
         typeof clip.caption === "string" ? clip.caption : undefined,
+      in_point: typeof clip.in_point === "number" ? clip.in_point : 0,
+      volume: typeof clip.volume === "number" ? clip.volume : undefined,
+      muted: typeof clip.muted === "boolean" ? clip.muted : false,
+      ...(titleStyle ? { title_style: titleStyle } : {}),
       ...(Object.keys(clipExtra).length > 0 ? { extra: clipExtra } : {}),
     };
   });
@@ -1345,21 +1353,34 @@ export function parseTimeline(raw: unknown): Timeline {
  *  都写回，未知字段（extra）原样写回。 */
 export function serializeTimeline(t: Timeline): string {
   const out: Record<string, unknown> = {
+    // 未知顶层字段先写，确保不会遮住新版本编辑器维护的已知字段。
+    ...(t.extra ?? {}),
     "agent-cut-project": t["agent-cut-project"],
     title: t.title,
     aspect: t.aspect,
     fps: t.fps,
     tracks: t.tracks,
     clips: t.clips.map((c) => ({
+      // 老版本的 extra 可能含有本版本新认识的字段，先过滤再铺开，
+      // 否则字段被设为 false 或清空时会从 extra 中意外复活。
+      ...Object.fromEntries(
+        Object.entries(c.extra ?? {}).filter(([key]) =>
+          !["id", "src", "duration", "track", "start", "caption", "in_point", "volume", "muted", "title_style"].includes(key),
+        ),
+      ),
       src: c.src,
       duration: c.duration,
       track: c.track ?? DEFAULT_TRACK_ID,
       ...(c.start !== undefined && c.start !== null ? { start: c.start } : {}),
+      ...(c.in_point !== undefined && c.in_point !== 0 ? { in_point: c.in_point } : {}),
+      ...(c.volume !== undefined && c.volume !== null ? { volume: c.volume } : {}),
+      ...(c.muted ? { muted: true } : {}),
       ...(c.caption !== undefined && c.caption !== null ? { caption: c.caption } : {}),
-      // id 写在最后：与后端 serde 字段顺序一致
-      //（src、duration、track、start、caption、id，PUSH-100）。
+      ...(c.title_style !== undefined && c.title_style !== null
+        ? { title_style: c.title_style }
+        : {}),
+      // id 保持在已知字段末尾，与后端 serde 字段顺序相近。
       ...(c.id ? { id: c.id } : {}),
-      ...(c.extra ?? {}),
     })),
     transitions: t.transitions,
     bgm: t.bgm,
@@ -1376,48 +1397,45 @@ export function serializeTimeline(t: Timeline): string {
     ...(t.subtitleBgOpacity !== undefined && t.subtitleBgOpacity !== null
       ? { subtitle_bg_opacity: t.subtitleBgOpacity }
       : {}),
-    ...(t.extra ?? {}),
   };
   return JSON.stringify(out, null, 2);
 }
 
-/** 内置示例：与 ~/workspace/custom-skills/video-edit/examples/timeline-csjn-test.json
- *  同内容（《长生纪年》第一卷推书视频测试版），src 为示例图片的本地路径，
- *  仅用于界面演示，不联网、不改原文件。 */
+/** 示例画面随前端离线分发，桌面端用资源目录中的绝对路径渲染。 */
 export const SAMPLE_TIMELINE: Timeline = {
   "agent-cut-project": PROJECT_FORMAT_VERSION,
-  title: "《长生纪年》第一卷推书视频（测试版，10.5 秒）",
-  aspect: "9:16",
+  title: "山海之间",
+  aspect: "16:9",
   fps: 30,
   tracks: [defaultMainTrack()],
   clips: [
     {
       id: "clip-0",
-      src: "/home/hatch/workspace/imagine_media/media-generation-qingxi-town-vol1-0-72368ec6-b2cd-4805-9754-394568e627ac.webp",
+      src: "/sample/01.webp",
       duration: 3,
       track: "v1",
-      caption: "青溪雪夜",
+      caption: "晨光初照",
     },
     {
       id: "clip-1",
-      src: "/home/hatch/workspace/imagine_media/media-generation-shen-qingya-vol1-0-694693cc-8b91-4d4b-b3ed-ed52572c70f0.webp",
+      src: "/sample/02.webp",
       duration: 3,
       track: "v1",
-      caption: "沈青崖，25 岁木匠",
+      caption: "海岬灯塔",
     },
     {
       id: "clip-2",
-      src: "/home/hatch/workspace/imagine_media/media-generation-su-wanqing-vol1-0-b607a15d-c809-4d4b-b3ed-ed52572c70f0.webp",
+      src: "/sample/03.webp",
       duration: 3,
       track: "v1",
-      caption: "苏晚晴，掌心写字",
+      caption: "落日归帆",
     },
     {
       id: "clip-3",
-      src: "/home/hatch/workspace/imagine_media/media-generation-oil-lamp-scene-vol1-0-be57980b-1d33-4992-bea2-f443146d2662.webp",
+      src: "/sample/04.webp",
       duration: 3,
       track: "v1",
-      caption: "油灯下补衣",
+      caption: "月下泊岸",
     },
   ],
   transitions: [
@@ -1427,9 +1445,9 @@ export const SAMPLE_TIMELINE: Timeline = {
   ],
   bgm: null,
   subtitles: [
-    { start: 0, end: 3, text: "雪夜青溪，一饭收留" },
-    { start: 3, end: 6, text: "沈青崖给自己打了一口无钉棺" },
-    { start: 6, end: 9, text: "哑妻苏晚晴，掌心写字" },
-    { start: 9, end: 10.5, text: "陪故人走完一世" },
+    { start: 0, end: 3, text: "清晨，风从山那边来" },
+    { start: 3, end: 6, text: "沿着海岸，一路向南" },
+    { start: 6, end: 9, text: "太阳快要落进海里" },
+    { start: 9, end: 10.5, text: "今晚，就在这里停泊" },
   ],
 };

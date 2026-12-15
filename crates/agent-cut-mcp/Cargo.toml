@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version = "1.85"
-description = "MCP server for agent-cut (rmcp, stdio): validate_timeline, plan_render, render (confirm-gated) and search_media backed by agent-cut-core."
+description = "MCP server for agent-cut with local editing and opt-in automated narration and rendering."
 
 [[bin]]
 name = "agent-cut-mcp"
@@ -14,7 +14,13 @@ path = "src/main.rs"
 serde.workspace = true
 serde_json.workspace = true
 rmcp.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+base64 = "0.23"
+fs4 = "1.1"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ring = "0.17"
+tempfile = "3"
 agent-cut-core = { path = "../agent-cut-core" }
 
 [dev-dependencies]

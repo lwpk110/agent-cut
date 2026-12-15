@@ -1,6 +1,6 @@
 //! Tauri 2 shell for agent-cut.
 //!
-//! Fourteen commands:
+//! 工程读写和素材选择由 project 模块处理，渲染和编辑命令如下。
 //! - `get_timeline`: parse a timeline JSON string and return it normalised.
 //! - `validate_timeline`: check a timeline and return errors, if any.
 //! - `init_timeline_history`: load a timeline into the editing
@@ -53,7 +53,10 @@ use serde::Serialize;
 use std::sync::Mutex;
 use tauri::Manager;
 
+mod audio;
 mod mobile_media;
+mod project;
+mod recovery;
 
 #[derive(Debug, Serialize)]
 pub struct ValidationResult {
@@ -138,7 +141,8 @@ fn init_timeline_history_impl(
     history: &mut Option<History>,
     json: &str,
 ) -> Result<HistoryState, String> {
-    let timeline = Timeline::from_json(json).map_err(|e: TimelineError| e.to_string())?;
+    let timeline = project::parse_draft(json)?;
+    timeline.validate_draft().map_err(|e| e.to_string())?;
     let fresh = History::new(timeline);
     let state = history_state(&fresh, None);
     *history = Some(fresh);
@@ -155,7 +159,7 @@ fn apply_timeline_command_impl(
 ) -> Result<HistoryState, String> {
     let history = require_history(history)?;
     let command = Command::from_json(command_json).map_err(|e| e.to_string())?;
-    let commit = history.apply(command).map_err(|e| e.to_string())?;
+    let commit = history.apply_draft(command).map_err(|e| e.to_string())?;
     Ok(history_state(history, commit.map(|c| c.description)))
 }
 
@@ -212,6 +216,7 @@ fn timeline_redo(
 #[tauri::command]
 fn plan_render(json: String, output: String) -> Result<Vec<String>, String> {
     let timeline = Timeline::from_json(&json).map_err(|e: TimelineError| e.to_string())?;
+    project::check_render_paths(&timeline, std::path::Path::new(&output))?;
     plan_ffmpeg(&timeline, &output).map_err(|e: TimelineError| e.to_string())
 }
 
@@ -225,13 +230,24 @@ fn plan_render(json: String, output: String) -> Result<Vec<String>, String> {
 /// returned; an ffmpeg failure is still `Ok` with
 /// `success: false` so the caller sees the exit code and error.
 #[tauri::command]
-fn render_timeline(
+async fn render_timeline(
+    json: String,
+    output: String,
+    confirm: Option<bool>,
+) -> Result<RenderResult, String> {
+    tauri::async_runtime::spawn_blocking(move || render_timeline_impl(json, output, confirm))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn render_timeline_impl(
     json: String,
     output: String,
     confirm: Option<bool>,
 ) -> Result<RenderResult, String> {
     let timeline = Timeline::from_json(&json).map_err(|e: TimelineError| e.to_string())?;
     let output_path = std::path::Path::new(&output);
+    project::check_render_paths(&timeline, output_path)?;
     render(&timeline, output_path, confirm.unwrap_or(false)).map_err(|e| e.to_string())
 }
 
@@ -279,21 +295,32 @@ fn add_media_file_impl(library: &mut MediaLibrary, path: &str) -> Result<MediaIt
 }
 
 #[tauri::command]
-fn add_media_root(
-    path: String,
-    library: tauri::State<'_, Mutex<MediaLibrary>>,
-) -> Result<IndexReport, String> {
-    let mut library = library.lock().map_err(|e| format!("媒体库锁失败: {e}"))?;
-    add_media_root_impl(&mut library, &path)
+async fn add_media_root(path: String, app: tauri::AppHandle) -> Result<IndexReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<MediaLibrary>>();
+        let mut library = state.lock().map_err(|e| format!("媒体库锁失败: {e}"))?;
+        let report = add_media_root_impl(&mut library, &path)?;
+        for item in library.search("") {
+            if item.path.starts_with(&path) {
+                project::allow_media(&app, &item.path)?;
+            }
+        }
+        Ok(report)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 fn add_media_file(
+    app: tauri::AppHandle,
     path: String,
     library: tauri::State<'_, Mutex<MediaLibrary>>,
 ) -> Result<MediaItem, String> {
     let mut library = library.lock().map_err(|e| format!("媒体库锁失败: {e}"))?;
-    add_media_file_impl(&mut library, &path)
+    let item = add_media_file_impl(&mut library, &path)?;
+    project::allow_media(&app, &item.path)?;
+    Ok(item)
 }
 
 #[tauri::command]
@@ -373,6 +400,7 @@ fn resolve_bundled_music(file: String, app: tauri::AppHandle) -> Result<String, 
         .unwrap_or_default();
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let path = resolve_bundled_music_path(&file, &resource_dir, &exe_dir, &cwd)?;
+    project::allow_media(&app, &path)?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -382,9 +410,26 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(project::ProjectPath::default())
+        .manage(recovery::Recovery::default())
+        .manage(project::ClosePrompt::default())
+        .on_window_event(project::guard_close)
         .manage(Mutex::new(MediaLibrary::new()))
         .manage(Mutex::new(Option::<History>::None))
         .invoke_handler(tauri::generate_handler![
+            recovery::read_recovery,
+            recovery::write_recovery,
+            recovery::restore_media,
+            audio::waveform_peaks,
+            audio::preview_audio,
+            project::accept_project,
+            project::open_project,
+            project::save_project,
+            project::choose_output,
+            project::choose_media_root,
+            project::probe_media,
+            project::preview_segment,
+            project::sample_media,
             get_timeline,
             validate_timeline,
             init_timeline_history,
@@ -463,6 +508,17 @@ mod tests {
         assert_eq!(argv.first().map(String::as_str), Some("ffmpeg"));
         assert!(argv.iter().any(|a| a == "out.mp4"));
         assert!(plan_render(INVALID_JSON.to_string(), "out.mp4".to_string()).is_err());
+        assert!(plan_render(VALID_JSON.to_string(), "out.json".to_string()).is_err());
+        assert!(plan_render(
+            VALID_JSON.replace("a.webp", "https://media.invalid/a.webp"),
+            "out.mp4".into()
+        )
+        .is_err());
+        assert!(plan_render(
+            VALID_JSON.to_string(),
+            "https://media.invalid/out.mp4".into()
+        )
+        .is_err());
     }
 
     const HISTORY_JSON: &str = r#"{"title": "test", "aspect": "9:16", "fps": 30, "clips": [{"src": "a.webp", "duration": 3}, {"src": "b.webp", "duration": 3}], "transitions": [{"type": "cross-fade", "duration": 0.5}], "bgm": null, "subtitles": [{"start": 0, "end": 3, "text": "雪夜青溪"}]}"#;
@@ -486,7 +542,8 @@ mod tests {
     #[test]
     fn history_init_rejects_invalid_json_and_resets() {
         let mut history: Option<History> = None;
-        assert!(init_timeline_history_impl(&mut history, INVALID_JSON).is_err());
+        let bad_fps = INVALID_JSON.replace("\"fps\": 30", "\"fps\": 0");
+        assert!(init_timeline_history_impl(&mut history, &bad_fps).is_err());
         assert!(history.is_none());
 
         let state = init_timeline_history_impl(&mut history, HISTORY_JSON).unwrap();
@@ -504,6 +561,42 @@ mod tests {
         assert!(!state.can_undo);
         assert_eq!(state.undo_depth, 0);
         assert_eq!(state.redo_depth, 0);
+    }
+
+    #[test]
+    fn draft_can_remove_last_clip_without_losing_subtitles_or_export_checks() {
+        let mut history = None;
+        let draft = init_timeline_history_impl(&mut history, INVALID_JSON).unwrap();
+        assert!(draft.timeline.clips.is_empty());
+        assert!(draft.timeline.validate().is_err());
+        init_timeline_history_impl(&mut history, HISTORY_JSON).unwrap();
+        let remove = r#"{"op":"remove_clip","index":0}"#;
+        apply_timeline_command_impl(&mut history, remove).unwrap();
+        let empty = apply_timeline_command_impl(&mut history, remove).unwrap();
+        assert!(empty.timeline.clips.is_empty());
+        assert_eq!(empty.timeline.subtitles.len(), 1);
+        assert!(!validation_of(&empty.timeline).ok);
+        assert_eq!(
+            timeline_undo_impl(&mut history)
+                .unwrap()
+                .timeline
+                .clips
+                .len(),
+            1
+        );
+        timeline_redo_impl(&mut history).unwrap();
+        let short = apply_timeline_command_impl(
+            &mut history,
+            r#"{"op":"add_clip","src":"c.webp","duration":2}"#,
+        )
+        .unwrap();
+        assert!(short.timeline.validate().is_err());
+        let fixed = apply_timeline_command_impl(
+            &mut history,
+            r#"{"op":"set_clip_duration","index":0,"duration":3}"#,
+        )
+        .unwrap();
+        assert!(fixed.timeline.validate().is_ok());
     }
 
     #[test]
@@ -592,7 +685,7 @@ mod tests {
         // confirm omitted (None) and explicit false both refuse,
         // with no side effect at all.
         for confirm in [None, Some(false)] {
-            let err = render_timeline(
+            let err = render_timeline_impl(
                 VALID_JSON.to_string(),
                 out.to_string_lossy().into_owned(),
                 confirm,
@@ -607,7 +700,7 @@ mod tests {
 
     #[test]
     fn render_command_rejects_invalid_timeline_with_confirm() {
-        let err = render_timeline(INVALID_JSON.to_string(), "out.mp4".to_string(), Some(true))
+        let err = render_timeline_impl(INVALID_JSON.to_string(), "out.mp4".to_string(), Some(true))
             .unwrap_err();
         assert!(!err.is_empty());
     }
@@ -642,7 +735,8 @@ mod tests {
             src.to_string_lossy()
         );
         let out = dir.join("mini.mp4");
-        let result = render_timeline(json, out.to_string_lossy().into_owned(), Some(true)).unwrap();
+        let result =
+            render_timeline_impl(json, out.to_string_lossy().into_owned(), Some(true)).unwrap();
         assert!(result.success, "render failed: {:?}", result.error);
         assert_eq!(result.ffmpeg_exit_code, Some(0));
         assert_eq!(result.width, Some(1080));

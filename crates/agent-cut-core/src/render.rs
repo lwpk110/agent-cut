@@ -791,8 +791,8 @@ pub fn plan_ffmpeg_with_options(
         // The ASS file itself is written by the caller next to the
         // output (same name, .ass extension), matching the prototype.
         // Here we only reference it in the filtergraph.
-        let ass = output.replace(".mp4", ".ass");
-        filters.push(format!("[{last_v}]subtitles='{ass}'[vsub]"));
+        let ass = std::path::Path::new(output).with_extension("ass");
+        filters.push(format!("[{last_v}]subtitles='{}'[vsub]", ass.display()));
         last_v = "vsub".to_string();
     }
 

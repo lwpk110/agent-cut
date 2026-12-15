@@ -1,6 +1,6 @@
 # ARCHITECTURE
 
-> 刷新于 2026-11-30（PUSH-88，文档收尾第二部分）。细节以代码为准；
+> 更新于 2026-12-14。细节以代码为准；
 > 时间线模型的完整参考见 [TIMELINE.md](TIMELINE.md)，MCP 参考见
 > [MCP.md](MCP.md)。
 
@@ -34,10 +34,16 @@ Rust 核心（crates/agent-cut-core）
         |
 本地 mp4 输出
         ^
-        |  stdio，无 socket、无联网
+        |  stdio，平台可单独启用百炼语音服务
 MCP 服务器（crates/agent-cut-mcp，rmcp 3.x）
-  八个工具，全部真实接到 core，见 [MCP.md](MCP.md)
+  交互模式八个本地工具，平台模式七个任务工具
 ```
+
+## 平台自动成片
+
+实现位于 `crates/agent-cut-mcp/src/automation/`。`library.rs` 管理目录授权、文件指纹、写锁和版本化场景快照。`scenes.rs` 用 FFmpeg 分割硬切并筛选代表帧。`vision.rs` 启动隔离的 Python 子进程，按需编码图片或文案。`director.rs` 先用逐句余弦分数排查缺口，再结合全文、相邻句和镜头重复代价选择路径。选镜成功后，`compose.rs` 复用本地旁白或调用百炼，根据实际音频长度生成时间线，交给核心校验和渲染。
+
+`.scene-libraries/` 存放可重建的场景快照。`jobs/<job_id>/` 保存任务状态、选镜报告、音频、字幕、工程及成片。过短镜头使用同目录的延展副本，重新打开工程时需保留这些副本和工程引用的源素材。交互模式的 `MediaLibrary` 仍负责按文件名检索。设计依据见 [ADR-001](decisions/ADR-001-local-scene-library.md)，平台示例见 [MCP 自动剪辑](MCP-AUTOMATION.md)。
 
 ## 为什么不重写编解码器
 

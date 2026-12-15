@@ -127,11 +127,7 @@
 //     时长回到 10.5 秒，序列化与移开前逐字节一致（转场对、类型、
 //     时长一个不少）。第 48 项已覆盖单步移动的休眠与恢复，这里
 //     补的是批量打乱 + 序列化不变这一层。
-// 55. 拖拽幽灵块精确定位（PUSH-109）：laneClipLeftX / laneTimeToX
-//     按轨道实际布局换算——片段块宽、空白段、每处转场标记 30px 都
-//     计入；带转场的轨道上 6 秒不再是 288px，而是 342px（144 块 +
-//     30 标记 + 144 块 + 24 空白）；模拟落点后的时间线上，幽灵块
-//     左缘等于松手后片段块的左缘。
+// 55. 工程时间到画面坐标的映射与缩放。
 // 56. 歧义转场加载拒绝（PUSH-110）：手写文件里某个片段 id 出现
 //     两次以上、且某条转场用 left / right 指了这个重复 id 时，
 //     parseTimeline 抛错并点名该 id（不再静默改认第一个同 id 片
@@ -151,7 +147,6 @@ import {
   followTransitionsOnSplit,
   isValidGapColor,
   isValidHexColor,
-  laneClipLeftX,
   laneTimeToX,
   mainTrackId,
   nextClipId,
@@ -1692,59 +1687,25 @@ check("移开再移回：批量打乱后转场全休眠、移回后序列化逐�
   assert.equal(serializeTimeline(t), before);
 });
 
-check("幽灵块精确定位：片段块左缘与时间点 x 按轨道实际布局算，转场标记 30px 计入", () => {
+check("统一时间坐标：转场、短片段、留白和缩放均不改变工程落点", () => {
   const t = placeFixture();
-  // 主轨 v1：a 块 144px + 转场标记 30px + b 块 144px；b 窗口 2.5..5.5 秒。
-  assert.equal(laneClipLeftX(t, "v1", 0), 0);
-  assert.equal(laneClipLeftX(t, "v1", 1), 174);
-  assert.equal(laneTimeToX(t, "v1", 0), 0);
-  // 2.5 秒是 b 的窗口开始、落在 a 的转场重叠区里：按先画的 a 块内偏移算。
-  assert.equal(laneTimeToX(t, "v1", 2.5), 120);
-  assert.equal(laneTimeToX(t, "v1", 3), 144);
-  // 5.5 秒是 b 的窗口结束：b 块左缘 174 + 3 秒 × 48 = 318。
-  assert.equal(laneTimeToX(t, "v1", 5.5), 318);
-  // 6 秒在轨尾之后：318 + 0.5 秒 × 48 = 342（旧的 秒数 × 48 近似会给 288）。
-  assert.equal(laneTimeToX(t, "v1", 6), 342);
-  // 叠加轨 v2：c 4 秒、d 2 秒顺序放，无转场标记，就是纯时间 × 48。
-  assert.equal(laneClipLeftX(t, "v2", 2), 0);
-  assert.equal(laneClipLeftX(t, "v2", 3), 192);
-  assert.equal(laneTimeToX(t, "v2", 4), 192);
-  assert.equal(laneTimeToX(t, "v2", 6), 288);
-  // 显式 start 留出的空白段同样按 48px/s 算：c 落到 2 秒处，块前 96px 空白。
+  const left = (t, id, index, scale) =>
+    laneTimeToX(trackWindows(t, id).find(w => w.index === index).startMs / 1000, scale);
+  assert.equal(left(t, "v1", 1), 120);
+  assert.equal(left(t, "v1", 1, 96), 240);
+  assert.equal(laneTimeToX(5.5), 264);
+  assert.equal(laneTimeToX(6), 288);
+  assert.equal(left(t, "v2", 3), 192);
   t.clips[2].start = 2;
-  assert.equal(laneClipLeftX(t, "v2", 2), 96);
-  assert.equal(laneClipLeftX(t, "v2", 3), 288);
-  assert.equal(laneTimeToX(t, "v2", 1), 48);
-  assert.equal(laneTimeToX(t, "v2", 2), 96);
-  assert.equal(laneTimeToX(t, "v2", 7), 336);
-  // 空轨上时间直接按 48px/s 算。
-  assert.equal(laneTimeToX(t, "v3", 6), 288);
-  // 0.25 秒的短片段块按最窄 24px 画：块内时间仍按 48px/s，块后按 24px 累加。
-  const short = parseTimeline({
-    title: "short",
-    aspect: "9:16",
-    fps: 30,
-    tracks: [{ id: "v1", kind: "video", name: "V1" }],
-    clips: [
-      { src: "a.webp", duration: 0.25, track: "v1" },
-      { src: "b.webp", duration: 1, track: "v1" },
-    ],
-    transitions: [],
-    bgm: null,
-    subtitles: [],
-  });
-  assert.equal(laneClipLeftX(short, "v1", 1), 24);
-  assert.equal(laneTimeToX(short, "v1", 0.25), 12);
-  assert.equal(laneTimeToX(short, "v1", 0.5), 36);
-  // 模拟落点后的时间线：c 落到 v1 的 6 秒处，幽灵块左缘等于松手后 c 块的左缘。
-  const sim = placeFixture();
-  const placed = simulatePlaceClip(sim, 2, "v1", 6);
+  assert.equal(left(t, "v2", 2), 96);
+  assert.equal(left(t, "v2", 3), 288);
+  t.clips[2].duration = 0.25;
+  assert.equal(left(t, "v2", 3), 108);
+  const placed = simulatePlaceClip(t, 2, "v1", 6);
   assert.equal(placed.ok, true);
-  const simTimeline = JSON.parse(JSON.stringify(sim));
-  simTimeline.clips[2].track = placed.track;
-  simTimeline.clips[2].start = placed.start ?? null;
-  assert.equal(laneClipLeftX(simTimeline, "v1", 2), 342);
-  assert.equal(laneTimeToX(simTimeline, "v1", 6), 342);
+  t.clips[2].track = placed.track;
+  t.clips[2].start = placed.start;
+  assert.equal(left(t, "v1", 2), laneTimeToX(6));
 });
 
 check("歧义转场加载拒绝：转场指重复片段 id 时抛错并点名该 id，index 形式与无转场时仍加载", () => {
@@ -1786,4 +1747,72 @@ check("歧义转场加载拒绝：转场指重复片段 id 时抛错并点名该
   assert.equal(plain.clips[2].id, "clip-2");
 });
 
-console.log(`\n${passed}/56 timeline-format assertions passed`);
+
+check("片段入点、原声音量、静音与花字样式往返保留，旧工程获得兼容默认值", () => {
+  const old = parseTimeline(structuredClone(base));
+  assert.equal(old.clips[0].in_point, 0);
+  assert.equal(old.clips[0].volume, undefined);
+  assert.equal(old.clips[0].muted, false);
+  assert.equal(old.clips[0].title_style, undefined);
+
+  const raw = {
+    ...structuredClone(base),
+    "agent-cut-project": 1,
+    clips: [
+      {
+        id: "shot-a", src: "a.mp4", duration: 3, track: "v1",
+        in_point: 1.25, volume: 0.65, muted: false,
+        title_style: { position: "top", font_size: 72, color: "#F4F4F4", future_style: { weight: 600 } },
+        future_clip_field: "keep me",
+      },
+      { id: "shot-b", src: "b.mp4", duration: 3, track: "v1", muted: true },
+    ],
+  };
+  const timeline = parseTimeline(raw);
+  assert.equal(timeline.clips[0].in_point, 1.25);
+  assert.equal(timeline.clips[0].volume, 0.65);
+  assert.equal(timeline.clips[1].muted, true);
+  assert.deepEqual(timeline.clips[0].title_style, raw.clips[0].title_style);
+  assert.equal(timeline.clips[0].extra?.future_clip_field, "keep me");
+  const saved = JSON.parse(serializeTimeline(timeline));
+  assert.equal(saved.clips[0].in_point, 1.25);
+  assert.equal(saved.clips[0].volume, 0.65);
+  assert.equal(saved.clips[1].muted, true);
+  assert.deepEqual(saved.clips[0].title_style, raw.clips[0].title_style);
+  assert.equal(saved.clips[0].future_clip_field, "keep me");
+});
+
+check("扩展字段不会覆盖显式编辑字段，原声与花字参数按后端规则校验", () => {
+  const timeline = parseTimeline(structuredClone(base));
+  timeline.extra = { title: "旧标题", aspect: "16:9" };
+  timeline.clips[0].extra = {
+    src: "old.mp4", in_point: 99, volume: 9, muted: true,
+    title_style: { position: "broken" },
+  };
+  timeline.clips[0].in_point = 0.75;
+  timeline.clips[0].volume = 0.5;
+  timeline.clips[0].muted = false;
+  timeline.clips[0].title_style = { position: "bottom", font_size: 48 };
+  const saved = JSON.parse(serializeTimeline(timeline));
+  assert.equal(saved.title, "test");
+  assert.equal(saved.aspect, "9:16");
+  assert.equal(saved.clips[0].src, "a.webp");
+  assert.equal(saved.clips[0].in_point, 0.75);
+  assert.equal(saved.clips[0].volume, 0.5);
+  assert.equal(saved.clips[0].muted, undefined);
+  assert.deepEqual(saved.clips[0].title_style, { position: "bottom", font_size: 48 });
+
+  const invalid = parseTimeline(structuredClone(base));
+  invalid.clips[0].in_point = -0.1;
+  invalid.clips[0].volume = -1;
+  invalid.clips[0].title_style = { position: "sideways", font_size: 0, color: "white" };
+  const errors = validateLocally(invalid).errors.join("；");
+  assert.match(errors, /入点必须/);
+  assert.match(errors, /原声音量必须/);
+  assert.match(errors, /花字位置必须/);
+  assert.match(errors, /花字字号必须/);
+  assert.match(errors, /花字颜色必须/);
+  assert.throws(() => parseTimeline({ ...structuredClone(base), clips: [{ src: "a", duration: 1, in_point: "1" }] }), /in_point 必须是数字/);
+});
+
+console.log(`\n${passed}/58 timeline-format assertions passed`);

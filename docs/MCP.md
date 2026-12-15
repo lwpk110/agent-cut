@@ -1,12 +1,12 @@
 # MCP 参考
 
-**实现：** `crates/agent-cut-mcp/`（rmcp stdio 服务器），
-工具表在 `src/lib.rs` 的 `list_tools()`，调用分发在
-`src/server.rs`。全部工具只做本地事：不联网、不上传、不发布。
-渲染执行的那一步有单独的确认门（见 `render`）。
+无参数启动 `agent-cut-mcp` 时提供下列八个离线工具，渲染前需要确认。用 `--automation` 启动时只提供 [平台配音、语义选镜与自动剪辑工具](MCP-AUTOMATION.md)，另加 `--bailian` 才会启用云端语音服务。
 
-时间线模型本身见 [TIMELINE.md](TIMELINE.md)；本页只写 MCP 这一层：
-八个工具、批量编辑的操作表、紧凑摘要的字段与已知限制。
+平台模式开放七个工具。`index_media` 负责增量建库，`match_media` 预览选镜，`produce_video` 按整篇文案自动编排并导出，`compose_video` 兼容直接传素材和命名库。`create_voice` 与 `synthesize_speech` 分别创建音色和合成旁白，`job_status` 查询任务。入库、选镜和已有旁白的成片可完全离线运行。
+
+给 `produce_video` 传 `media_dir` 会递归刷新该目录，传 `library_id` 则直接查询已有快照。素材不足时在配音前返回 `director.gaps`。详见[调用示例](MCP-AUTOMATION.md)和 [ADR-001](decisions/ADR-001-local-scene-library.md)。
+
+实现位于 `crates/agent-cut-mcp/`。两个模式共用 `src/server.rs` 的 stdio 分发器，工具表分别位于 `src/lib.rs` 和 `src/automation/schema.rs`。时间线模型见 [TIMELINE.md](TIMELINE.md)。
 
 ## 八个工具
 
@@ -51,6 +51,8 @@ stdio 集成测试（`src/lib.rs` 末尾 + `src/server.rs`）覆盖握手、
 | `rename_track` | `track`, `name` | 轨道改名，空名拒绝。 |
 | `delete_track` | `track` | 删轨道；主轨与有片段的轨道删不掉。 |
 | `duplicate_clip` | `index` | 复制片段（新片段不继承显式 `start`）；副本不带转场，原片段的转场原样保留、暂时不相邻的休眠、删掉副本即恢复（PUSH-101）。 |
+| `split_clip_at` | `index`, `offset` | 按片段内偏移秒数切分，音视频的后一段沿用原入点加偏移。切点必须严格位于片段内并留足转场时长。 |
+| `trim_clip_start` | `index`, `offset` | 按秒调整左边缘，保持工程出点不变。正数裁去，负数恢复，不能与前片重叠或越过素材开头。 |
 | `split_clip` | `index` | 中点切两段（新片段不继承显式 `start`）；左边界归前一半、右边界改认后一半（新 id），两半之间不产生新转场（PUSH-101）。 |
 | `set_clip_duration` | `index`, `duration` | 改单个片段时长。 |
 | `set_all_clip_durations` | `duration` | 全部片段设为同一时长。 |

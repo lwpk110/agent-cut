@@ -1,6 +1,6 @@
 //! agent-cut-mcp: MCP server for agent-cut (rmcp, stdio transport).
 //!
-//! This crate defines the eight tools agent-cut exposes to an
+//! This crate defines the eight local tools agent-cut exposes to an
 //! MCP client, with their JSON Schemas, and implements them by
 //! calling into `agent-cut-core`:
 //! - `validate_timeline` -> `Timeline::from_json` + `validate`
@@ -17,15 +17,18 @@
 //!
 //! The wire protocol lives in [`server::AgentCutServer`]:
 //! an rmcp `ServerHandler` served over stdio by the binary in
-//! `src/main.rs`. No socket, no network.
+//! `src/main.rs`.
 //!
 //! User control still applies: `validate_timeline`,
 //! `plan_render` and `search_media` only validate, plan, or
 //! search locally. `render` runs ffmpeg, but only when the
 //! caller passes `confirm = true` after the user has seen the
 //! plan (shot list, ffmpeg argv, output path) and said yes
-//! explicitly. Nothing here touches the network, uploads, or
-//! publishes.
+//! explicitly.
+//!
+//! 独立的 --automation 模式只提供平台任务，启用 --bailian 后才会发起云端配音请求。
+
+mod automation;
 
 pub mod server;
 
@@ -154,7 +157,7 @@ pub fn list_tools() -> Vec<Tool> {
         Tool {
             name: "edit_apply",
             description: "批量编辑时间线：一次传入多个操作，按顺序执行，一批算一步。操作名（op 字段）：\
-片段：add_clip{src?, duration, caption?, track?, start?, in_point?, volume?, muted?, title_style?}（默认落主轨；title 轨配合非空 caption 可省略或置空 src）、remove_clip{index}、move_clip{index, to}、move_clip_to_track{index, track}（把片段移到指定轨道 id；换轨不丢弃转场，相邻转场休眠、移回同轨恢复）、place_clip{index, track, start}（落点到指定轨道时间点；首选轨道放不下时自动换同种空轨道，否则新建一轨；主轨也可落点，空隙渲染为空白段；带转场片段须先移除转场）、duplicate_clip{index}、split_clip{index}（中点切两段；音视频后半段自动顺延 in_point）、set_clip_duration{index, duration}、set_clip_caption{index, caption}（null 清除）、set_clip_volume{index, volume}（非负有限数，0 静音，null 恢复 1.0）、set_clip_muted{index, muted}、set_clip_in_point{index, in_point}（非负入点秒数，裁切素材起始偏移）、set_clip_title_style{index, position?, font_size?, outline?, color?, outline_color?, margin_v?, clear?}（花字样式：position 为 top/center/bottom，font_size>0，outline/outline_width>=0，color/outline_color 为 #RRGGBB，clear=true 重置默认）、set_all_clip_durations{duration}（全部片段设为同一时长）、scale_clips{factor}（片段与字幕同倍数缩放）；\
+片段：add_clip{src?, duration, caption?, track?, start?, in_point?, volume?, muted?, title_style?}（默认落主轨；title 轨配合非空 caption 可省略或置空 src）、remove_clip{index}、move_clip{index, to}、move_clip_to_track{index, track}（把片段移到指定轨道 id；换轨不丢弃转场，相邻转场休眠、移回同轨恢复）、place_clip{index, track, start}（落点到指定轨道时间点；首选轨道放不下时自动换同种空轨道，否则新建一轨；主轨也可落点，空隙渲染为空白段；带转场片段须先移除转场）、duplicate_clip{index}、split_clip_at{index, offset}（片段内偏移秒数）、trim_clip_start{index, offset}（左沿移动秒数，负数向前恢复，保持结束时间）、split_clip{index}（中点切两段；音视频后半段自动顺延 in_point）、set_clip_duration{index, duration}、set_clip_caption{index, caption}（null 清除）、set_clip_volume{index, volume}（非负有限数，0 静音，null 恢复 1.0）、set_clip_muted{index, muted}、set_clip_in_point{index, in_point}（非负入点秒数，裁切素材起始偏移）、set_clip_title_style{index, position?, font_size?, outline?, color?, outline_color?, margin_v?, clear?}（花字样式：position 为 top/center/bottom，font_size>0，outline/outline_width>=0，color/outline_color 为 #RRGGBB，clear=true 重置默认）、set_all_clip_durations{duration}（全部片段设为同一时长）、scale_clips{factor}（片段与字幕同倍数缩放）；\
 轨道：add_track{kind, name?}（kind 为 video / audio / title，id 按 v/a/t + 最小未用序号自动编）、rename_track{track, name}（空名拒绝）、delete_track{track}（主轨与有片段的轨道不可删）、set_track_muted{track, muted}（轨道静音开关）；\
 转场：add_transition{index, duration, type?}（在同轨相邻边界新建转场，时长须短于两片段，type 缺省 cross-fade）、remove_transition{index}、set_transition_duration{index, duration}、set_transition_type{index, type}（cross-fade、fade-black、fade-white、wipe-left、wipe-right、dissolve；fade 等同 cross-fade）、set_transition_duration_by_ids{left, right, duration}、set_transition_type_by_ids{left, right, type}、remove_transition_by_ids{left, right}（按片段 id 对编辑或删除休眠转场）；\
 字幕：add_subtitle{start, end, text?}、remove_subtitle{index}、set_subtitle{index, start?, end?, text?}（局部更新字幕字段）、shift_subtitles{seconds}；\

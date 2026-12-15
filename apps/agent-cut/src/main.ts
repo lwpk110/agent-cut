@@ -1,165 +1,18 @@
-// agent-cut 时间轴前端（深色编辑器布局）。
-//
-// 做二十八件事：
-//  1. 加载 / 编辑 timeline.json（片段的字幕 caption 与时长可改，改完总时长即时更新）；
-//  2. 调 Tauri 命令 validate_timeline 校验，显示通过 / 失败及错误；
-//  3. 调 Tauri 命令 plan_render，预览 ffmpeg 参数（只读文本，不执行）。
-//  4. 从音乐库选 BGM：点选已入库的无版权曲目设为时间线 bgm，
-//     Tauri 内解析打包资源的绝对路径，CC BY 曲目显示署名行。
-//  5. 检查应用更新：调 updater 插件查 GitHub Release 的 latest.json，
-//     有新版本时经用户确认才下载安装（安装完重启生效）；
-//     浏览器预览下检查更新不可用，只显示提示，不联网。
-//  6. 手机相册选择（移动端）：系统选择器只返回用户选中的文件，
-//     不是路径的链接（Android 的 content:// 等）自动复制到应用
-//     私有目录，成功后就地换成本地路径并自动加入媒体索引供搜索，
-//     失败的保留原样并汇总提示。
-//  7. 一键加到时间线：媒体搜索结果与手机选择结果里的视频 / 图片
-//     可点“加到时间线”，追加为当前时间线的最后一个片段（时长取
-//     probe，没有就按类型默认：视频 5 秒、图片 3 秒；音频请用作 BGM）。
-//     未加载时间线时提示先加载，不静默失败。
-//  8. 从时间线移除：片段表每行有「移除」按钮，点后删该片段（先停
-//     预览，预览按序号推进，删片段会错位），刷新片段表、总时长、
-//     轨道并触发重校验；与字幕删除同一模式。
-//  9. 片段上下移动：片段表每行有 ↑ / ↓ 按钮，点后与相邻片段换位
-//     （先停预览，换位会让预览序号错位），刷新片段表、总时长、
-//     轨道并触发重校验；首行 ↑ 与末行 ↓ 置灰不可点。
-// 10. 复制片段：片段表每行有「复制」按钮，点后把该片段原样克隆
-//     一份插在它之后（先停预览，预览按序号推进，插片段会错位），
-//     刷新片段表、总时长、轨道并触发重校验；序号非法不做任何事。
-// 11. 转场时长编辑：转场列表里每个转场可直接改时长（0.001 秒步进），
-//     改完总时长、轨道转场标记与校验即时更新；转场时长须小于
-//     相邻两片段的时长，否则校验不通过（与后端同规则，不静默截断）。
-// 12. 批量设置片段时长：片段表上方输入一个时长，点「全部设为
-//     此时长」把全部片段的 duration 都改成该值（先停预览，改
-//     时长会让预览序号错位），刷新片段表、总时长、轨道并触发
-//     重校验；输入 ≤ 0 或非数字时不做任何事，只给一句提示，
-//     不静默截断、不自动修正（新时长若不大于转场时长，校验会
-//     按后端同规则报错，由用户自己改转场）。
-// 13. 中点分割片段：片段表每行有「分割」按钮，点后把该片段在
-//     中点切成两段（各为原时长一半，同一素材、字幕不变），后
-//     一段插在它之后（先停预览，预览按序号推进，插片段会错
-//     位），刷新片段表、总时长、轨道并触发重校验；总时长不变
-//     （片段时长之和不变，转场列表不新增，只计前 n−1 个重叠）；
-//     切后两段若不大于相邻转场时长，校验会按后端同规则报错，
-//     由用户自己改转场，这里不自动改转场。
-// 14. 批量缩放片段时长：片段表上方输入一个倍数，点「按比例
-//     缩放」把全部片段的 duration 都乘以该倍数，同时把全部字幕
-//     的 start / end 按同一倍数缩放（先停预览，改时长会让预览
-//     序号错位），刷新片段表、字幕表、总时长、轨道并触发重校验；
-//     倍数 ≤ 0 或非数字时不做任何事，只给一句提示，不静默截断、
-//     不自动修正；缩放后片段与字幕都毫秒取整（避免浮点尾巴），若有
-//     片段被缩到 0 秒、或缩放后任一条字幕超出新总时长，整批拒
-//     绝并提示换更大倍数或先改字幕；新时长若不大于转场时长，校
-//     验会按后端同规则报错，由用户自己改转场。界面上所有时长显
-//     示（片段表、转场行、字幕行、轨道、信息区、校验结果）统一
-//     用 formatSecsNum / formatSecsShort 格式化（最多 3 位小数、去尾零），不再出现多位小数的浮点尾巴。
-// 15. 片段时长微调：片段表每行有「−步进 / +步进」按钮，点后把该
-//     片段的 duration 按当前微调步进加减（先停预览，改时长会让预览序号
-//     错位），刷新片段表、总时长、轨道并触发重校验；毫秒取整
-//     （避免浮点尾巴）；时长 ≤ 步进时「−步进」置灰、≥ 60
-//     秒时「+步进」置灰（与 ↑ / ↓ 边界置灰同一模式），不写非法
-//     时长进时间线；新时长若不大于转场时长，校验会按后端同规则
-//     报错，由用户自己改转场。
-// 16. 微调步进可配：片段表上方批量条里有个步进下拉框（0.1 / 0.5 /
-//     1 秒，默认 0.5 秒），改后全部微调按钮的步进、文案（−0.1s /
-//     +1s 等）与「−步进」置灰边界即时跟着变；步进只影响微调按钮，
-//     不影响批量设置、批量缩放与轨道拖拽。
-// 17. 字幕批量平移：字幕区上方输入一个秒数，点「整体前移 / 后移」
-//     把全部字幕的 start / end 一起平移（毫秒取整），刷新
-//     字幕列表与校验；平移后任一条字幕超出 [0, 总时长] 时整批拒
-//     绝并提示，不静默截断；输入 ≤ 0 或非数字、无字幕时只提示。
-// 18. 撤销 / 重做：顶栏「撤销 / 重做」按钮 + Ctrl+Z /
-//     Ctrl+Shift+Z / Ctrl+Y；Tauri 应用内全部 mutation 都发成
-//     core 命令、走后端 History（init_timeline_history /
-//     apply_timeline_command / timeline_undo / timeline_redo，
-//     一次真改动 = 一步，拒绝与无操作不进栈），前端只接管后端
-//     返回的时间线与 can_undo / can_redo；浏览器预览下没有
-//     Tauri 命令，沿用本地快照栈（上限 50 步，新操作清空重做
-//     栈）；什么都没改的操作（非法输入、被拒绝的批量、没拖动
-//     的拖拽）不进栈；行内输入（时长 / 字幕 / 转场 / 标题 / 帧
-//     率 / BGM 音量）聚焦时拍快照、失焦时把差量发成命令；空栈
-//     时按钮置灰、无操作；撤销 / 重做后全量重绘并触发重校验。
-//     后端调用串行排队（同一时间只跑一个历史操作），加载新时
-//     间线会让进行中的旧操作结果作废，不会把旧时间线写回来。
-// 19. 转场类型选择：每个转场行一个类型下拉框（交叉淡化 / 淡入黑
-//     场 / 淡入白场 / 左擦除 / 右擦除 / 溶解），改类型只改类型不
-//     改时长、总时长不变，刷新轨道标记与摘要并重校验；改类型先拍
-//     快照、可撤销；非法类型本地校验报错；渲染规划按类型映射到
-//     ffmpeg xfade（fade / fadeblack / fadewhite / wipeleft /
-//     wiperight / dissolve），旧名单词 fade 等同 cross-fade。
-// 20. 多轨道时间线（前端）：轨道区按 tracks 各成一行（表头：名
-//     称 · 类型，主轨标“（主轨）”），片段按 track 落行，转场标记
-//     只画在同一轨道上全局相邻的片段之间；片段表“轨道”下拉框与
-//     按住片段块身上下拖到另一行都能跨轨移动（发 move_clip_to_track
-//     命令，可撤销；带转场且邻片不在目标轨时拒绝）；总时长只计主轨，
-//     叠加轨不拉长总时长；旧单轨文件默认落主轨 v1。
-// 21. 落点拖拽（前端）：按住片段块身拖到某轨某时间点，松手发
-//     place_clip 命令（可撤销）：落点 = 拖前窗口开始 + 横向位移
-//     换算的秒数（毫秒取整、≥ 0）；首选轨放不下时后端自动换同种
-//     空轨、都没有则新建一轨；带转场的片段须先移除转场；主轨也
-//     可落点（PUSH-86，落下带显式 start、前面留出空隙）。4px 以
-//     内的点按不产生落点。显式 start 的片段
-//     在轨道行里按窗口位置显示（前面有空隙时留出相应宽度的空白），
-//     前端 Clip 类型与 validateLocally 与后端 start 四条规则同步。
-// 22. 新增轨道入口（前端）：轨道区上方选类型（视频 / 音频 / 标题）
-//     点「＋ 新增轨道」发 add_track 命令（id 按 v / a / t + 最小未
-//     用序号自动编、默认名 V2 / A1 这类），可撤销；每行表头 ✎ 改名
-//     （行内输入框，回车 / 失焦提交、Esc 取消，发 rename_track 命
-//     令，空名拒绝）、✕ 删除空轨道（发 delete_track 命令；主轨没
-//     有删除按钮，有片段的轨道删除时后端拒绝并提示先移走片段）。
-//     浏览器预览下走本地同规则降级（id / 默认名按 suggestTrack 算）。
-// 23. 拖拽幽灵块（前端）：落点拖拽进行中，目标轨道上跟随指针显示
-//     一个半透明虚线幽灵块，标出松手后片段会落在哪里：位置与轨道
-//     是 simulatePlaceClip 算出的真实落点（含自动换轨：首选轨放不
-//     下时幽灵块会跳到能放下的同种轨道）；没有空轨、松手会新建一轨
-//     时幽灵块用点状边框、文案带“· 新轨道”；带转场等会被拒绝的落
-//     点幽灵块变红虚线框；4px 以内的点按、无操作落点、指针移出轨道
-//     行时不显示；松手或取消即移除，不进撤销栈。幽灵块横坐标按轨
-//     道实际布局精确算（laneClipLeftX / laneTimeToX：片段块宽、空
-//     白段、每处转场标记 30px 都计入），左缘与松手后片段块左缘一致。
-// 24. 空白段底色（前端）：时间线信息区有颜色选择器，改后即时写
-//     timeline.gapColor（#RRGGBB，浏览器 color 输入恒合法）、触发
-//     重校验；点「恢复黑色」清掉 gapColor，缺省仍是黑色；保存时
-//     serializeTimeline 把它写回 gap_color 字段。
-// 25. 空白段底色 hex 文本输入（前端）：颜色选择器旁的文本框可直接
-//     输 #RRGGBB 精确值，合法时即时写 timeline.gapColor（统一小写）
-//     并同步颜色选择器；非法值不写入时间线、只把文本框标红，失焦 /
-//     回车时恢复为当前值；空值视为编辑中途、不标红。
-// 26. 标题卡底色（前端）：时间线信息区有第二组颜色选择器 + hex 文本
-//     框 +「清除底色」按钮，改后即时写 timeline.titleCardColor
-//     （#RRGGBB，统一小写），纯文字标题才有底色卡；点「清除底色」
-//     清掉字段、纯文字标题回到无卡片；保存时 serializeTimeline 把
-//     它写回 title_card_color 字段。
-// 27. 字幕底色（前端）：时间线信息区有第三组颜色选择器 + hex 文本
-//     框 +「清除底色」按钮，改后即时写 timeline.subtitleBgColor
-//     （#RRGGBB，统一小写），字幕文字才有不透明底框；点「清除底色」
-//     清掉字段、字幕回到无底框；保存时 serializeTimeline 把它写回
-//     subtitle_bg_color 字段。
-// 28. 字幕底框透明度（前端）：「字幕底色」行下有一条 0–100 滑杆 +
-//     百分比数字，拖动即时写 timeline.subtitleBgOpacity（100 =
-//     完全不透明、0 = 完全透明、底框不可见），未设底色时滑杆仍可
-//     调（值存着、渲染不用，不做禁用态）；点「清除底色」只清颜色、
-//     滑杆值保留；保存时 serializeTimeline 把它写回
-//     subtitle_bg_opacity 字段。
-// 29. 添加 / 删除转场（前端）：转场区每条边界一行——已有转场的
-//     边界是类型下拉框 + 时长输入 +「删除」按钮，尚无转场的边界
-//     是类型下拉框 + 时长输入 +「＋ 添加转场」按钮（PUSH-99：
-//     新建时可自选时长与类型，默认值仍是 min（0.5 秒，较短一片
-//     的一半）与交叉淡化）；点添加发 add_transition 命令（带用户
-//     选的时长/类型，非法时长后端拒绝并提示），点删除按边界发
-//     remove_transition 命令；两个都是离散操作、可撤销，后端拒绝
-//     时提示原因、不改时间线；浏览器预览下走本地同规则降级（先在
-//     快照副本上探一次，探通了再压栈、真改）。
-//
-// 不执行渲染、不联网、不加载外部资源。浏览器里打开（无 Tauri）时，
-// Tauri 命令不可用：界面会提示，并用本地同规则校验代替，编辑功能照常可用。
+// 工程和编辑命令的统一入口。渲染只在桌面端确认导出后执行。
 
 import "./style.css";
+import { createRecovery, type Restored } from "./recovery";
+import { needsProxy, posterUrl } from "./linux-preview";
+import { createMonitor } from "./monitor";
+import { createTimelineView } from "./timeline-view";
+import { clipWindow, earliestStartMs, splitLocal, splitOffset, stepTime, trimStartLocal } from "./edit-points";
+import { renderShell } from "./shell";
+import { bindProjectMedia, browserAsset } from "./project-media";
+import { mountInspector, type ClipInspectorCommand } from "./inspector";
 import {
   DEFAULT_TRACK_ID,
   SAMPLE_TIMELINE,
   TRANSITION_TYPES,
-  PX_PER_SEC,
   addTransition,
   clipIdAt,
   clipIndexById,
@@ -168,12 +21,9 @@ import {
   formatSecsNum,
   formatSecsShort,
   followTransitionsOnRemove,
-  followTransitionsOnSplit,
   isValidGapColor,
   isValidHexColor,
   isValidTransitionType,
-  laneClipLeftX,
-  laneTimeToX,
   mainTrackId,
   nextClipId,
   parseTimeline,
@@ -182,6 +32,7 @@ import {
   scaleSubtitles,
   serializeTimeline,
   setTransitionTypeByIds,
+  secsToMs,
   shiftSubtitles,
   simulatePlaceClip,
   suggestTrack,
@@ -200,6 +51,7 @@ import {
   validateTransitionDuration,
 } from "./timeline";
 import type {
+  ClipWindow,
   IndexReport,
   LocalCopy,
   MediaItem,
@@ -361,6 +213,9 @@ const BUNDLED_TRACKS: BundledTrack[] = [
 
 let timeline: Timeline | null = null;
 let validation: ValidationResult | null = null;
+let validationJson: string | null = null;
+let validationGeneration = 0;
+let planGeneration = 0;
 let planArgv: string[] | null = null;
 let planError: string | null = null;
 let renderResult: RenderResult | null = null;
@@ -416,7 +271,8 @@ let timelineGeneration = 0;
  *  init 之前跑完，init 会丢弃它，不会把旧时间线写回来。 */
 let historyQueue: Promise<void> = Promise.resolve();
 function queueHistoryTask<T>(task: () => Promise<T>): Promise<T> {
-  const run = historyQueue.then(task);
+  pendingCommands++;
+  const run = historyQueue.then(task).finally(() => { pendingCommands--; });
   historyQueue = run.then(
     () => undefined,
     () => undefined,
@@ -427,20 +283,25 @@ function queueHistoryTask<T>(task: () => Promise<T>): Promise<T> {
  *  失焦（change）时若时间线已变，就把这份快照压入撤销栈；
  *  没改就不进栈（与按钮操作“什么都没改不进栈”同一规则）。 */
 let pendingEditSnapshot: Timeline | null = null;
-/** 轨道拖拽开始时的时间线快照：松手时若时长真变了才进栈。 */
-let dragSnapshot: Timeline | null = null;
-
-// ---------- 时间轴拖拽 / 波形 / 预览播放 ----------
-// 轨道刻度 PX_PER_SEC 从 timeline.ts 导入（与 laneClipLeftX /
-// laneTimeToX 共用同一刻度）。
+let view: ReturnType<typeof createTimelineView>;
+let monitor: ReturnType<typeof createMonitor>;
+let playheadMs = 0;
+let projectDurationMs = 0;
+let mainWindows: ClipWindow[] = [];
+let selectionWindow: ClipWindow | undefined;
 let dragState: {
   index: number;
   startX: number;
-  startDuration: number;
+  startMs: number;
+  durationMs: number;
+  offsetMs: number;
+  earliest: number;
+  left: boolean;
   pointerId: number;
 } | null = null;
+
 /** 跨轨 / 落点拖拽：按住片段块身拖到某轨某时间点，松手时调
- *  place_clip；只点住不动（4px 以内且没换行）时什么都不做。
+ *  place_clip；4px 以内的点按用于定位播放头。
  *  落点 = 拖前窗口开始（startMs，毫秒）+ 横向位移换算的秒数。 */
 let moveDragState: {
   index: number;
@@ -452,9 +313,21 @@ let moveDragState: {
   lastY: number;
   startMs: number;
 } | null = null;
-let previewTimer: number | undefined;
-let previewIndex = 0;
+let previewTimer = 0;
 let previewPlaying = false;
+let previewGeneration = 0;
+let selectedClipId: string | null = null;
+let inspector: ReturnType<typeof mountInspector> | null = null;
+let refreshProjectMedia: (() => void) | null = null;
+let recovery!: ReturnType<typeof createRecovery>;
+let projectPath: string | null = null;
+let acceptingPath: Promise<void> = Promise.resolve();
+let pendingCommands = 0;
+let savedProjectJson: string | null = null;
+let saveInFlight: Promise<void> | null = null;
+let plannedTimelineJson: string | null = null;
+let plannedOutput: string | null = null;
+let userActionGeneration = 0;
 
 // ---------- 工具 ----------
 
@@ -462,6 +335,52 @@ function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
   if (!node) throw new Error(`缺少元素 #${id}`);
   return node as T;
+}
+
+function currentTimelineJson(): string | null {
+  return timeline ? serializeTimeline(timeline) : null;
+}
+
+function isProjectDirty(): boolean {
+  return timeline !== null && currentTimelineJson() !== savedProjectJson;
+}
+
+function updateSaveStatus(message?: string): void {
+  const status = document.getElementById("save-status");
+  if (!status) return;
+  const dirty = isProjectDirty();
+  status.classList.toggle("dirty", dirty);
+  status.title = message || projectPath || "";
+  if (message) {
+    status.textContent = message;
+    return;
+  }
+  if (!timeline) {
+    status.textContent = "未打开工程";
+    return;
+  }
+  status.textContent = dirty
+    ? `未保存${projectPath ? ` · ${fileNameOf(projectPath)}` : ""}`
+    : `${projectPath ? `已保存 · ${fileNameOf(projectPath)}` : timeline.clips.length ? "示例工程" : "新建工程"}`;
+}
+
+function invalidateExportState(): void {
+  planArgv = null;
+  planError = null;
+  validationJson = null;
+  validationGeneration += 1;
+  planGeneration += 1;
+  plannedTimelineJson = null;
+  plannedOutput = null;
+  renderResult = null;
+  renderError = null;
+  renderPlan();
+  renderRenderResult();
+  updateRenderButton();
+}
+
+function markUserAction(): void {
+  userActionGeneration += 1;
 }
 
 function esc(s: string): string {
@@ -484,267 +403,6 @@ function shellQuote(arg: string): string {
 }
 
 // ---------- 界面骨架 ----------
-
-function renderShell(): void {
-  el("app").innerHTML = `
-    <div class="app">
-      <header class="topbar">
-        <div class="brand">
-          <span class="brand-mark" aria-hidden="true"></span>
-          <h1>agent-cut · 时间轴</h1>
-          <span id="tauri-badge" class="badge off">检测 Tauri 连接中…</span>
-        </div>
-        <p class="topbar-sub">时间线是唯一事实来源：先确认分镜，再规划渲染。</p>
-        <div class="topbar-actions">
-          <button id="undo-btn" type="button" disabled title="撤销 (Ctrl+Z)">↩ 撤销</button>
-          <button id="redo-btn" type="button" disabled title="重做 (Ctrl+Shift+Z)">↪ 重做</button>
-          <button id="download-btn" type="button" disabled>下载 timeline.json</button>
-          <button id="clear-btn" type="button" disabled>清空</button>
-        </div>
-      </header>
-
-      <div class="workbench">
-        <aside class="panel-left">
-          <section class="card" id="load-card">
-            <h2>加载时间线</h2>
-            <div class="row">
-              <input id="file-input" type="file" accept=".json,application/json" />
-              <button id="sample-btn" type="button">加载《长生纪年》测试时间线</button>
-            </div>
-            <p id="load-msg" class="note"></p>
-          </section>
-
-          <section class="card" id="media-card">
-            <h2>本地素材（只索引你选的文件夹）</h2>
-            <p class="note">输入本地文件夹路径并点「添加并索引」，只递归扫描该文件夹内的视频 / 图片 / 音频（按扩展名识别），不扫描其他目录，不上传。默认索引为空，搜索返回空列表。</p>
-            <div class="row">
-              <input id="media-root-input" type="text" placeholder="例如 /home/you/视频" aria-label="媒体文件夹路径" />
-              <button id="add-root-btn" type="button" class="primary">添加并索引</button>
-            </div>
-            <p id="media-roots" class="note">尚未添加文件夹。</p>
-            <div class="row">
-              <input id="media-search-input" type="text" placeholder="按文件名搜索，留空为全部" aria-label="搜索文件名" />
-              <select id="media-kind-select" aria-label="媒体类型">
-                <option value="">全部类型</option>
-                <option value="video">视频</option>
-                <option value="image">图片</option>
-                <option value="audio">音频</option>
-              </select>
-              <button id="media-search-btn" type="button">搜索</button>
-            </div>
-            <div id="media-result" style="margin-top:12px"></div>
-            <div class="row" style="margin-top:12px">
-              <button id="pick-mobile-btn" type="button">从手机相册选择</button>
-              <span class="hint">仅移动端 Tauri 应用内可用：打开系统选择器，只返回你选中的文件，不扫描相册。</span>
-            </div>
-            <div id="pick-result" style="margin-top:12px"></div>
-          </section>
-
-          <section class="card" id="update-card">
-            <h2>应用更新</h2>
-            <p class="note">检查 GitHub Release 是否有新版本。只在 Tauri 应用内可用；有新版本时点「下载并安装」才会下载安装，安装完重启应用生效。更新包用签名密钥对校验（PUSH-33 接入的更新器插件）。</p>
-            <div class="row">
-              <button id="check-update-btn" type="button" class="primary">检查更新</button>
-              <button id="install-update-btn" type="button" disabled>下载并安装</button>
-              <span id="current-version" class="hint">当前版本：检测中…</span>
-            </div>
-            <div id="update-result" style="margin-top:12px"></div>
-          </section>
-        </aside>
-
-        <main class="stage">
-          <div class="stage-empty" id="stage-empty">
-            <div class="stage-empty-title">还没有加载时间线</div>
-            <p>从左侧选择 timeline.json，或加载内置的《长生纪年》测试时间线，预览与编辑面板会在这里出现。</p>
-          </div>
-
-          <section class="card" id="preview-card" hidden>
-            <h2>预览播放（渲染前粗看）</h2>
-            <p class="note">按时间线顺序逐个播片段：视频片段直接播，图片片段按时长停留显示。转场不做精确模拟，只做顺序粗看；以真实渲染结果为准。本地路径只在 Tauri 应用内能播，浏览器预览下可能播不出来。</p>
-            <div class="row">
-              <button id="preview-play-btn" type="button" class="primary">▶ 播放预览</button>
-              <button id="preview-stop-btn" type="button" disabled>停止</button>
-            </div>
-            <div id="preview-stage" class="preview-stage">
-              <img id="preview-img" alt="预览画面" hidden />
-              <video id="preview-video" playsinline muted hidden></video>
-            </div>
-            <p id="preview-status" class="preview-status note">未开始预览</p>
-          </section>
-
-          <section class="card" id="editor-card" hidden>
-            <h2>时间线信息</h2>
-            <div class="meta-grid">
-              <div>
-                <label for="title-input">标题</label>
-                <input id="title-input" type="text" />
-              </div>
-              <div>
-                <label for="aspect-select">画幅</label>
-                <select id="aspect-select">
-                  <option value="9:16">9:16（竖屏）</option>
-                  <option value="16:9">16:9（横屏）</option>
-                </select>
-              </div>
-              <div>
-                <label for="fps-input">帧率 fps</label>
-                <input id="fps-input" type="number" min="1" step="1" />
-              </div>
-              <div>
-                <label for="gap-color-input">空白段底色</label>
-                <div class="row">
-                  <input id="gap-color-input" type="color" value="#000000" aria-label="空白段底色" />
-                  <input id="gap-color-hex-input" type="text" value="#000000" maxlength="7" spellcheck="false" aria-label="空白段底色 hex 值" />
-                  <button id="gap-color-clear-btn" type="button" class="mini">恢复黑色</button>
-                </div>
-              </div>
-              <div>
-                <label for="title-card-color-input">标题卡底色（纯文字卡）</label>
-                <div class="row">
-                  <input id="title-card-color-input" type="color" value="#000000" aria-label="标题卡底色" />
-                  <input id="title-card-color-hex-input" type="text" value="#000000" maxlength="7" spellcheck="false" aria-label="标题卡底色 hex 值" />
-                  <button id="title-card-color-clear-btn" type="button" class="mini">清除底色</button>
-                </div>
-              </div>
-              <div>
-                <label for="subtitle-bg-color-input">字幕底色</label>
-                <div class="row">
-                  <input id="subtitle-bg-color-input" type="color" value="#000000" aria-label="字幕底色" />
-                  <input id="subtitle-bg-color-hex-input" type="text" value="#000000" maxlength="7" spellcheck="false" aria-label="字幕底色 hex 值" />
-                  <button id="subtitle-bg-color-clear-btn" type="button" class="mini">清除底色</button>
-                </div>
-                <div class="row">
-                  <label for="subtitle-bg-opacity-input">底框不透明度</label>
-                  <input id="subtitle-bg-opacity-input" type="range" min="0" max="100" step="1" value="100" aria-label="字幕底框不透明度（百分比）" />
-                  <span id="subtitle-bg-opacity-value">100%</span>
-                </div>
-              </div>
-              <div>
-                <label>总时长（片段之和 − 转场重叠）</label>
-                <div class="total"><span id="total-duration">—</span></div>
-              </div>
-            </div>
-            <p id="meta-summary" class="note"></p>
-
-            <h3>片段（点击时长 / 字幕可直接编辑）</h3>
-            <div class="row" id="batch-bar">
-              <label for="batch-duration-input">批量改时长</label>
-              <input id="batch-duration-input" type="number" min="0.1" step="0.001" value="3" aria-label="批量设置片段时长（秒）" /> 秒
-              <button id="batch-all-btn" type="button" class="mini">全部设为此时长</button>
-              <label for="batch-scale-input">按比例缩放</label>
-              <input id="batch-scale-input" type="number" min="0.1" step="0.1" value="1" aria-label="批量缩放片段时长倍数" /> 倍
-              <button id="batch-scale-btn" type="button" class="mini">按比例缩放</button>
-              <label for="nudge-step-select">微调步进</label>
-              <select id="nudge-step-select" aria-label="片段时长微调步进（秒）">
-                <option value="0.1">0.1 秒</option>
-                <option value="0.5" selected>0.5 秒</option>
-                <option value="1">1 秒</option>
-              </select>
-              <span id="batch-msg" class="hint"></span>
-            </div>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr><th style="width:44px">序号</th><th>素材</th><th style="width:100px">时长（秒）</th><th style="width:110px">轨道</th><th>字幕 caption</th><th style="width:280px">操作</th></tr>
-                </thead>
-                <tbody id="clip-rows"></tbody>
-              </table>
-            </div>
-
-            <h3>字幕</h3>
-            <div class="row" id="subtitle-shift-bar">
-              <label for="subtitle-shift-input">批量平移字幕</label>
-              <input id="subtitle-shift-input" type="number" min="0.1" step="0.001" value="1" aria-label="字幕批量平移秒数" /> 秒
-              <button id="shift-subtitles-back-btn" type="button" class="mini">整体前移</button>
-              <button id="shift-subtitles-forward-btn" type="button" class="mini">整体后移</button>
-              <span id="subtitle-shift-msg" class="hint"></span>
-            </div>
-            <div id="subtitle-rows"></div>
-            <button id="add-subtitle-btn" type="button">+ 添加字幕</button>
-
-            <h3>转场 / 背景音乐</h3>
-            <p id="extra-summary" class="note"></p>
-            <div id="transition-rows"></div>
-            <p class="note">转场时长须小于相邻两片段的时长，否则校验不通过；改转场只影响总时长（片段之和 − 转场重叠），不改片段本身。</p>
-          </section>
-        </main>
-
-        <aside class="panel-right">
-          <section class="card" id="bgm-card" hidden>
-            <h2>背景音乐（音乐库）</h2>
-            <p class="note">从已入库的 8 首无版权曲目里选一首作 BGM（均为原曲前 30 秒截取）。点选后设为时间线的 bgm 并自动重校验；CC BY 曲目用在视频里时必须保留署名行。</p>
-            <div id="bgm-tracks"></div>
-            <div class="row" id="bgm-controls" hidden>
-              <label for="bgm-volume-input">音量（0–1）</label>
-              <input id="bgm-volume-input" type="number" min="0" max="1" step="0.05" value="0.8" />
-              <button id="bgm-remove-btn" type="button">移除 BGM</button>
-            </div>
-            <p id="bgm-attribution" class="note"></p>
-            <p id="bgm-msg" class="note"></p>
-          </section>
-
-          <section class="card" id="wave-card" hidden>
-            <h2>波形</h2>
-            <p class="note">用 Web Audio API 在本地解码音频画波形，只读本地文件，不上传。优先解码当前时间线的 BGM，没有 BGM 时可自选一个音频文件。</p>
-            <div class="row">
-              <input id="wave-file-input" type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.flac" />
-              <button id="wave-bgm-btn" type="button">解码当前 BGM</button>
-            </div>
-            <canvas id="wave-canvas" class="wave-canvas" width="880" height="96"></canvas>
-            <p id="wave-status" class="note">未加载音频</p>
-          </section>
-
-          <section class="card" id="validate-card" hidden>
-            <h2>校验</h2>
-            <div class="row">
-              <button id="validate-btn" type="button" class="primary">校验时间线</button>
-              <span id="validate-source" class="hint"></span>
-            </div>
-            <div id="validate-result" style="margin-top:12px"></div>
-          </section>
-
-          <section class="card" id="plan-card" hidden>
-            <h2>渲染规划（只预览，不执行）</h2>
-            <div class="row">
-              <label for="output-input">输出文件名</label>
-              <input id="output-input" type="text" value="agent-cut-output.mp4" />
-              <button id="plan-btn" type="button" class="primary">生成 ffmpeg 参数预览</button>
-            </div>
-            <p class="note">只显示 plan_render 返回的 ffmpeg 参数，不执行渲染。真实渲染需在下方单独确认。</p>
-            <div id="plan-result" style="margin-top:12px"></div>
-          </section>
-
-          <section class="card" id="render-card" hidden>
-            <h2>渲染执行（先看计划，再确认）</h2>
-            <p class="note">流程：上方「校验」通过且「渲染规划」已生成参数预览后，再点「确认渲染」才真正执行。未确认时不跑 ffmpeg、不写任何文件。执行完显示 ffprobe 校验结果。</p>
-            <div class="row">
-              <button id="render-btn" type="button" class="primary" disabled>确认渲染</button>
-              <span id="render-hint" class="hint"></span>
-            </div>
-            <div id="render-result" style="margin-top:12px"></div>
-          </section>
-        </aside>
-
-        <footer class="timeline-dock">
-          <section class="card" id="track-card" hidden>
-            <h2>时间轴（多轨道，可跨轨移动）</h2>
-            <p class="note">每条轨道一行：拖动片段右侧边缘改时长（48px = 1 秒，最短 0.1 秒），按住片段块身上下拖到另一行可跨轨移动；片段表里的“轨道”下拉框也能换轨。带转场的片段跨轨前要先去掉相邻转场。表头 ✎ 改轨道名，✕ 删除空轨道（主轨与有片段的轨道删不掉）。</p>
-            <div class="row track-add-row">
-              <label>新增轨道
-                <select id="add-track-kind" aria-label="新增轨道类型">
-                  <option value="video">视频轨</option>
-                  <option value="audio">音频轨</option>
-                  <option value="title">标题轨</option>
-                </select>
-              </label>
-              <button id="add-track-btn" type="button">＋ 新增轨道</button>
-            </div>
-            <div class="track-scroll"><div class="track" id="track"></div></div>
-          </section>
-        </footer>
-      </div>
-    </div>`;
-}
 
 // ---------- 渲染 ----------
 
@@ -783,6 +441,7 @@ function renderMeta(): void {
   // 一起重算提示与按钮禁用（加载 / 提交成功 / 撤销 / 重做都
   // 走这里；行内输入改时间线时由各事件委托里另调）。
   refreshBatchValidationHints();
+  updateSaveStatus();
 }
 
 /** 转场文字摘要（“转场 / 背景音乐”区）：单独抽出来，改转场时长
@@ -1156,10 +815,10 @@ function updateUndoButtons(): void {
 /** 把后端 HistoryState 接成当前时间线并全量重绘（applySnapshot 的
  *  后端版：时间线以 core 返回的为准，撤销按钮按 core 的
  *  can_undo / can_redo 置灰）。 */
-function applyHistoryState(state: HistoryState): void {
+function applyHistoryState(state: HistoryState, restoreSelection = false): void {
   coreCanUndo = state.can_undo;
   coreCanRedo = state.can_redo;
-  applySnapshot(state.timeline);
+  applySnapshot(parseTimeline(state.timeline), restoreSelection);
   updateUndoButtons();
 }
 
@@ -1177,11 +836,10 @@ async function syncCoreHistory(): Promise<void> {
       updateUndoButtons();
       return;
     }
-    const state = await callTauri<HistoryState>("init_timeline_history", {
-      json: serializeTimeline(current),
-    });
+    const json = serializeTimeline(current);
+    const state = await callTauri<HistoryState>("init_timeline_history", { json });
     if (gen !== timelineGeneration) return;
-    if (state) {
+    if (state && json === currentTimelineJson() && !undoStack.length) {
       coreHistoryReady = true;
       coreCanUndo = state.can_undo;
       coreCanRedo = state.can_redo;
@@ -1227,27 +885,29 @@ async function applyTimelineCommand(command: unknown): Promise<CommandOutcome> {
   });
 }
 
-/** 后端拒绝一次编辑时，把原因写进加载卡的状态行（通用提示位，
- *  调用方不再本地改时间线）。 */
+let editAlertTimer = 0;
 function showEditRejection(error: string): void {
-  el("load-msg").textContent = `操作被拒绝：${error}`;
+  const alert = el("edit-alert");
+  alert.textContent = el("load-msg").textContent = `操作被拒绝：${error}`;
+  alert.hidden = false;
+  window.clearTimeout(editAlertTimer);
+  editAlertTimer = window.setTimeout(() => { alert.hidden = true; }, 5000);
 }
 
 /** 把一份快照恢复为当前时间线并全量重绘（撤销 / 重做共用）。
  *  校验与渲染规划结果随时间线失效，先清空再走防抖重校验。 */
-function applySnapshot(next: Timeline): void {
+function applySnapshot(next: Timeline, restoreSelection = false): void {
   timeline = JSON.parse(JSON.stringify(next)) as Timeline;
   validation = null;
   planArgv = null;
   planError = null;
   renderResult = null;
   renderError = null;
-  renderRunning = false;
   stopPreview();
   renderMeta();
   renderClips();
   renderSubtitles();
-  renderTrack();
+  renderTrack(restoreSelection);
   renderBgmPicker();
   renderValidation();
   renderPlan();
@@ -1285,7 +945,7 @@ async function undoTimeline(): Promise<void> {
   if (!timeline) return;
   if (coreHistoryReady) {
     const outcome = await runHistoryCommand("timeline_undo");
-    if (outcome.status === "ok") applyHistoryState(outcome.state);
+    if (outcome.status === "ok") applyHistoryState(outcome.state, true);
     return;
   }
   if (undoStack.length === 0) return;
@@ -1295,7 +955,7 @@ async function undoTimeline(): Promise<void> {
     redoStack.push(current);
     if (redoStack.length > UNDO_LIMIT) redoStack.shift();
   }
-  applySnapshot(prev);
+  applySnapshot(prev, true);
   updateUndoButtons();
 }
 
@@ -1303,14 +963,14 @@ async function redoTimeline(): Promise<void> {
   if (!timeline) return;
   if (coreHistoryReady) {
     const outcome = await runHistoryCommand("timeline_redo");
-    if (outcome.status === "ok") applyHistoryState(outcome.state);
+    if (outcome.status === "ok") applyHistoryState(outcome.state, true);
     return;
   }
   if (redoStack.length === 0) return;
   const current = snapshotTimeline();
   const next = redoStack.pop() as Timeline;
   if (current) undoStack.push(current);
-  applySnapshot(next);
+  applySnapshot(next, true);
   updateUndoButtons();
 }
 
@@ -1337,6 +997,18 @@ function diffTimelineCommands(before: Timeline, after: Timeline): unknown[] | nu
   }
   if (before.fps !== after.fps) {
     commands.push({ op: "set_fps", fps: after.fps });
+  }
+  if (before.gapColor !== after.gapColor) {
+    commands.push({ op: "set_gap_color", color: after.gapColor ?? null });
+  }
+  if (before.titleCardColor !== after.titleCardColor) {
+    commands.push({ op: "set_title_card_color", color: after.titleCardColor ?? null });
+  }
+  if (before.subtitleBgColor !== after.subtitleBgColor) {
+    commands.push({ op: "set_subtitle_bg_color", color: after.subtitleBgColor ?? null });
+  }
+  if (before.subtitleBgOpacity !== after.subtitleBgOpacity) {
+    commands.push({ op: "set_subtitle_bg_opacity", opacity: after.subtitleBgOpacity ?? null });
   }
   if (before.bgm && after.bgm && before.bgm.volume !== after.bgm.volume) {
     commands.push({ op: "set_bgm_volume", volume: after.bgm.volume });
@@ -1493,7 +1165,7 @@ function renderClips(): void {
         <td><input type="text" value="${esc(c.caption ?? "")}"
              data-clip="${i}" data-field="caption" placeholder="无字幕"
              aria-label="片段 ${i + 1} 字幕" /></td>
-        <td><button type="button" class="mini" data-move-clip="${i}" data-dir="-1" ${i === 0 ? "disabled" : ""} aria-label="片段 ${i + 1} 上移">↑</button> <button type="button" class="mini" data-move-clip="${i}" data-dir="1" ${i === clips.length - 1 ? "disabled" : ""} aria-label="片段 ${i + 1} 下移">↓</button> <button type="button" class="mini" data-nudge-clip="${i}" data-step="${-nudgeStep}" ${c.duration <= nudgeStep ? "disabled" : ""} aria-label="片段 ${i + 1} 时长减 ${nudgeStep} 秒">−${nudgeStep}s</button> <button type="button" class="mini" data-nudge-clip="${i}" data-step="${nudgeStep}" ${c.duration >= 60 ? "disabled" : ""} aria-label="片段 ${i + 1} 时长加 ${nudgeStep} 秒">+${nudgeStep}s</button> <button type="button" class="mini" data-dup-clip="${i}" aria-label="复制片段 ${i + 1}">复制</button> <button type="button" class="mini" data-split-clip="${i}" aria-label="分割片段 ${i + 1}">分割</button> <button type="button" class="del" data-del-clip="${i}" aria-label="移除片段 ${i + 1}">移除</button></td>
+        <td><button type="button" class="mini" data-move-clip="${i}" data-dir="-1" ${i === 0 ? "disabled" : ""} aria-label="片段 ${i + 1} 上移">↑</button> <button type="button" class="mini" data-move-clip="${i}" data-dir="1" ${i === clips.length - 1 ? "disabled" : ""} aria-label="片段 ${i + 1} 下移">↓</button> <button type="button" class="mini" data-nudge-clip="${i}" data-step="${-nudgeStep}" ${c.duration <= nudgeStep ? "disabled" : ""} aria-label="片段 ${i + 1} 时长减 ${nudgeStep} 秒">−${nudgeStep}s</button> <button type="button" class="mini" data-nudge-clip="${i}" data-step="${nudgeStep}" ${c.duration >= 60 ? "disabled" : ""} aria-label="片段 ${i + 1} 时长加 ${nudgeStep} 秒">+${nudgeStep}s</button> <button type="button" class="mini" data-dup-clip="${i}" aria-label="复制片段 ${i + 1}">复制</button> <button type="button" class="mini" data-split-clip="${i}" aria-label="中点分割片段 ${i + 1}">中点分割</button> <button type="button" class="del" data-del-clip="${i}" aria-label="移除片段 ${i + 1}">移除</button></td>
       </tr>`,
     )
     .join("");
@@ -1601,9 +1273,11 @@ async function selectBgmTrack(file: string): Promise<void> {
   if (!timeline) return;
   bgmMsg = null;
   const volume = timeline.bgm?.volume ?? 0.8;
+  const generation = timelineGeneration;
   if (hasTauriInternals()) {
     const resolved = await callTauriChecked<string>("resolve_bundled_music", { file });
     updateTauriBadge();
+    if (!timeline || generation !== timelineGeneration) return;
     if (!resolved.ok) {
       bgmMsg = `设置 BGM 失败：${resolved.error}`;
       renderBgmPicker();
@@ -1634,7 +1308,7 @@ async function selectBgmTrack(file: string): Promise<void> {
     if (!timeline.bgm || timeline.bgm.src !== `assets/music/${file}`) pushUndo();
     timeline.bgm = { src: `assets/music/${file}`, volume };
     bgmMsg =
-      "浏览器预览模式：BGM 路径为相对路径，仅作选择演示；在 Tauri 应用内选择时会解析为打包资源的绝对路径，渲染才用得到。";
+      "下载工程会保留曲目，桌面版打开后可导出配乐。";
   }
   renderMeta();
   renderBgmPicker();
@@ -1643,93 +1317,18 @@ async function selectBgmTrack(file: string): Promise<void> {
 
 // ---------- 时间轴轨道（拖拽改时长） ----------
 
-function renderTrack(): void {
-  const track = el("track");
-  const t = timeline;
-  if (!t) {
-    track.innerHTML = "";
-    return;
-  }
-  // 片段按 track 分组；轨道按 tracks 顺序各成一行，未知轨道 id
-  // 的片段单独成行（校验会报错，这里不丢显示）。
-  const byTrack = new Map<string, number[]>();
-  t.clips.forEach((c, i) => {
-    const id = c.track ?? DEFAULT_TRACK_ID;
-    const list = byTrack.get(id) ?? [];
-    list.push(i);
-    byTrack.set(id, list);
-  });
-  const lanes: {
-    id: string;
-    head: string;
-    indices: number[];
-    isMain: boolean;
-    known: boolean;
-  }[] = t.tracks.map((tr) => ({
-    id: tr.id,
-    head: trackLabel(t, tr),
-    indices: byTrack.get(tr.id) ?? [],
-    isMain: tr.id === mainTrackId(t),
-    known: true,
-  }));
-  for (const [id, indices] of byTrack) {
-    if (!t.tracks.some((tr) => tr.id === id)) {
-      lanes.push({ id, head: `未知轨道 ${id}`, indices, isMain: false, known: false });
-    }
-  }
-  track.innerHTML = lanes
-    .map((lane) => {
-      const parts: string[] = [];
-      // 显式 start 的片段按窗口位置显示：窗口开始晚于上一窗口
-      // 结束时，前面留出相应宽度的空白（转场标记仍画在两片段之间，
-      // 空白画在标记之后）。顺序放置的片段窗口首尾相接，无空白。
-      const windows = new Map(
-        trackWindows(t, lane.id).map((w) => [w.index, w]),
-      );
-      let prevEndMs = 0;
-      lane.indices.forEach((i, j) => {
-        const c = t.clips[i];
-        const w = Math.max(24, c.duration * PX_PER_SEC);
-        const invalid = !Number.isFinite(c.duration) || c.duration <= 0;
-        const cap = (c.caption ?? "").trim() || fileNameOf(c.src);
-        const win = windows.get(i);
-        if (win && win.startMs > prevEndMs) {
-          const gapPx = ((win.startMs - prevEndMs) / 1000) * PX_PER_SEC;
-          parts.push(`<div class="clip-gap" style="width:${gapPx}px"></div>`);
-        }
-        parts.push(
-          `<div class="clip-block${invalid ? " invalid" : ""}" style="width:${w}px" data-track-clip="${i}" title="${esc(fileNameOf(c.src))}">` +
-            `<span>${esc(cap)}</span>` +
-            `<span class="clip-dur" data-track-dur="${i}">${formatSecsShort(c.duration)}</span>` +
-            `<div class="clip-handle" data-handle="${i}" title="拖动改时长"></div>` +
-            `</div>`,
-        );
-        if (win) prevEndMs = Math.max(prevEndMs, win.endMs);
-        // 转场只画在同一轨道上全局相邻的两个片段之间
-        // （按边界查转场，PUSH-96）。
-        const next = lane.indices[j + 1];
-        if (next === i + 1) {
-          const tr = transitionAt(t, i);
-          if (tr) {
-            parts.push(
-              `<div class="transition-mark" title="转场 ${esc(tr.type)}">${esc(tr.type)}<br>${formatSecsShort(tr.duration)}</div>`,
-            );
-          }
-        }
-      });
-      const empty =
-        parts.length === 0 ? `<div class="lane-empty">空轨道，把片段拖到这里</div>` : "";
-      // 已知轨道的表头带改名 / 删除按钮；主轨没有删除按钮
-      // （后端同样拒绝删主轨），未知轨道行不带操作按钮。
-      const actions = !lane.known
-        ? ""
-        : `<button type="button" class="lane-btn" data-rename-track="${esc(lane.id)}" title="改名">✎</button>` +
-          (lane.isMain
-            ? ""
-            : `<button type="button" class="lane-btn lane-del" data-delete-track="${esc(lane.id)}" title="删除轨道">✕</button>`);
-      return `<div class="track-lane" data-lane="${esc(lane.id)}"><div class="track-lane-head"><span class="lane-name">${esc(lane.head)}</span>${actions}</div><div class="track-lane-clips">${parts.join("")}${empty}</div></div>`;
-    })
-    .join("");
+function renderTrack(restoreSelection = false): void {
+  stopPreview();
+  dragState = moveDragState = null;
+  mainWindows = timeline ? trackWindows(timeline, mainTrackId(timeline)) : [];
+  projectDurationMs = timeline ? Math.max(0, secsToMs(totalDuration(timeline))) : 0;
+  monitor.reset(timeline);
+  view.render(timeline);
+  // 还原删除操作时，播放头所在的镜头也可能随之改变。
+  const restored = restoreSelection ? indexAtPlayhead(playheadMs) : undefined;
+  syncSelection(restored ?? selectedIndex());
+  updateClock(playheadMs, false, false);
+  void showProjectTime();
 }
 
 /** 把第 index（0 起）个片段移到轨道 trackId：
@@ -1950,7 +1549,7 @@ function laneIdAtPoint(clientY: number): string | null {
 
 function onMoveDragMove(e: PointerEvent): void {
   const state = moveDragState;
-  if (!state || !timeline) return;
+  if (!state || !timeline || e.pointerId !== state.pointerId) return;
   state.lastX = e.clientX;
   state.lastY = e.clientY;
   const current = timeline.clips[state.index]?.track ?? DEFAULT_TRACK_ID;
@@ -1969,10 +1568,8 @@ function onMoveDragMove(e: PointerEvent): void {
 /** 落点拖拽的落点毫秒数（与 endMoveDrag 同规则：拖前窗口开始 +
  *  横向位移换算，不小于 0），幽灵块与松手落点共用这一算式。 */
 function dropMsOf(state: NonNullable<typeof moveDragState>): number {
-  return Math.max(
-    0,
-    state.startMs + Math.round(((state.lastX - state.startX) / PX_PER_SEC) * 1000),
-  );
+  const time = Math.max(0, state.startMs + Math.round((state.lastX - state.startX) / view.getScale() * 1000));
+  return view.snap(time, state.index);
 }
 
 /** 移除拖拽幽灵块（松手、取消、点按无操作时调；renderTrack 重建
@@ -2038,30 +1635,13 @@ function updateDragGhost(): void {
     : (sim.error ?? "该落点会被拒绝");
   ghost.classList.toggle("ghost-invalid", !sim.ok);
   ghost.classList.toggle("ghost-new-track", Boolean(sim.ok && sim.newTrack));
-  // 幽灵块横坐标：落点在目标轨道渲染刻度上的精确位置——落点成功
-  // 时在模拟出的落点后时间线上按 laneClipLeftX 算（被拖片段已换
-  // 轨 / 改 start，幽灵块左缘与松手后片段块左缘一致）；没有空轨、
-  // 松手会新建一轨时新轨是空轨，时间直接按 48px/s 算；落点被拒绝
-  // 时在指针所在行的当前布局里按 laneTimeToX 算。三种都计入了转
-  // 场标记 30px 宽与空白段，PUSH-109 前的 秒数 × 48 近似在带转场
-  // 的轨道上每过一个标记偏左 30px。
-  let ghostLeftPx: number;
-  if (sim.ok && sim.newTrack) {
-    ghostLeftPx = ghostStartSecs * PX_PER_SEC;
-  } else if (sim.ok) {
-    const simTimeline = JSON.parse(JSON.stringify(timeline)) as Timeline;
-    simTimeline.clips[state.index].track = ghostLane;
-    simTimeline.clips[state.index].start = sim.start ?? null;
-    ghostLeftPx = laneClipLeftX(simTimeline, ghostLane, state.index);
-  } else {
-    ghostLeftPx = laneTimeToX(timeline, target, dropMs / 1000);
-  }
-  ghost.style.left = `${ghostLeftPx}px`;
-  ghost.style.width = `${Math.max(24, clip.duration * PX_PER_SEC)}px`;
+  ghost.style.left = ghostStartSecs * view.getScale() + "px";
+  ghost.style.width = clip.duration * view.getScale() + "px";
+
   if (ghost.parentElement !== laneClips) laneClips.appendChild(ghost);
 }
 
-async function endMoveDrag(): Promise<void> {
+async function endMoveDrag(event?: PointerEvent): Promise<void> {
   const state = moveDragState;
   if (!state) return;
   moveDragState = null;
@@ -2069,86 +1649,73 @@ async function endMoveDrag(): Promise<void> {
   document.querySelectorAll("[data-lane]").forEach((lane) => {
     (lane as HTMLElement).classList.remove("drag-target");
   });
-  if (!state.targetTrack) return;
+  if (!event) return;
   const clip = timeline?.clips[state.index];
   if (!clip) return;
   const currentTrack = clip.track ?? DEFAULT_TRACK_ID;
-  // 4px 以内的点按不产生落点（防手抖误拖）；只上下换行、横向
-  // 没动时落点就是原窗口开始，place_clip 会自己判断是否无操作。
-  const dx = state.lastX - state.startX;
-  const dy = state.lastY - state.startY;
+  const dx = event.clientX - state.startX;
+  const dy = event.clientY - state.startY;
   if (
     Math.abs(dx) < 4 &&
     Math.abs(dy) < 4 &&
-    state.targetTrack === currentTrack
+    (!state.targetTrack || state.targetTrack === currentTrack)
   ) {
+    seek(view.pointerTime(state.startX), state.index);
+    el("time-ruler").focus({ preventScroll: true });
     return;
   }
-  // 落点 = 拖前窗口开始 + 横向位移（毫秒取整，不小于 0）；
-  // 纵向只定目标轨道。落点按位移算，不按指针绝对 x 算——转场标
-  // 记占 30px 宽只影响轨道上的渲染刻度（幽灵块按 laneClipLeftX /
-  // laneTimeToX 精确换算，见 updateDragGhost），不影响落点时间。
+  if (!state.targetTrack) return;
   const dropMs = dropMsOf(state);
   await placeClip(state.index, state.targetTrack, dropMs / 1000);
 }
 
 function onDragMove(e: PointerEvent): void {
-  if (!dragState || !timeline) return;
-  const clip = timeline.clips[dragState.index];
-  if (!clip) return;
-  const raw = dragState.startDuration + (e.clientX - dragState.startX) / PX_PER_SEC;
-  const next = Math.min(60, Math.max(0.1, Math.round(raw * 1000) / 1000));
-  clip.duration = next;
-  // 拖动中只改 DOM，不重建轨道，避免打断 pointer capture。
-  const block = document.querySelector(
-    `[data-track-clip="${dragState.index}"]`,
-  ) as HTMLElement | null;
-  if (block) block.style.width = `${Math.max(24, next * PX_PER_SEC)}px`;
-  const dur = document.querySelector(`[data-track-dur="${dragState.index}"]`);
-  if (dur) dur.textContent = formatSecsShort(next);
-  const input = document.querySelector(
-    `input[data-clip="${dragState.index}"][data-field="duration"]`,
-  ) as HTMLInputElement | null;
-  if (input) input.value = String(next);
-  updateTotal();
+  const state = dragState;
+  if (!state || !timeline || state.pointerId !== e.pointerId) return;
+  const original = timeline.clips[state.index];
+  const scale = view.getScale();
+  const delta = Math.round((e.clientX - state.startX) / scale * 1000);
+  const edgeMs = state.startMs + (state.left ? 0 : state.durationMs);
+  const target = delta === 0 || e.altKey ? edgeMs + delta : view.snap(edgeMs + delta, state.index);
+  // 拖动只更新手柄和时长反馈，松手后原子提交。取消、失焦和失败不会污染工程。
+  const start = state.left ? Math.min(state.startMs + state.durationMs - 1, Math.max(state.earliest, target)) : state.startMs;
+  const duration = state.left ? state.durationMs - start + state.startMs : Math.max(1, target - start);
+  state.offsetMs = state.left ? start - state.startMs : duration - state.durationMs;
+  const block = document.querySelector<HTMLElement>(`[data-track-clip="${state.index}"]`);
+  if (!block || !original) return;
+  block.style.width = duration * scale / 1000 + "px";
+  block.style.left = start * scale / 1000 + "px";
+  block.querySelector("[data-track-dur]")!.textContent = formatSecsShort(duration / 1000);
+  block.classList.add("trimming");
 }
 
-async function endDrag(): Promise<void> {
-  if (!dragState) return;
-  // 拖拽改了时长才进栈：只点住没拖动不产生撤销步。
-  const index = dragState.index;
-  const startDuration = dragState.startDuration;
-  const finalDuration = timeline?.clips[index]?.duration;
-  const changed = finalDuration !== undefined && finalDuration !== startDuration;
-  const snap = dragSnapshot;
+async function endDrag(cancel = false) {
+  const state = dragState;
+  if (!state || !timeline) return;
   dragState = null;
-  dragSnapshot = null;
-  if (!changed || finalDuration === undefined) {
-    renderClips();
-    renderMeta();
-    scheduleValidation();
+  if (cancel || !state.offsetMs) {
+    if (cancel || document.querySelector(".trimming")) renderTrack();
     return;
   }
-  const outcome = await applyTimelineCommand({
-    op: "set_clip_duration",
-    index,
-    duration: finalDuration,
-  });
+  const next = snapshotTimeline()!;
+  const clip = next.clips[state.index];
+  if (state.left) trimStartLocal(clip, state.startMs, state.offsetMs);
+  else clip.duration = (state.durationMs + state.offsetMs) / 1000;
+  const command = state.left
+    ? { op: "trim_clip_start", index: state.index, offset: state.offsetMs / 1000 }
+    : { op: "set_clip_duration", index: state.index, duration: clip.duration };
+  const outcome = await applyTimelineCommand(command);
   if (outcome.status === "applied" || outcome.status === "stale") return;
-  if (outcome.status === "rejected") {
-    showEditRejection(outcome.error);
-    // 拖动中已实时改了本地时长：被拒时改回拖前值。
-    if (timeline?.clips[index]) timeline.clips[index].duration = startDuration;
-    renderClips();
-    renderMeta();
-    scheduleValidation();
+  const error = outcome.status === "rejected" ? outcome.error : validateLocally(next, true).errors[0];
+  if (error) {
+    renderTrack();
+    showEditRejection(error);
     return;
   }
-  if (snap) pushUndoSnapshot(snap);
-  renderClips();
-  renderMeta();
-  scheduleValidation();
+  pushUndo();
+  applySnapshot(next);
 }
+
 
 // ---------- 波形（Web Audio API 本地解码） ----------
 
@@ -2241,80 +1808,195 @@ async function runWaveformFromBgm(): Promise<void> {
   updateTauriBadge();
 }
 
-// ---------- 预览播放（按顺序粗看，不含精确转场） ----------
+// ---------- 工程时间与预览 ----------
 
-function isVideoSrc(src: string): boolean {
-  return /\.(mp4|webm|mov|mkv|m4v)$/i.test(src);
+async function resolveAssetSrc(src: string): Promise<string> {
+  if (!hasTauriInternals() || /^\/sample\/0[1-4]\.webp$/.test(src)) return browserAsset(src);
+  if (!src || /^(?:[a-z]+:\/\/|\/\/)/i.test(src)) return "";
+  if (needsProxy(src)) return posterUrl(src);
+  const { convertFileSrc } = await import("@tauri-apps/api/core");
+  return convertFileSrc(src);
 }
 
-/** 本地路径转 webview 可播的 asset URL；浏览器预览下原样返回。 */
-async function resolveAssetSrc(src: string): Promise<string> {
-  if (!hasTauriInternals()) return src;
-  try {
-    const { convertFileSrc } = await import("@tauri-apps/api/core");
-    return convertFileSrc(src);
-  } catch {
-    return src;
+function selectedIndex(): number {
+  if (!timeline?.clips.length) return -1;
+  return selectedClipId ? clipIndexById(timeline, selectedClipId) ?? 0 : 0;
+}
+
+function updateMonitor(): void {
+  el("project-heading").textContent = timeline?.title || "未命名工程";
+  el("monitor-format").textContent = timeline ? `${timeline.aspect} · ${timeline.fps} fps` : "";
+}
+
+function syncSelection(index: number): void {
+  const clip = timeline?.clips[index];
+  selectionWindow = timeline && clip ? clipWindow(timeline, index) : undefined;
+  selectedClipId = timeline && clip ? clipIdAt(timeline, index) : null;
+  document.querySelectorAll<HTMLElement>("[data-track-clip]").forEach(node => {
+    node.setAttribute("aria-pressed", String(Number(node.dataset.trackClip) === index));
+  });
+  for (const id of ["quick-split", "quick-copy", "quick-delete"]) {
+    el<HTMLButtonElement>(id + "-btn").disabled = !clip;
   }
+  el<HTMLButtonElement>("preview-prev-btn").disabled = index <= 0;
+  el<HTMLButtonElement>("preview-next-btn").disabled = !timeline || index < 0 || index >= timeline.clips.length - 1;
+  el<HTMLButtonElement>("preview-play-btn").disabled = previewPlaying || !clip;
+  el<HTMLButtonElement>("preview-stop-btn").disabled = !previewPlaying;
+  inspector?.refresh(index);
+  refreshProjectMedia?.();
+  updateMonitor();
 }
 
 function stopPreview(): void {
   previewPlaying = false;
-  window.clearTimeout(previewTimer);
-  previewTimer = undefined;
-  const video = el<HTMLVideoElement>("preview-video");
-  video.pause();
-  video.removeAttribute("src");
-  video.load();
-  el<HTMLButtonElement>("preview-play-btn").disabled = false;
+  ++previewGeneration;
+  monitor.pause();
+  window.cancelAnimationFrame(previewTimer);
+  el<HTMLButtonElement>("preview-play-btn").disabled = !timeline?.clips.length;
   el<HTMLButtonElement>("preview-stop-btn").disabled = true;
-  el("preview-status").textContent = previewIndex > 0 ? "预览已停止" : "未开始预览";
 }
 
-async function playPreview(): Promise<void> {
-  if (!timeline || timeline.clips.length === 0 || previewPlaying) return;
-  previewPlaying = true;
-  previewIndex = 0;
-  el<HTMLButtonElement>("preview-play-btn").disabled = true;
-  el<HTMLButtonElement>("preview-stop-btn").disabled = false;
-  await showPreviewClip(0);
+function updateClock(ms: number, follow = false, draw = true) {
+  playheadMs = Math.max(0, Math.min(projectDurationMs, Math.round(ms)));
+  view.setTime(playheadMs, follow);
+  if (draw) monitor.draw(playheadMs, projectDurationMs, previewPlaying);
+  el<HTMLButtonElement>("preview-frame-prev-btn").disabled = playheadMs <= 0;
+  el<HTMLButtonElement>("preview-frame-next-btn").disabled = playheadMs >= projectDurationMs;
+  const cut = el<HTMLButtonElement>("quick-split-btn");
+  cut.disabled = !timeline || splitOffset(timeline, selectionWindow?.index ?? -1, selectionWindow, playheadMs) === null;
+  cut.title = cut.disabled ? "请将播放头移到选中片段内，并避开转场" : "在播放头处分割 (S)";
 }
 
-async function showPreviewClip(index: number): Promise<void> {
-  if (!timeline || !previewPlaying) return;
-  if (index >= timeline.clips.length) {
-    stopPreview();
-    el("preview-status").textContent = "预览播放完毕（顺序粗看，不含精确转场）。";
+function selectClip(index: number): void {
+  const w = timeline && clipWindow(timeline, index);
+  if (!timeline || !w) return;
+  // 点选素材时跳过上一镜头仍完全遮住新画面的转场首帧。
+  const previous = transitionAt(timeline, index - 1) && clipWindow(timeline, index - 1);
+  const start = previous && timeline.clips[index - 1].track === timeline.clips[index].track
+    ? Math.max(previous.endMs, w.startMs) : w.startMs;
+  seek(start, index, true);
+}
+
+function mainWindowAt(ms: number) {
+  // 转场处优先后一个镜头，预览按转场实际占用的工程时间切换。
+  const position = Math.min(ms, projectDurationMs - 1);
+  return mainWindows.find((w, i) => w.startMs <= position && position < w.endMs &&
+    (mainWindows[i + 1]?.startMs ?? Infinity) > position);
+}
+
+function indexAtPlayhead(at: number) {
+  if (!timeline) return;
+  const track = timeline.clips[selectedIndex()]?.track;
+  const selectedTrack = track && track !== mainTrackId(timeline)
+    ? trackWindows(timeline, track).find(w => w.startMs <= at && w.endMs > at) : null;
+  return selectedTrack?.index ?? mainWindowAt(at)?.index;
+}
+
+function seek(ms: number, index?: number, follow = false) {
+  stopPreview();
+  const at = Math.min(projectDurationMs, Math.max(0, Math.round(ms)));
+  index ??= indexAtPlayhead(at);
+  if (index !== undefined && index !== selectedIndex()) syncSelection(index);
+  updateClock(at, follow, false);
+  if (isProjectDirty()) recovery.changed();
+  void showProjectTime();
+}
+
+function stepFrame(direction: -1 | 1) {
+  if (timeline?.clips.length) seek(stepTime(playheadMs, timeline.fps || 30, direction), undefined, true);
+}
+
+function playPreview(): void {
+  if (!timeline?.clips.length || previewPlaying) return;
+  if (!projectDurationMs) {
+    el("preview-status").textContent = "请先在主轨添加画面，预览时长由主轨决定。";
     return;
   }
-  previewIndex = index;
-  const clip = timeline.clips[index];
-  const stage = el("preview-stage");
-  stage.classList.toggle("wide", timeline.aspect === "16:9");
-  const img = el<HTMLImageElement>("preview-img");
-  const video = el<HTMLVideoElement>("preview-video");
-  const durMs = Math.max(100, clip.duration * 1000);
-  const label = `第 ${index + 1}/${timeline.clips.length} 片段 · ${(clip.caption ?? "").trim() || fileNameOf(clip.src)} · ${formatSecs(clip.duration)}`;
-  el("preview-status").textContent = `正在预览：${label}`;
-  const url = await resolveAssetSrc(clip.src);
-  window.clearTimeout(previewTimer);
-  previewTimer = undefined;
-  if (isVideoSrc(clip.src)) {
-    img.hidden = true;
-    video.hidden = false;
-    video.src = url;
-    try {
-      await video.play();
-    } catch {
-      // 播不出来也继续按时长推进，不阻塞预览。
+  if (playheadMs >= projectDurationMs) playheadMs = 0;
+  previewPlaying = true;
+  el<HTMLButtonElement>("preview-play-btn").disabled = true;
+  el<HTMLButtonElement>("preview-stop-btn").disabled = false;
+  void showProjectTime();
+}
+
+async function showProjectTime(): Promise<void> {
+  const generation = ++previewGeneration;
+  const t = timeline;
+  const at = playheadMs;
+  const w = mainWindowAt(at);
+  const clip = t && w && t.clips[w.index];
+  const status = el("preview-status");
+  const source = clip?.src ?? "";
+  const proxy = needsProxy(source);
+  const label = clip && w ? `第 ${w.index + 1}/${t.clips.length} 片段 · ${clip.caption?.trim() || fileNameOf(source)}`
+    : t?.clips.length ? "主轨留白" : "";
+  if (previewPlaying && w && selectedIndex() !== w.index) syncSelection(w.index);
+  status.textContent = previewPlaying && proxy ? "正在生成本地预览…" : label;
+  monitor.gap(clip ? "#000000" : t?.gapColor ?? "#000000");
+  const fallback = source
+    ? (hasTauriInternals() ? "无法读取画面，请检查本地素材和入点。" : "请重新导入同名素材以关联画面。")
+    : t?.clips.length ? "" : "导入素材后即可预览";
+  const until = await monitor.prepare(at, projectDurationMs, previewPlaying, fallback);
+  if (generation !== previewGeneration || !previewPlaying) return;
+  status.textContent = "正在预览 · " + label;
+  const began = performance.now();
+  const fps = Math.min(60, Math.max(1, t?.fps || 30));
+  let lastFrame = -1;
+  const advance = () => {
+    if (generation !== previewGeneration || !previewPlaying) return;
+    const time = Math.floor(at + performance.now() - began);
+    if (time < until) {
+      // 媒体由解码器连续播放，高刷屏按工程帧率更新合成、时间码和播放头。
+      const frame = Math.floor(time * fps / 1000);
+      if (frame !== lastFrame) {
+        updateClock(time, true);
+        lastFrame = frame;
+      }
+      previewTimer = window.requestAnimationFrame(advance);
+    } else if (until < projectDurationMs) {
+      playheadMs = until;
+      void showProjectTime();
+    } else {
+      stopPreview();
+      updateClock(projectDurationMs, true);
+      status.textContent = "预览播放完毕";
     }
-  } else {
-    video.pause();
-    video.hidden = true;
-    img.hidden = false;
-    img.src = url;
+  };
+  advance();
+}
+
+
+async function commitInspector(command: ClipInspectorCommand): Promise<boolean> {
+  if (!timeline?.clips[command.index]) return false;
+  const result = await applyTimelineCommand(command.op === "set_clip_title_style" ? { ...command, clear: true } : command);
+  if (result.status === "applied") return true;
+  if (result.status !== "fallback") {
+    if (result.status === "rejected") showEditRejection(result.error);
+    return false;
   }
-  previewTimer = window.setTimeout(() => void showPreviewClip(index + 1), durMs);
+  const next = snapshotTimeline()!;
+  const clip = next.clips[command.index];
+  switch (command.op) {
+    case "set_clip_duration": clip.duration = command.duration; break;
+    case "set_clip_caption": clip.caption = command.caption; break;
+    case "set_clip_in_point": clip.in_point = command.in_point; break;
+    case "set_clip_volume": clip.volume = command.volume ?? undefined; break;
+    case "set_clip_muted": clip.muted = command.muted; break;
+    case "set_clip_title_style": {
+      const style = { ...clip.title_style };
+      for (const key of ["position", "font_size", "outline", "color", "outline_color", "margin_v"] as const) {
+        if (command.clear || command[key] === null) delete style[key];
+        else Object.assign(style, { [key]: command[key] });
+      }
+      clip.title_style = Object.keys(style).length ? style : undefined;
+      break;
+    }
+  }
+  if (serializeTimeline(next) !== currentTimelineJson()) {
+    pushUndo();
+    applySnapshot(next);
+  }
+  return true;
 }
 
 function renderValidation(): void {
@@ -2352,7 +2034,7 @@ function renderPlan(): void {
   }
   box.innerHTML = `
     <p class="note">ffmpeg 参数预览（只读，不执行）：</p>
-    <pre class="plan">ffmpeg ${planArgv.map(shellQuote).join(" ")}</pre>`;
+    <pre class="plan">${esc(planArgv.map(shellQuote).join(" "))}</pre>`;
   updateRenderButton();
 }
 
@@ -2375,14 +2057,14 @@ function updateRenderButton(): void {
     hint.textContent = "渲染进行中…";
     return;
   }
-  if (!validation?.ok) {
+  if (!validation?.ok || validationJson !== currentTimelineJson()) {
     btn.disabled = true;
-    hint.textContent = "请先让上方校验通过。";
+    hint.textContent = "请先让当前工程校验通过。";
     return;
   }
-  if (!planArgv) {
+  if (!planArgv || plannedTimelineJson !== currentTimelineJson() || plannedOutput !== outputName) {
     btn.disabled = true;
-    hint.textContent = "请先点上方「生成 ffmpeg 参数预览」。";
+    hint.textContent = "请先为当前工程和输出路径生成 ffmpeg 参数预览。";
     return;
   }
   btn.disabled = false;
@@ -2432,28 +2114,24 @@ function kindOfPath(path: string): "video" | "image" | "audio" | "unknown" {
   return "unknown";
 }
 
-/** 把一个素材追加为当前时间线的最后一个片段，返回给用户
- *  看的提示。未加载时间线时不静默失败；音频与 unknown 类型
- *  不给片段（音频请用作 BGM），同样返回提示而不是猜时长。
- *  成功后刷新片段表、总时长与轨道，并触发重校验。 */
+// 第一份音频和自动创建的音轨合成一个撤销步骤，后续音频顺序追加到同一轨。
 async function addClipToTimeline(
   src: string,
   kind: "video" | "image" | "audio" | "unknown",
   probe: unknown,
 ): Promise<string> {
   if (!timeline) return "请先加载或新建一个时间线，再把素材加进来。";
-  const duration = defaultClipDuration(kind, probe);
-  if (duration === null) {
-    return kind === "audio"
-      ? "音频素材请用作 BGM，不能直接加为视频片段。"
-      : "无法识别该文件类型，暂不能加到时间线（可手动写进 timeline.json 再加载）。";
-  }
-  const outcome = await applyTimelineCommand({
-    op: "add_clip",
-    src,
-    duration,
-    caption: null,
-  });
+  const audio = kind === "audio";
+  const seconds = (probe as { duration_secs?: number } | null)?.duration_secs;
+  if (audio && !(seconds && Number.isFinite(seconds) && seconds >= 0.001)) return "无法读取音频时长。";
+  const duration = audio ? Math.round(seconds! * 1000) / 1000 : defaultClipDuration(kind, probe);
+  if (duration === null) return "无法识别该文件类型，暂不能加到时间线。";
+  const audioTrack = timeline.tracks.find(track => track.kind === "audio");
+  const fresh = audio && !audioTrack ? suggestTrack(timeline, "audio") : null;
+  const track = audio ? (audioTrack ?? fresh)!.id : mainTrackId(timeline);
+  const command = { op: "add_clip", src, duration, track, caption: null };
+  const outcome = await applyTimelineCommand(fresh
+    ? { op: "batch", commands: [{ op: "add_track", kind: "audio" }, command] } : command);
   if (outcome.status === "applied" || outcome.status === "stale") {
     if (outcome.status === "stale") return "已加载新时间线，本次添加已取消。";
     return `已把 ${fileNameOf(src)} 加到时间线（第 ${timeline.clips.length} 个片段，${formatSecs(duration)}），可在片段表里改时长。`;
@@ -2462,13 +2140,8 @@ async function addClipToTimeline(
     return `添加片段被拒绝：${outcome.error}`;
   }
   pushUndo();
-  timeline.clips.push({
-    id: nextClipId(timeline),
-    src,
-    duration,
-    track: mainTrackId(timeline),
-    caption: null,
-  });
+  if (fresh) timeline.tracks.push({ ...fresh, kind: "audio", visible: true, muted: false });
+  timeline.clips.push({ id: nextClipId(timeline), src, duration, track, caption: null });
   renderClips();
   renderMeta();
   renderTrack();
@@ -2482,22 +2155,29 @@ async function addClipToTimeline(
 async function removeClipFromTimeline(index: number): Promise<void> {
   if (!timeline) return;
   if (!Number.isInteger(index) || !timeline.clips[index]) return;
+  const track = timeline.clips[index].track;
+  const deleted = index === selectedIndex() ? clipWindow(timeline, index) : undefined;
   const outcome = await applyTimelineCommand({ op: "remove_clip", index });
-  if (outcome.status === "applied" || outcome.status === "stale") return;
+  if (outcome.status === "stale") return;
   if (outcome.status === "rejected") {
     showEditRejection(outcome.error);
     return;
   }
-  pushUndo();
-  stopPreview();
-  // 本地降级按后端同规则（PUSH-101）：删片段时涉及它的转场丢
-  // 弃、其余原样不动（墓碑规则）。
-  followTransitionsOnRemove(timeline, index);
-  timeline.clips.splice(index, 1);
-  renderClips();
-  renderMeta();
-  renderTrack();
-  scheduleValidation();
+  if (outcome.status === "fallback") {
+    pushUndo();
+    followTransitionsOnRemove(timeline, index);
+    timeline.clips.splice(index, 1);
+    renderClips();
+    renderMeta();
+    renderTrack();
+    scheduleValidation();
+  }
+  if (deleted) {
+    // 留在剪口检查衔接，优先选同轨后继。若删的是末段，则选前一段。
+    const remaining = trackWindows(timeline, track);
+    const adjacent = remaining.find(w => w.index >= index) ?? remaining[remaining.length - 1];
+    seek(deleted.startMs, adjacent?.index, true);
+  }
 }
 
 /** 把第 index（0 起）个片段上移（dir=-1）或下移（dir=+1）：先停
@@ -2552,6 +2232,7 @@ async function duplicateClipInTimeline(index: number): Promise<void> {
   timeline.clips.splice(index + 1, 0, {
     ...timeline.clips[index],
     id: nextClipId(timeline),
+    start: undefined,
   });
   renderClips();
   renderMeta();
@@ -2559,42 +2240,32 @@ async function duplicateClipInTimeline(index: number): Promise<void> {
   scheduleValidation();
 }
 
-/** 中点分割第 index（0 起）个片段：先停预览（预览按序号推进，
- *  插片段会错位），再把该片段在中点切成两段（各为原时长一半，
- *  同一素材、字幕不变），后一段插在它之后，刷新片段表、总时长、
- *  轨道并触发重校验。序号非法时不做任何事。总时长不变（片段
- *  时长之和不变；PUSH-97 起左边界归前一半、右边界归后一半，
- *  两半之间不产生新转场）；切后两段若不大于相邻转场时长，
- *  本地校验会按后端同规则报错，由用户自己改转场。 */
-async function splitClipInTimeline(index: number): Promise<void> {
-  if (!timeline) return;
-  if (!Number.isInteger(index) || !timeline.clips[index]) return;
-  const outcome = await applyTimelineCommand({ op: "split_clip", index });
-  if (outcome.status === "applied" || outcome.status === "stale") return;
-  if (outcome.status === "rejected") {
-    showEditRejection(outcome.error);
-    return;
-  }
-  pushUndo();
+/** 工具栏以播放头为准，明细表保留旧工程的中点分割命令。 */
+async function splitClipInTimeline(index: number, precise = false) {
+  if (!timeline?.clips[index]) return;
+  const offset = precise ? splitOffset(timeline, index, selectionWindow, playheadMs) : timeline.clips[index].duration / 2;
+  if (offset === null) return;
   stopPreview();
-  // 本地降级按后端同规则（PUSH-101）：左边界归前一半、右边界改
-  // 认后一半（`followTransitionsOnSplit` 拿后一半的新 id 改），
-  // 两半之间不产生新转场。先算后一半的 id、再改认、再插后一半。
-  const secondId = nextClipId(timeline);
-  followTransitionsOnSplit(timeline, index, secondId);
-  const half = timeline.clips[index].duration / 2;
-  timeline.clips[index].duration = half;
-  // PUSH-100：后一半是新片段，取新 id（与后端 SplitClip 同规则）；
-  // 前一半保留原 id。
-  timeline.clips.splice(index + 1, 0, {
-    ...timeline.clips[index],
-    id: secondId,
-  });
-  renderClips();
-  renderMeta();
-  renderTrack();
-  scheduleValidation();
+  const command = precise ? { op: "split_clip_at", index, offset } : { op: "split_clip", index };
+  const outcome = await applyTimelineCommand(command);
+  if (outcome.status === "stale") return;
+  if (outcome.status === "rejected") return showEditRejection(outcome.error);
+  if (outcome.status === "fallback") {
+    const next = snapshotTimeline()!;
+    splitLocal(next, index, offset);
+    if (precise) {
+      const error = validateLocally(next, true).errors[0];
+      if (error) return showEditRejection(error);
+    }
+    pushUndo();
+    applySnapshot(next);
+  }
+  if (precise) {
+    syncSelection(index + 1);
+    updateClock(playheadMs);
+  }
 }
+
 
 /** 批量设置片段时长：把全部片段的 duration 都改成批量输入框
  *  里的值。先停预览（预览按序号推进，改时长会错位），再刷新
@@ -3024,9 +2695,9 @@ function renderMedia(): void {
       .map(
         (m, i) =>
           `<li>[${esc(m.kind)}] ${esc(fileNameOf(m.path))} <span class="hint">${esc(m.path)}</span>` +
-          (m.kind === "video" || m.kind === "image"
+          (m.kind === "video" || m.kind === "image" || m.kind === "audio"
             ? ` <button type="button" data-add-clip="${i}">加到时间线</button>`
-            : ` <span class="hint">音频请用作 BGM</span>`) +
+            : ` <span class="hint">未识别素材类型</span>`) +
           `</li>`,
       )
       .join("")}</ul>`;
@@ -3040,10 +2711,11 @@ async function runAddRoot(): Promise<void> {
     renderMedia();
     return;
   }
-  const report = await callTauri<IndexReport>("add_media_root", { path });
+  const result = await callTauriChecked<IndexReport>("add_media_root", { path });
+  const report = result.ok ? result.value : null;
   updateTauriBadge();
   if (report === null) {
-    mediaMsg = "当前为浏览器预览模式，媒体索引需在 Tauri 应用内运行。";
+    mediaMsg = result.ok ? "未能读取素材目录" : result.error;
     mediaItems = null;
   } else {
     mediaMsg = null;
@@ -3098,11 +2770,9 @@ function renderPickResult(): void {
         }
         const kind = kindOfPath(m.display);
         const action =
-          kind === "video" || kind === "image"
+          kind !== "unknown"
             ? ` <button type="button" data-add-pick="${i}">加到时间线</button>`
-            : kind === "audio"
-              ? ` <span class="hint">音频请用作 BGM</span>`
-              : ` <span class="hint">未识别类型，暂不能一键加到时间线</span>`;
+            : ` <span class="hint">未识别类型，暂不能一键加到时间线</span>`;
         return `<li>${esc(m.display)}${action}</li>`;
       })
       .join("")}</ul>`;
@@ -3306,55 +2976,61 @@ async function runInstallUpdate(): Promise<void> {
 
 function updateTauriBadge(): void {
   const badge = el("tauri-badge");
-  if (tauriAvailable === true) {
-    badge.textContent = "Tauri 已连接";
-    badge.classList.remove("off");
-  } else if (tauriAvailable === false) {
-    badge.textContent = "浏览器预览：Tauri 不可用（编辑与本地校验可用）";
-    badge.classList.add("off");
-  } else {
-    badge.textContent = "检测 Tauri 连接中…";
-    badge.classList.add("off");
-  }
+  badge.textContent = hasTauriInternals() ? "桌面版" : "浏览器预览";
+  badge.classList.toggle("off", !hasTauriInternals());
 }
 
-function setTimeline(t: Timeline, msg: string): void {
+function setTimeline(t: Timeline, msg: string, path: string | null = null, restored?: Restored): void {
+  markUserAction();
+  el("edit-alert").hidden = true;
   timeline = t;
+  selectedClipId = restored?.selected ?? null;
+  playheadMs = restored?.playhead ?? 0;
+  projectPath = path;
+  savedProjectJson = restored ? null : serializeTimeline(t);
+  if (!restored) recovery.changed(true);
+  updateSaveStatus();
   validation = null;
-  planArgv = null;
-  planError = null;
-  renderResult = null;
-  renderError = null;
-  renderRunning = false;
+  invalidateExportState();
+  el("project-card").hidden = false;
+  el("inspector-card").parentElement!.hidden = false;
+  for (const id of ["save-btn", "save-as-btn", "export-btn"]) el<HTMLButtonElement>(id).disabled = false;
+  for (const node of document.querySelectorAll(".panel-left, .panel-right, .stage, .track-scroll")) node.scrollTop = node.scrollLeft = 0;
   el("stage-empty").hidden = true;
+  el("preview-card").classList.remove("expanded");
+  el("fullscreen-btn").setAttribute("aria-pressed", "false");
+  outputName = "agent-cut-output.mp4";
+  el<HTMLInputElement>("output-input").value = outputName;
   el("editor-card").hidden = false;
+  document.querySelector<HTMLButtonElement>('[data-panel-target="assets"]')!.click();
+  document.querySelector<HTMLButtonElement>('[data-panel-target="properties"]')!.click();
   el("track-card").hidden = false;
   el("bgm-card").hidden = false;
   el("wave-card").hidden = false;
   el("preview-card").hidden = false;
   el("validate-card").hidden = false;
-  el("plan-card").hidden = false;
-  el("render-card").hidden = false;
+  el("plan-card").hidden = !hasTauriInternals();
+  el("render-card").hidden = !hasTauriInternals();
   el<HTMLButtonElement>("download-btn").disabled = false;
   el<HTMLButtonElement>("clear-btn").disabled = false;
   el("load-msg").textContent = msg;
   // 新时间线与旧时间线无关：撤销 / 重做栈清空，后端历史重建
   // （代际 +1 让进行中的旧操作结果作废）。
   timelineGeneration += 1;
+  view.resetWaves();
   coreHistoryReady = false;
   coreCanUndo = false;
   coreCanRedo = false;
   undoStack.length = 0;
   redoStack.length = 0;
   pendingEditSnapshot = null;
-  dragSnapshot = null;
+  dragState = moveDragState = null;
   void syncCoreHistory();
   renderMeta();
   renderClips();
   renderTrack();
   renderBgmPicker();
   drawPlaceholderWaveform("未加载音频");
-  stopPreview();
   renderSubtitles();
   renderValidation();
   renderPlan();
@@ -3369,72 +3045,311 @@ function setTimeline(t: Timeline, msg: string): void {
 async function runValidation(): Promise<void> {
   if (!timeline) return;
   const json = serializeTimeline(timeline);
-  const remote = await callTauri<ValidationResult>("validate_timeline", { json });
-  validation = remote ?? validateLocally(timeline);
+  const generation = timelineGeneration;
+  const request = ++validationGeneration;
+  if (!hasTauriInternals()) {
+    tauriAvailable = false;
+    validation = validateLocally(timeline);
+  } else {
+    const result = await callTauriChecked<ValidationResult>("validate_timeline", { json });
+    if (generation !== timelineGeneration || request !== validationGeneration || json !== currentTimelineJson()) return;
+    tauriAvailable = true;
+    validation = result.ok
+      ? result.value
+      : { ok: false, errors: [result.error], total_duration_secs: null, shot_list: [] };
+  }
+  if (generation !== timelineGeneration || request !== validationGeneration || json !== currentTimelineJson()) return;
+  validationJson = json;
   updateTauriBadge();
   renderValidation();
   updateRenderButton();
 }
 
-/** 确认渲染：只有用户点了「确认渲染」才会走到这里，confirm 固定为 true。 */
+/** 确认渲染：只有校验和参数预览均对应当前工程快照时才执行。 */
 async function runRender(): Promise<void> {
   if (!timeline || renderRunning) return;
+  const json = serializeTimeline(timeline);
+  const output = outputName;
+  if (validationJson !== json || !validation?.ok || plannedTimelineJson !== json || plannedOutput !== output) return;
   renderRunning = true;
   renderResult = null;
   renderError = null;
   renderRenderResult();
   updateRenderButton();
-  const json = serializeTimeline(timeline);
-  const remote = await callTauri<RenderResult>("render_timeline", {
+  const generation = timelineGeneration;
+  const result = await callTauriChecked<RenderResult>("render_timeline", {
     json,
-    output: outputName,
+    output,
     confirm: true,
   });
   renderRunning = false;
   updateTauriBadge();
-  if (remote === null) {
-    renderError =
-      "当前为浏览器预览模式，渲染需在 Tauri 应用内运行。编辑与本地校验不受影响。";
-  } else {
-    renderResult = remote;
+  if (generation !== timelineGeneration || json !== currentTimelineJson() || output !== outputName) {
+    renderRenderResult();
+    updateRenderButton();
+    return;
   }
+  if (result.ok) renderResult = result.value;
+  else renderError = result.error === "Tauri 不可用"
+    ? "当前为浏览器预览模式，渲染需在 Tauri 应用内运行。编辑与本地校验不受影响。"
+    : result.error;
   renderRenderResult();
   updateRenderButton();
 }
 
 function scheduleValidation(): void {
   window.clearTimeout(validateTimer);
-  validateTimer = window.setTimeout(() => void runValidation(), 400);
+  validation = null;
+  invalidateExportState();
+  updateSaveStatus();
+  recovery.changed(!isProjectDirty());
+  updateMonitor();
+  if (timeline) view.renderCues(timeline);
+  monitor.invalidateCaptions();
+  if (!mainWindowAt(playheadMs)) monitor.gap(timeline?.gapColor ?? "#000000");
+  if (!previewPlaying) monitor.draw(playheadMs, projectDurationMs, false);
+  else if (monitor.musicChanged()) void showProjectTime();
+  renderValidation();
+  const generation = timelineGeneration;
+  validateTimer = window.setTimeout(() => {
+    if (generation === timelineGeneration) void runValidation();
+  }, 400);
 }
 
 async function runPlanPreview(): Promise<void> {
   if (!timeline) return;
   planArgv = null;
   planError = null;
+  plannedTimelineJson = null;
+  plannedOutput = null;
   renderPlan();
   const json = serializeTimeline(timeline);
-  const remote = await callTauri<string[]>("plan_render", { json, output: outputName });
+  const output = outputName;
+  if (validationJson !== json) void runValidation();
+  const generation = timelineGeneration;
+  const request = ++planGeneration;
+  updateRenderButton();
+  const result = await callTauriChecked<string[]>("plan_render", { json, output });
   updateTauriBadge();
-  if (remote === null) {
-    planError =
-      "当前为浏览器预览模式，plan_render 需要在 Tauri 应用内运行。编辑与本地校验不受影响。";
+  if (generation !== timelineGeneration || request !== planGeneration || json !== currentTimelineJson() || output !== outputName) return;
+  if (result.ok) {
+    planArgv = result.value;
+    plannedTimelineJson = json;
+    plannedOutput = output;
   } else {
-    planArgv = remote;
+    planError = result.error === "Tauri 不可用"
+      ? "当前为浏览器预览模式，plan_render 需要在 Tauri 应用内运行。编辑与本地校验不受影响。"
+      : result.error;
   }
   renderPlan();
+  updateRenderButton();
 }
 
 // ---------- 事件 ----------
 
+function confirmReplace(): boolean {
+  return !isProjectDirty() || window.confirm("工程有未保存的修改，确定放弃这些修改吗？");
+}
+
+async function loadSample(): Promise<void> {
+  const request = ++userActionGeneration;
+  const snapshot = currentTimelineJson();
+  const copy = parseTimeline(structuredClone(SAMPLE_TIMELINE));
+  if (hasTauriInternals()) {
+    const paths = await callTauriChecked<string[]>("sample_media", {});
+    if (request !== userActionGeneration || snapshot !== currentTimelineJson()) return;
+    if (paths.ok) copy.clips.forEach((clip, i) => { clip.src = paths.value[i] ?? clip.src; });
+  }
+  if (confirmReplace()) setTimeline(copy, "");
+}
+
+async function openProject(): Promise<void> {
+  if (!hasTauriInternals()) {
+    el<HTMLInputElement>("file-input").click();
+    return;
+  }
+  if (saveInFlight) await saveInFlight;
+  if (!confirmReplace()) return;
+  const request = ++userActionGeneration;
+  const before = currentTimelineJson();
+  const result = await callTauriChecked<{ json: string; path: string } | null>("open_project", {});
+  if (request !== userActionGeneration) return;
+  if (!result.ok) {
+    updateSaveStatus(result.error);
+    return;
+  }
+  if (!result.value || (before !== currentTimelineJson() && !confirmReplace())) return;
+  try {
+    const { json, path } = result.value;
+    setTimeline(parseTimeline(JSON.parse(json)), "", path);
+    const generation = timelineGeneration;
+    acceptingPath = callTauriChecked<void>("accept_project", { path }).then(accepted => {
+      if (!accepted.ok && timelineGeneration === generation) {
+        projectPath = null;
+        updateSaveStatus("工程已打开，下次保存时请重新选择位置。");
+      }
+    });
+  } catch (error) {
+    updateSaveStatus(`无法打开工程，${String(error)}`);
+  }
+}
+
+function downloadProject(json: string): void {
+  const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = (timeline?.title.trim() || "timeline") + ".json";
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  updateSaveStatus("已请求下载，请检查文件");
+}
+
+async function writeProject(saveAs: boolean): Promise<void> {
+  const generation = timelineGeneration;
+  if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+  await commitPendingEdit();
+  await historyQueue;
+  await acceptingPath;
+  if (!timeline || generation !== timelineGeneration) return;
+  const json = serializeTimeline(timeline);
+  if (!hasTauriInternals()) return downloadProject(json);
+  updateSaveStatus("正在保存…");
+  const result = await callTauriChecked<string | null>("save_project", { json, path: saveAs ? null : projectPath });
+  if (generation !== timelineGeneration) return;
+  if (!result.ok) {
+    updateSaveStatus(`保存失败，${result.error}`);
+    return;
+  }
+  if (result.value) {
+    projectPath = result.value;
+    savedProjectJson = json;
+    recovery.changed(true);
+  }
+  updateSaveStatus();
+}
+
+function saveProject(saveAs = false): void {
+  if (!timeline || saveInFlight) return;
+  saveInFlight = writeProject(saveAs).finally(() => { saveInFlight = null; });
+}
+
+function wireProject(): void {
+  recovery = createRecovery(() => {
+    const json = currentTimelineJson();
+    return json && json !== savedProjectJson ? { json, playhead: playheadMs, selected: selectedClipId } : null;
+  });
+  const resolveSound = async (src: string) => {
+    if (hasTauriInternals()) return resolveAssetSrc(src);
+    const file = BUNDLED_TRACKS.find(t => src === "assets/music/" + t.file);
+    return file ? "/music/" + file.file : browserAsset(src);
+  };
+  monitor = createMonitor(resolveAssetSrc, resolveSound);
+  view = createTimelineView({ resolve: resolveSound, onSeek: ms => seek(ms), onStep: stepFrame });
+  refreshProjectMedia = bindProjectMedia({
+    getTimeline: () => timeline,
+    getGeneration: () => timelineGeneration,
+    select: selectClip, resolve: resolveAssetSrc,
+    relink() {
+      view.resetWaves();
+      renderTrack();
+    },
+    async add(path, kind, probe) {
+      if (hasTauriInternals() && kind !== "image" && !probe) {
+        const generation = timelineGeneration;
+        const result = await callTauriChecked<unknown>("probe_media", { path });
+        if (generation !== timelineGeneration) return "";
+        if (!result.ok) return result.error;
+        probe = result.value;
+      }
+      return addClipToTimeline(path, kind, probe);
+    },
+  });
+  inspector = mountInspector({
+    root: el("inspector-card"), getTimeline: () => timeline,
+    commit: commitInspector, onSelect: selectClip,
+  });
+  el("sample-btn").onclick = () => void loadSample();
+  el("new-btn").onclick = () => {
+    if (!confirmReplace()) return;
+    setTimeline(parseTimeline({ title: "未命名工程", aspect: "9:16", fps: 30, clips: [] }), "");
+  };
+  el("open-btn").onclick = () => void openProject();
+  el("save-btn").onclick = () => saveProject();
+  el("save-as-btn").onclick = () => saveProject(true);
+  el("download-btn").onclick = () => { if (timeline) downloadProject(serializeTimeline(timeline)); };
+  document.addEventListener("keydown", event => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      saveProject(event.shiftKey);
+    }
+  });
+  // 关闭请求可能比 change 更早到达，先提交当前输入。待处理操作期间保留确认提示。
+  if (hasTauriInternals()) {
+    Object.assign(window, {
+      agentCutCanClose() {
+        if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+        return !isProjectDirty() && !saveInFlight && !pendingCommands && !renderRunning;
+      },
+    });
+  }
+  window.addEventListener("beforeunload", event => {
+    if (!hasTauriInternals() && isProjectDirty()) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+  });
+  el("track").addEventListener("keydown", event => {
+    const block = (event.target as HTMLElement).closest<HTMLElement>("[data-track-clip]");
+    if (block && ["Enter", " "].includes(event.key)) {
+      event.preventDefault();
+      selectClip(Number(block.dataset.trackClip));
+    }
+  });
+  el("preview-prev-btn").onclick = () => selectClip(selectedIndex() - 1);
+  el("preview-next-btn").onclick = () => selectClip(selectedIndex() + 1);
+  el("preview-frame-prev-btn").onclick = () => stepFrame(-1);
+  el("preview-frame-next-btn").onclick = () => stepFrame(1);
+  el("quick-split-btn").onclick = () => void splitClipInTimeline(selectedIndex(), true);
+  el("quick-copy-btn").onclick = () => void duplicateClipInTimeline(selectedIndex());
+  el("quick-delete-btn").onclick = () => void removeClipFromTimeline(selectedIndex());
+  el("choose-root-btn").onclick = async () => {
+    const result = await callTauriChecked<string | null>("choose_media_root", {});
+    if (!result.ok) return showEditRejection(result.error);
+    if (!result.value) return;
+    el<HTMLInputElement>("media-root-input").value = result.value;
+    await runAddRoot();
+    if (!mediaMsg) await runMediaSearch();
+    el("media-result").scrollIntoView({ block: "nearest" });
+  };
+  el("choose-output-btn").hidden = !hasTauriInternals();
+  if (!hasTauriInternals()) {
+    el("export-btn").innerHTML = el("export-btn").innerHTML.replace("导出", "导出 JSON");
+    el("export-btn").onclick = () => saveProject();
+    el("save-as-btn").hidden = true;
+    el("save-btn").title = "下载工程 JSON (Ctrl / ⌘ + S)";
+  }
+  el("choose-output-btn").onclick = async () => {
+    const result = await callTauriChecked<string | null>("choose_output", {});
+    if (!result.ok) return showEditRejection(result.error);
+    if (!result.value) return;
+    const input = el<HTMLInputElement>("output-input");
+    input.value = result.value;
+    input.dispatchEvent(new Event("input"));
+  };
+}
+
 function wireEvents(): void {
+  wireProject();
   el<HTMLInputElement>("file-input").addEventListener("change", (e) => {
     const file = (e.target as HTMLInputElement).files?.[0];
     if (!file) return;
+    (e.target as HTMLInputElement).value = "";
+    const request = ++userActionGeneration;
     const reader = new FileReader();
     reader.onload = () => {
       try {
         const parsed = parseTimeline(JSON.parse(String(reader.result)));
-        setTimeline(parsed, `已加载 ${file.name}`);
+        if (request === userActionGeneration && confirmReplace()) setTimeline(parsed, `已加载 ${file.name}`, file.name);
       } catch (err) {
         el("load-msg").textContent = `加载失败：${err instanceof Error ? err.message : String(err)}`;
       }
@@ -3445,42 +3360,32 @@ function wireEvents(): void {
     reader.readAsText(file);
   });
 
-  el("sample-btn").addEventListener("click", () => {
-    // PUSH-101：示例也要过 parseTimeline——片段带上稳定 id，
-    // 否则 clipIdAt 的位置回退会让换位后 id 对仍按位置匹配，
-    // 转场休眠语义在界面上失效。
-    const copy = parseTimeline(JSON.parse(JSON.stringify(SAMPLE_TIMELINE)));
-    setTimeline(copy, "已加载内置《长生纪年》测试时间线（示例数据）");
-  });
-
-  el("download-btn").addEventListener("click", () => {
-    if (!timeline) return;
-    const blob = new Blob([serializeTimeline(timeline)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "timeline.json";
-    a.click();
-    URL.revokeObjectURL(url);
-  });
-
   el("clear-btn").addEventListener("click", () => {
+    if (!confirmReplace()) return;
+    markUserAction();
     timeline = null;
+    recovery.changed(true);
     validation = null;
     planArgv = null;
     planError = null;
     renderResult = null;
     renderError = null;
-    renderRunning = false;
     stopPreview();
     timelineGeneration += 1;
+    view.resetWaves();
+    playheadMs = 0;
+    renderTrack();
+    updateSaveStatus();
+    el("project-card").hidden = true;
+    el("inspector-card").parentElement!.hidden = true;
+    for (const id of ["save-btn", "save-as-btn", "export-btn"]) el<HTMLButtonElement>(id).disabled = true;
     coreHistoryReady = false;
     coreCanUndo = false;
     coreCanRedo = false;
     undoStack.length = 0;
     redoStack.length = 0;
     pendingEditSnapshot = null;
-    dragSnapshot = null;
+    dragState = moveDragState = null;
     updateUndoButtons();
     el("editor-card").hidden = true;
     el("track-card").hidden = true;
@@ -3505,6 +3410,7 @@ function wireEvents(): void {
   el<HTMLSelectElement>("aspect-select").addEventListener("change", (e) => {
     if (!timeline) return;
     timeline.aspect = (e.target as HTMLSelectElement).value as Timeline["aspect"];
+    renderTrack();
     scheduleValidation();
   });
 
@@ -3566,12 +3472,14 @@ function wireEvents(): void {
 
   el("gap-color-clear-btn").addEventListener("click", () => {
     if (!timeline) return;
+    pendingEditSnapshot ??= snapshotTimeline();
     timeline.gapColor = undefined;
     el<HTMLInputElement>("gap-color-input").value = "#000000";
     const hex = el<HTMLInputElement>("gap-color-hex-input");
     hex.value = "#000000";
     hex.classList.remove("invalid");
     scheduleValidation();
+    void commitPendingEdit();
   });
 
   // 标题卡底色（PUSH-92，与空白段底色同机制）：颜色选择器恒产合法
@@ -3621,12 +3529,14 @@ function wireEvents(): void {
 
   el("title-card-color-clear-btn").addEventListener("click", () => {
     if (!timeline) return;
+    pendingEditSnapshot ??= snapshotTimeline();
     timeline.titleCardColor = undefined;
     el<HTMLInputElement>("title-card-color-input").value = "#000000";
     const hex = el<HTMLInputElement>("title-card-color-hex-input");
     hex.value = "#000000";
     hex.classList.remove("invalid");
     scheduleValidation();
+    void commitPendingEdit();
   });
 
   // 字幕底色（PUSH-93，与标题卡底色同机制）：颜色选择器恒产合法
@@ -3676,12 +3586,14 @@ function wireEvents(): void {
 
   el("subtitle-bg-color-clear-btn").addEventListener("click", () => {
     if (!timeline) return;
+    pendingEditSnapshot ??= snapshotTimeline();
     timeline.subtitleBgColor = undefined;
     el<HTMLInputElement>("subtitle-bg-color-input").value = "#000000";
     const hex = el<HTMLInputElement>("subtitle-bg-color-hex-input");
     hex.value = "#000000";
     hex.classList.remove("invalid");
     scheduleValidation();
+    void commitPendingEdit();
   });
 
   // 字幕底框不透明度（PUSH-94）：滑杆 0–100，拖动即时写
@@ -3878,6 +3790,24 @@ function wireEvents(): void {
     if (!timeline) return;
     const target = e.target as HTMLElement;
     if (target.closest("input")) return;
+    const mute = target.closest<HTMLElement>("[data-mute-track]");
+    if (mute) {
+      const tr = timeline.tracks.find(track => track.id === mute.dataset.muteTrack);
+      if (!tr) return;
+      const muted = !tr.muted;
+      const resume = previewPlaying;
+      void applyTimelineCommand({ op: "set_track_muted", track: tr.id, muted }).then(result => {
+        if (result.status === "rejected") showEditRejection(result.error);
+        if (result.status === "fallback") {
+          pushUndo();
+          tr.muted = muted;
+          renderTrack();
+          scheduleValidation();
+        }
+        if (resume && (result.status === "fallback" || result.status === "applied")) playPreview();
+      });
+      return;
+    }
     const renameBtn = target.closest("[data-rename-track]") as HTMLElement | null;
     if (renameBtn) {
       const head = renameBtn.closest(".track-lane-head") as HTMLElement | null;
@@ -3949,15 +3879,24 @@ function wireEvents(): void {
   // 轨道拖拽：按住片段右边缘拖动改时长；按住片段块身拖到某轨某
   // 时间点落点（place_clip，横向位移换算落点时间、纵向定目标轨）。
   el("track").addEventListener("pointerdown", (e) => {
-    if (!timeline) return;
+    if (!timeline || e.button !== 0 || dragState || moveDragState) return;
     const handle = (e.target as HTMLElement).closest("[data-handle]") as HTMLElement | null;
     if (handle) {
       const idx = Number(handle.dataset.handle);
       const clip = timeline.clips[idx];
       if (!clip) return;
-      // 拖拽开始时拍快照（拖前状态）；松手时若时长真变了才进栈。
-      dragSnapshot = snapshotTimeline();
-      dragState = { index: idx, startX: e.clientX, startDuration: clip.duration, pointerId: e.pointerId };
+      const window = clipWindow(timeline, idx);
+      if (!window) return;
+      const left = handle.dataset.edge === "left";
+      if (left && transitionAt(timeline, idx - 1) && timeline.clips[idx - 1]?.track === clip.track) {
+        showEditRejection("请先移除左侧转场，再调整入点。");
+        return;
+      }
+      if (previewPlaying) seek(playheadMs);
+      dragState = { index: idx, startX: e.clientX, startMs: window.startMs,
+        durationMs: window.endMs - window.startMs, offsetMs: 0, left,
+        earliest: left ? earliestStartMs(timeline, idx) : 0, pointerId: e.pointerId };
+
       handle.setPointerCapture(e.pointerId);
       e.preventDefault();
       return;
@@ -3967,7 +3906,7 @@ function wireEvents(): void {
     const idx = Number(block.dataset.trackClip);
     if (!Number.isInteger(idx) || !timeline.clips[idx]) return;
     // 落点拖拽：记下拖前窗口开始（毫秒），松手时落点 = 它 + 横向位移；
-    // 只点住不动时松手什么都不做（endMoveDrag 里 4px 阈值判断）。
+    // 松手时再区分点按定位和拖动，避免落点操作额外触发定位。
     const clipTrack = timeline.clips[idx].track ?? DEFAULT_TRACK_ID;
     const startMs =
       trackWindows(timeline, clipTrack).find((w) => w.index === idx)?.startMs ?? 0;
@@ -3984,12 +3923,39 @@ function wireEvents(): void {
     block.setPointerCapture(e.pointerId);
     e.preventDefault();
   });
-  document.addEventListener("pointermove", (e) => onDragMove(e));
-  document.addEventListener("pointerup", () => void endDrag());
-  document.addEventListener("pointercancel", () => void endDrag());
-  document.addEventListener("pointermove", (e) => onMoveDragMove(e));
-  document.addEventListener("pointerup", () => void endMoveDrag());
-  document.addEventListener("pointercancel", () => void endMoveDrag());
+  document.addEventListener("pointermove", e => {
+    onDragMove(e);
+    onMoveDragMove(e);
+  });
+  document.addEventListener("pointerup", e => {
+    if (dragState?.pointerId === e.pointerId) void endDrag();
+    if (moveDragState?.pointerId === e.pointerId) void endMoveDrag(e);
+  });
+  function cancelDrag() {
+    if (dragState) void endDrag(true);
+    if (moveDragState) void endMoveDrag();
+  }
+  document.addEventListener("pointercancel", cancelDrag);
+  window.addEventListener("blur", cancelDrag);
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") cancelDrag();
+    if (!timeline || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey ||
+        e.shiftKey || dragState || moveDragState || (e.target as HTMLElement)?.closest("input,textarea,select,[contenteditable=true]")) return;
+    switch (e.key.toLowerCase()) {
+      case "arrowleft": stepFrame(-1); break;
+      case "arrowright": stepFrame(1); break;
+      case "home": seek(0, undefined, true); break;
+      case "end": seek(projectDurationMs, undefined, true); break;
+      case " ":
+        if ((e.target as HTMLElement)?.closest("button")) return;
+        if (!e.repeat) previewPlaying ? seek(playheadMs) : playPreview();
+        break;
+      case "s": if (!e.repeat) el("quick-split-btn").click(); break;
+      case "delete": if (!e.repeat) el("quick-delete-btn").click(); break;
+      default: return;
+    }
+    e.preventDefault();
+  });
 
   // BGM 选择：点曲目设为时间线 bgm，改音量、移除都自动重校验。
   el("bgm-tracks").addEventListener("click", (e) => {
@@ -4021,12 +3987,21 @@ function wireEvents(): void {
   el("wave-bgm-btn").addEventListener("click", () => void runWaveformFromBgm());
 
   el("preview-play-btn").addEventListener("click", () => void playPreview());
-  el("preview-stop-btn").addEventListener("click", () => stopPreview());
+  el("preview-stop-btn").addEventListener("click", () => seek(playheadMs));
 
   el("validate-btn").addEventListener("click", () => void runValidation());
 
   el<HTMLInputElement>("output-input").addEventListener("input", (e) => {
-    outputName = (e.target as HTMLInputElement).value.trim() || "agent-cut-output.mp4";
+    outputName = (e.target as HTMLInputElement).value.trim();
+    planGeneration++;
+    planArgv = null;
+    planError = null;
+    plannedOutput = null;
+    renderResult = null;
+    renderError = null;
+    renderPlan();
+    renderRenderResult();
+    updateRenderButton();
   });
 
   el("plan-btn").addEventListener("click", () => void runPlanPreview());
@@ -4045,7 +4020,21 @@ function wireEvents(): void {
     const m = mediaItems[Number(btn.dataset.addClip)];
     if (!m) return;
     void (async () => {
-      mediaNote = await addClipToTimeline(m.path, m.kind, m.probe);
+      const generation = timelineGeneration;
+      let probe = m.probe;
+      if ((m.kind === "video" || m.kind === "audio") && !probe) {
+        const result = await callTauriChecked<unknown>("probe_media", { path: m.path });
+        if (generation !== timelineGeneration) return;
+        if (!result.ok) {
+          mediaNote = result.error;
+          renderMedia();
+          return;
+        }
+        probe = result.value;
+      }
+      const before = timeline?.clips.length ?? 0;
+      mediaNote = await addClipToTimeline(m.path, m.kind, probe);
+      if (generation === timelineGeneration && timeline && timeline.clips.length > before) selectClip(before);
       renderMedia();
     })();
   });
@@ -4055,7 +4044,11 @@ function wireEvents(): void {
     const m = pickedMedia[Number(btn.dataset.addPick)];
     if (!m || !m.is_path) return;
     void (async () => {
-      pickCopyNote = await addClipToTimeline(m.display, kindOfPath(m.display), null);
+      const kind = kindOfPath(m.display);
+      const generation = timelineGeneration;
+      const probe = kind === "audio" ? await callTauri<unknown>("probe_media", { path: m.display }) : null;
+      if (generation !== timelineGeneration) return;
+      pickCopyNote = await addClipToTimeline(m.display, kind, probe);
       renderPickResult();
     })();
   });
@@ -4095,9 +4088,15 @@ function wireEvents(): void {
     const target = e.target as HTMLElement | null;
     if (!timeline || !target) return;
     if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) return;
-    if (!target.closest("#editor-card, #bgm-card")) return;
+    if (!target.closest("#editor-card, #bgm-card, #project-card")) return;
     pendingEditSnapshot = snapshotTimeline();
   });
+  // 下拉框和颜色选择器可以在不重新聚焦的情况下连续提交多次修改。
+  for (const name of ["input", "change"]) {
+    el("project-card").addEventListener(name, () => {
+      pendingEditSnapshot ??= snapshotTimeline();
+    }, true);
+  }
   document.addEventListener("change", () => void commitPendingEdit());
   el<HTMLInputElement>("media-search-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter") void runMediaSearch();
@@ -4112,8 +4111,11 @@ renderMedia();
 renderUpdate();
 updateTauriBadge();
 void detectCurrentVersion();
-// 先探测一次 Tauri 是否可用，让角标尽早给出正确状态。
-void (async () => {
-  await callTauri("get_timeline", { json: serializeTimeline(SAMPLE_TIMELINE) });
-  updateTauriBadge();
-})();
+el("app").inert = true;
+void recovery.start().then(draft => {
+  el("app").inert = false;
+  if (draft) {
+    setTimeline(draft.timeline, "已恢复未保存的工程副本。", null, draft);
+    view.setTime(playheadMs, true);
+  } else void loadSample();
+});

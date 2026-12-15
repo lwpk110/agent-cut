@@ -843,6 +843,16 @@ impl Timeline {
     }
 
     pub fn validate(&self) -> Result<(), TimelineError> {
+        self.validate_contents(false)
+    }
+
+    /// 草稿允许暂时没有镜头，或在缩短主轨后保留待调整的片尾字幕。
+    /// 渲染和对外命令仍使用严格的 validate。
+    pub fn validate_draft(&self) -> Result<(), TimelineError> {
+        self.validate_contents(true)
+    }
+
+    fn validate_contents(&self, draft: bool) -> Result<(), TimelineError> {
         if self.fps == 0 {
             return Err(TimelineError::BadFps(self.fps));
         }
@@ -877,7 +887,7 @@ impl Timeline {
                 return Err(TimelineError::DuplicateTrackId(t.id.clone()));
             }
         }
-        if self.clips.is_empty() {
+        if !draft && self.clips.is_empty() {
             return Err(TimelineError::EmptyClips);
         }
         for (i, c) in self.clips.iter().enumerate() {
@@ -1007,7 +1017,8 @@ impl Timeline {
             }
         }
         for (i, s) in self.subtitles.iter().enumerate() {
-            if s.start >= s.end || s.start < Tick::ZERO || s.end > self.total_duration() {
+            if s.start >= s.end || s.start < Tick::ZERO || (!draft && s.end > self.total_duration())
+            {
                 return Err(TimelineError::BadSubtitle(i, s.start, s.end));
             }
         }

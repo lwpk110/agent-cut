@@ -2,7 +2,8 @@
   "$schema": "https://schema.tauri.app/config/2",
   "app": {
     "security": {
-      "csp": "default-src 'self'; img-src 'self' asset: https://asset.localhost; media-src 'self' asset: https://asset.localhost; style-src 'self' 'unsafe-inline'"
+      "assetProtocol": { "enable": true, "scope": [] },
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost asset: https://asset.localhost; img-src 'self' blob: asset: https://asset.localhost; media-src 'self' blob: asset: https://asset.localhost; style-src 'self' 'unsafe-inline'"
     },
     "windows": [
       {
@@ -28,6 +29,7 @@
     "targets": "all",
     "createUpdaterArtifacts": true,
     "resources": {
+      "../public/sample/": "sample/",
       "../../../assets/music/monkeys-spinning-monkeys.mp3": "music/monkeys-spinning-monkeys.mp3",
       "../../../assets/music/industrial-revolution.mp3": "music/industrial-revolution.mp3",
       "../../../assets/music/handel-harmonious-blacksmith.mp3": "music/handel-harmonious-blacksmith.mp3",
