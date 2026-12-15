@@ -71,8 +71,10 @@ fn decode(
         .chunks(80 * 4)
         .map(|block| {
             let peak = block
-                .chunks_exact(2)
-                .map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs())
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&s| i16::from_le_bytes(s).unsigned_abs())
                 .max()
                 .unwrap_or(0);
             (peak.min(32767) >> 7) as u8
