@@ -156,6 +156,18 @@ pub enum Command {
     /// the second half's new id), no new transition is
     /// created between the two halves.
     SplitClip { index: usize },
+    /// 相对片段开头切分，避免把显式开始时间和转场重叠重复计入。
+    SplitClipAt {
+        index: usize,
+        #[serde(with = "tick_seconds")]
+        offset: Tick,
+    },
+    /// 正值裁去开头，负值恢复前段。入点、起始位置和时长必须一起撤销。
+    TrimClipStart {
+        index: usize,
+        #[serde(with = "tick_seconds")]
+        offset: Tick,
+    },
     /// Set one clip's duration.
     SetClipDuration {
         index: usize,
@@ -423,6 +435,8 @@ impl Command {
             Command::SetTrackMuted { .. } => "set_track_muted",
             Command::DuplicateClip { .. } => "duplicate_clip",
             Command::SplitClip { .. } => "split_clip",
+            Command::SplitClipAt { .. } => "split_clip_at",
+            Command::TrimClipStart { .. } => "trim_clip_start",
             Command::SetClipDuration { .. } => "set_clip_duration",
             Command::SetClipCaption { .. } => "set_clip_caption",
             Command::SetClipVolume { .. } => "set_clip_volume",
@@ -795,18 +809,54 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
             // here; the tombstone rule keeps it.)
             Ok(format!("复制第 {} 个片段", index + 1))
         }
-        Command::SplitClip { index } => {
-            let _ = clip_at(timeline, *index, "split_clip")?;
-            let half = timeline.clips[*index].duration.half();
-            timeline.clips[*index].duration = half;
-            let mut second = timeline.clips[*index].clone();
-            second.duration = half;
-            // Advance the second half's in_point for time-based media
-            // (video/audio) so it continues seamlessly from where the
-            // first half ended. Still images and text-only titles keep
-            // in_point unchanged.
+        Command::TrimClipStart { index, offset } => {
+            let clip = clip_at(timeline, *index, "trim_clip_start")?;
+            if *offset == Tick::ZERO {
+                return Ok("片段入点未改变".into());
+            }
+            let (_, start, _) = timeline
+                .track_windows(&clip.track)
+                .into_iter()
+                .find(|(i, _, _)| i == index)
+                .ok_or_else(|| reject("找不到片段的轨道位置"))?;
+            if *offset >= clip.duration || *offset < Tick(-start.0) {
+                return Err(reject("裁剪后片段必须在工程范围内且时长大于零"));
+            }
+            let clip = &mut timeline.clips[*index];
+            if !crate::render::is_image_src(&clip.src) && !clip.src.trim().is_empty() {
+                let next = clip
+                    .in_point
+                    .0
+                    .checked_add(offset.0)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| reject("裁剪超出素材入点范围"))?;
+                clip.in_point = Tick(next);
+            }
+            clip.start = Some(start + *offset);
+            clip.duration -= *offset;
+            Ok(format!("调整第 {} 个片段的入点", index + 1))
+        }
+        Command::SplitClip { index } | Command::SplitClipAt { index, .. } => {
+            let clip = clip_at(timeline, *index, command.name())?;
+            let offset = match command {
+                Command::SplitClipAt { offset, .. } => *offset,
+                _ => clip.duration.half(),
+            };
+            if offset <= Tick::ZERO || offset >= clip.duration {
+                return Err(reject("切点必须位于片段内部"));
+            }
+            let mut second = clip.clone();
+            // 用差值计算后一段，奇数 Tick 时两段总长也不变。
+            second.duration -= offset;
+            timeline.clips[*index].duration = offset;
             if !crate::render::is_image_src(&second.src) && !second.src.trim().is_empty() {
-                second.in_point += half;
+                second.in_point = Tick(
+                    second
+                        .in_point
+                        .0
+                        .checked_add(offset.0)
+                        .ok_or_else(|| reject("切点超出素材入点范围"))?,
+                );
             }
             // The second half starts where the first half ends:
             // it never inherits an explicit start, or it would
@@ -1304,6 +1354,14 @@ fn apply_one(timeline: &mut Timeline, command: &Command) -> Result<String, Comma
 /// Returns `Ok(None)` when the command changed nothing (no
 /// commit is produced), `Ok(Some(commit))` on a real change.
 pub fn apply(timeline: &mut Timeline, command: Command) -> Result<Option<Commit>, CommandError> {
+    apply_checked(timeline, command, false)
+}
+
+fn apply_checked(
+    timeline: &mut Timeline,
+    command: Command,
+    draft: bool,
+) -> Result<Option<Commit>, CommandError> {
     let before = serde_json::to_string(timeline)
         .map_err(|e| reject(format!("序列化当前时间线失败: {e}")))?;
     let mut next = timeline.clone();
@@ -1316,7 +1374,12 @@ pub fn apply(timeline: &mut Timeline, command: Command) -> Result<Option<Commit>
             reject(format!("{}: {e}", command.name()))
         }
     })?;
-    next.validate().map_err(|e| reject(e.to_string()))?;
+    let validation = if draft {
+        next.validate_draft()
+    } else {
+        next.validate()
+    };
+    validation.map_err(|e| reject(e.to_string()))?;
     let after =
         serde_json::to_string(&next).map_err(|e| reject(format!("序列化新时间线失败: {e}")))?;
     if before == after {
@@ -1328,10 +1391,7 @@ pub fn apply(timeline: &mut Timeline, command: Command) -> Result<Option<Commit>
 
 /// Snapshot undo/redo history over a timeline.
 ///
-/// One real change = one undo step (P0-2 semantics). No-op
-/// commands never enter the stack, and undo/redo never
-/// produce invalid timelines because every step went through
-/// [`apply`].
+/// 每次有效修改占一步，撤销、重做都只恢复已经过相应校验的快照。
 #[derive(Debug, Clone)]
 pub struct History {
     current: Timeline,
@@ -1371,8 +1431,21 @@ impl History {
     /// Apply a command as one undo step. Returns the commit
     /// when the timeline actually changed.
     pub fn apply(&mut self, command: Command) -> Result<Option<Commit>, CommandError> {
+        self.apply_checked(command, false)
+    }
+
+    /// 仅供编辑器使用，允许在补充镜头或修剪字幕之前撤销和保存草稿。
+    pub fn apply_draft(&mut self, command: Command) -> Result<Option<Commit>, CommandError> {
+        self.apply_checked(command, true)
+    }
+
+    fn apply_checked(
+        &mut self,
+        command: Command,
+        draft: bool,
+    ) -> Result<Option<Commit>, CommandError> {
         let mut next = self.current.clone();
-        let commit = apply(&mut next, command)?;
+        let commit = apply_checked(&mut next, command, draft)?;
         if let Some(commit) = commit {
             self.past.push(std::mem::replace(&mut self.current, next));
             self.future.clear();
@@ -3663,5 +3736,85 @@ mod tests {
         apply(&mut t, Command::SplitClip { index: 2 }).unwrap();
         assert_eq!(t.clips[2].in_point, Tick::ZERO);
         assert_eq!(t.clips[3].in_point, Tick::ZERO);
+    }
+
+    #[test]
+    fn precise_edits_preserve_source_ranges_and_undo() {
+        let mut t = base_timeline();
+        t.clips.truncate(1);
+        t.transitions.clear();
+        t.subtitles.clear();
+        t.clips[0].src = "take.mp4".into();
+        let sec = Tick::from_seconds;
+        t.clips[0].duration = sec(10.);
+        t.clips[0].in_point = sec(20.);
+        let mut h = History::new(t);
+        for cmd in [
+            r#"{"op":"split_clip_at","index":0,"offset":3}"#,
+            r#"{"op":"split_clip_at","index":1,"offset":2}"#,
+            r#"{"op":"remove_clip","index":1}"#,
+        ] {
+            h.apply(serde_json::from_str(cmd).unwrap()).unwrap();
+        }
+        let c = &h.current().clips;
+        assert_eq!((c[0].in_point, c[0].duration), (sec(20.), sec(3.)));
+        assert_eq!((c[1].in_point, c[1].duration), (sec(25.), sec(5.)));
+        assert_eq!(h.current().total_duration(), sec(8.));
+        assert!(h.undo());
+        assert_eq!(h.current().clips[1].in_point, sec(23.));
+        assert_eq!(h.current().total_duration(), sec(10.));
+        assert!(h.redo());
+        h.apply(
+            serde_json::from_str(r#"{"op":"trim_clip_start","index":1,"offset":1.25}"#).unwrap(),
+        )
+        .unwrap();
+        let clip = &h.current().clips[1];
+        assert_eq!(
+            (clip.start, clip.duration, clip.in_point),
+            (Some(sec(4.25)), sec(3.75), sec(26.25))
+        );
+        assert_eq!(h.current().total_duration(), sec(8.));
+        assert!(h
+            .apply(Command::TrimClipStart {
+                index: 1,
+                offset: sec(-2.)
+            })
+            .is_err());
+        assert!(h.undo());
+        assert_eq!(h.current().clips[1].start, None);
+        assert_eq!(h.current().clips[1].in_point, sec(25.));
+    }
+
+    #[test]
+    fn split_at_checks_boundaries_and_keeps_transition() {
+        let mut t = base_timeline();
+        t.clips[0].start = Some(Tick::from_seconds(1.));
+        let mut h = History::new(t);
+        for seconds in [-0.1, 0., 2.5, 3., 3.1] {
+            assert!(h
+                .apply(Command::SplitClipAt {
+                    index: 0,
+                    offset: Tick::from_seconds(seconds)
+                })
+                .is_err());
+        }
+        assert!(h
+            .apply(Command::TrimClipStart {
+                index: 1,
+                offset: Tick::from_seconds(0.1)
+            })
+            .is_err());
+        assert!(!h.can_undo());
+        h.apply(Command::SplitClipAt {
+            index: 0,
+            offset: Tick::from_seconds(1.001),
+        })
+        .unwrap();
+        let c = &h.current().clips;
+        assert_eq!(c[0].start, Some(Tick::from_seconds(1.)));
+        assert_eq!(c[1].duration, Tick::from_seconds(1.999));
+        assert_eq!(c[1].in_point, Tick::ZERO);
+        assert_eq!(c[1].start, None);
+        assert_eq!(h.current().transitions[0].left, c[1].id);
     }
 }

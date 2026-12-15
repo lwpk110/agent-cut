@@ -13,6 +13,8 @@
 ## docs/（本文档所在目录）
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — 架构说明。
+- [ADR-001 本地场景索引与整篇文案编排](decisions/ADR-001-local-scene-library.md) — 平台自动剪辑架构决策记录。
+- [MCP-AUTOMATION.md](MCP-AUTOMATION.md) — 平台接入、素材库、语义选镜和百炼配音。
 - [TIMELINE.md](TIMELINE.md) — 时间线模型参考：文件格式、轨道与片段、窗口与总时长定义、校验规则、空隙渲染、落点算法、转场。
 - [MCP.md](MCP.md) — MCP 参考：八个工具、批量编辑 `edit_apply` 的操作表、紧凑摘要的字段与已知限制。
 - [MOBILE.md](MOBILE.md) — 移动端（Android / iOS）接线现状：接线已写好，真机未验证。

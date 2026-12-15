@@ -1,11 +1,7 @@
 // agent-cut 前端交互测试（无头浏览器真实点按）。
 //
 // 跑法：先 `npm run build`，再 `npm run test:e2e`。
-// 用 puppeteer-core + 系统 Firefox（WebDriver BiDi 协议）驱动
-// `vite preview` 的构建产物，不用 Playwright 下载的浏览器
-// （本机出口代理拦 cdn.playwright.dev，见 e2e/README.md）。
-// Firefox 二进制位置：环境变量 AGENT_CUT_FIREFOX_BIN，
-// 未设置时依次试 ~/.cache/e2e/firefox/firefox 与 `which firefox`。
+// 用 puppeteer-core 驱动本机 Firefox 或 Chrome（配置见 e2e/README.md）。
 //
 // 三十七件事：
 //  1. 拖动第一个片段的右边缘 +48px（= +1 秒），总时长 10.5 → 11.5 秒，
@@ -98,7 +94,7 @@
 // 23. 拖拽幽灵块：同轨右拖 96px（+2 秒）时 v2 行出现幽灵块，
 //     左偏移 96px、宽 480px（10 秒），松手后幽灵块消失、块前留出
 //     96px 空白，总时长仍 5.5 秒；撤销后空白消失。再向主轨行拖、
-//     向右 288px（+6 秒）时幽灵块出现在 v1 行 342px 处，松手落到
+//     向右 288px（+6 秒）时幽灵块出现在 v1 行 288px 处，松手落到
 //     主轨 6 秒处、总时长 16 秒、幽灵块消失；撤销后回到 5.5 秒。
 //     带转场的第 1 个片段往下拖到 v2 行时幽灵块变红虚线框，松手
 //     被拒绝、分布与总时长不变；只挪 2px 时不出现幽灵块。
@@ -174,9 +170,8 @@
 //     （放在最后）。
 // 36. 幽灵块位置精确（PUSH-109）：上传双轨文件（v1 3+3 秒、转场
 //     0.5 秒，v2 10 秒）；把 v2 的第 3 个片段向主轨行拖、再向右
-//     336px（+7 秒），拖动中 v1 行幽灵块左偏移 390px（144 块 +
-//     30 转场标记 + 144 块 + 72 空白）；松手后片段块左缘与幽灵块
-//     左缘一致（390px）、总时长 17 秒、幽灵块消失；撤销后回到
+//     336px（+7 秒），拖动中 v1 行幽灵块左偏移 336px（7 秒 × 48px/s）；松手后片段块左缘与幽灵块
+//     左缘一致（336px）、总时长 17 秒、幽灵块消失；撤销后回到
 //     5.5 秒（放在最后）。
 // 37. 歧义转场加载拒绝（PUSH-110）：上传含重复 id clip-0 且转场
 //     用 left / right 指 clip-0 的文件，提示“加载失败”并点名
@@ -187,19 +182,11 @@
 // 只测浏览器预览模式：Tauri 命令不可用，渲染按钮保持禁用，
 // 真机 Tauri 点按仍需另行验证。退出码 0 = 全部通过。
 
-import { spawn, execSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
-import puppeteer from "puppeteer-core";
+import { writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openBrowser } from "./browser.mjs";
 import { formatSecs } from "../src/timeline.ts";
-
-const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
-const PREVIEW_PORT = 4173;
-// 注意：vite preview 默认只绑 [::1]（见 e2e/README.md），所以用
-// localhost 而不是 127.0.0.1，否则连不上。
-const PREVIEW_URL = `http://localhost:${PREVIEW_PORT}/`;
 
 const results = [];
 function record(name, pass, detail) {
@@ -207,68 +194,18 @@ function record(name, pass, detail) {
   console.log(`${pass ? "PASS" : "FAIL"}  ${name} — ${detail}`);
 }
 
-function findFirefox() {
-  if (process.env.AGENT_CUT_FIREFOX_BIN) return process.env.AGENT_CUT_FIREFOX_BIN;
-  const cached = join(homedir(), ".cache", "e2e", "firefox", "firefox");
-  if (existsSync(cached)) return cached;
-  try {
-    const found = execSync("which firefox", { encoding: "utf8" }).trim();
-    if (found) return found;
-  } catch {
-    // ignore
-  }
-  return null;
-}
-
-async function waitForPreviewReady(timeoutMs = 20000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const res = await fetch(PREVIEW_URL);
-      if (res.ok) return true;
-    } catch {
-      // not up yet
-    }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  return false;
-}
-
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function main() {
-  const firefoxBin = findFirefox();
-  if (!firefoxBin) {
-    console.log("FAIL  未找到 Firefox：设置 AGENT_CUT_FIREFOX_BIN，或把 Firefox 放到 ~/.cache/e2e/firefox/firefox");
-    process.exitCode = 1;
-    return;
-  }
-  console.log(`Firefox: ${firefoxBin}`);
-
-  const preview = spawn("npx", ["vite", "preview", "--port", String(PREVIEW_PORT), "--strictPort"], {
-    cwd: APP_DIR,
-    stdio: "ignore",
-  });
-  let browser = null;
+  const { browser, url, close } = await openBrowser();
   try {
-    if (!(await waitForPreviewReady())) {
-      record("preview 启动", false, "vite preview 20 秒内未就绪");
-      process.exitCode = 1;
-      return;
-    }
-    record("preview 启动", true, `构建产物在 ${PREVIEW_URL} 返回 200`);
-
-    browser = await puppeteer.launch({
-      browser: "firefox",
-      executablePath: firefoxBin,
-      protocol: "webDriverBiDi",
-      headless: true,
-      args: ["--no-sandbox"],
-    });
+    record("preview 启动", (await fetch(url)).ok, `预览地址 ${url}`);
     const page = await browser.newPage();
     await page.setViewport({ width: 1280, height: 900 });
+    // 每组测试会主动切换样例或文件，允许丢弃上一组的临时编辑。
+    page.on("dialog", (dialog) => dialog.accept());
     page.on("pageerror", (err) => console.log("页面错误：", String(err).slice(0, 200)));
-    await page.goto(PREVIEW_URL, { waitUntil: "networkidle0", timeout: 30000 });
+    await page.goto(url, { waitUntil: "networkidle0", timeout: 30000 });
 
     // 加载示例时间线。
     await page.click("#sample-btn");
@@ -295,6 +232,7 @@ async function main() {
     );
 
     // 2. BGM 选择 + 波形：点 CC BY 曲目，署名行出现；解码后画布有真实波形。
+    await page.click('[data-panel-target="audio"]');
     await page.click('[data-bgm-track="monkeys-spinning-monkeys.mp3"]');
     await page.waitForFunction(
       () => document.querySelector("#bgm-attribution")?.textContent?.includes("署名"),
@@ -355,6 +293,7 @@ async function main() {
 
     // 4. 检查更新：浏览器预览下只提示不可用，不联网；安装按钮保持禁用。
     const versionLabel = await page.$eval("#current-version", (e) => e.textContent);
+    await page.click('[data-panel-target="tools"]');
     await page.click("#check-update-btn");
     await page.waitForFunction(
       () => document.querySelector("#update-result")?.textContent?.includes("浏览器预览模式"),
@@ -375,6 +314,8 @@ async function main() {
     //    只有边界 0 的转场仍相邻生效，(b,c) 与 (c,d) 休眠，
     //    总时长 +1.0 秒（少计两个 0.5 秒重叠）；首行 ↑ 与末行
     //    ↓ 置灰（放移除测试之前）。
+    await page.click('[data-panel-target="assets"]');
+    await page.click("#details-btn");
     const thirdSrcBefore = await page.$eval("#clip-rows tr:nth-child(3) .src", (e) => e.textContent);
     const fourthSrcBefore = await page.$eval(
       "#clip-rows tr:nth-child(4) .src",
@@ -1480,8 +1421,7 @@ async function main() {
     );
 
     // B. 跨轨：同一片段向下拖到 v1 行、再向右 288px（+6 秒），拖动
-    //    中幽灵块出现在 v1 行 342px 处（144 块 + 30 转场标记 + 144
-    //    块 + 24 空白；PUSH-109 前的 秒数 × 48 近似会给 288px）；松手落到
+    //    中幽灵块出现在 v1 行 288px 处（6 秒 × 48px/s）；松手落到
     //    主轨 6 秒处，总时长 5.5 → 16 秒，幽灵块消失；撤销后回到 5.5 秒、两行 2,1。
     const ghostBlockMain = await page.$('[data-track-clip="2"]');
     await ghostBlockMain.scrollIntoView();
@@ -1517,13 +1457,13 @@ async function main() {
       { timeout: 5000 },
     );
     record(
-      "拖拽幽灵块：跨轨拖到主轨 6 秒处时幽灵块在 v1 行 342px 处",
+      "拖拽幽灵块：跨轨拖到主轨 6 秒处时幽灵块在 v1 行 288px 处",
       ghostMainMid !== null &&
-        Math.abs(ghostMainMidLeft - 342) < 3 &&
+        Math.abs(ghostMainMidLeft - 288) < 3 &&
         ghostMainAfter === null &&
         ghostTotalMain === "16 秒" &&
         ghostCountsMain.join(",") === "3,0",
-      `拖动中 v1 行幽灵块左偏移 ${ghostMainMidLeft.toFixed(1)}px（期望 342px），松手后幽灵块：${ghostMainAfter === null ? "已消失" : "还在"}，总时长 ${ghostTotalMain}，每行片段数：${ghostCountsMain.join(",")}，撤销后回到 5.5 秒`,
+      `拖动中 v1 行幽灵块左偏移 ${ghostMainMidLeft.toFixed(1)}px（期望 288px），松手后幽灵块：${ghostMainAfter === null ? "已消失" : "还在"}，总时长 ${ghostTotalMain}，每行片段数：${ghostCountsMain.join(",")}，撤销后回到 5.5 秒`,
     );
 
     // C. 无效落点：带转场的第 1 个片段往下拖到 v2 行，幽灵块变红虚
@@ -1592,6 +1532,7 @@ async function main() {
 
     // 24. 空白段底色（PUSH-90）：颜色选择器改成 #1a2b3c 后校验
     //     仍通过；点「恢复黑色」后选择器回到 #000000、校验通过。
+    await page.click('[data-panel-target="project"]');
     await page.$eval("#gap-color-input", (e) => {
       const input = e;
       const setter = Object.getOwnPropertyDescriptor(
@@ -2913,9 +2854,8 @@ async function main() {
 
     // 36. 幽灵块位置精确（PUSH-109）：上传双轨文件（v1 3+3 秒、转场
     //     0.5 秒，v2 10 秒）；把 v2 的第 3 个片段向主轨行拖、再向右
-    //     336px（+7 秒），拖动中 v1 行幽灵块左偏移 390px（144 块 +
-    //     30 转场标记 + 144 块 + 72 空白）；松手后片段块左缘与幽灵块
-    //     左缘一致（390px）、总时长 17 秒、幽灵块消失；撤销后回到
+    //     336px（+7 秒），拖动中 v1 行幽灵块左偏移 336px（7 秒 × 48px/s）；松手后片段块左缘与幽灵块
+    //     左缘一致（336px）、总时长 17 秒、幽灵块消失；撤销后回到
     //     5.5 秒。
     const ghostFile36 = join(tmpdir(), "agent-cut-ghost-exact.json");
     writeFileSync(
@@ -2941,6 +2881,8 @@ async function main() {
     );
     const fileInput36 = await page.$("#file-input");
     await fileInput36.uploadFile(ghostFile36);
+    // 上一个文件也是 5.5 秒，必须等新文件的三段素材真正加载。
+    await page.waitForSelector('[data-track-clip="2"]', { timeout: 5000 });
     await page.waitForFunction(
       () => document.querySelector("#total-duration")?.textContent === "5.5 秒",
       { timeout: 5000 },
@@ -2987,16 +2929,16 @@ async function main() {
       { timeout: 5000 },
     );
     record(
-      "幽灵块位置精确：带转场标记的轨道上幽灵块左缘与松手后片段块左缘一致（390px）",
+      "幽灵块位置精确：带转场标记的轨道上幽灵块左缘与松手后片段块左缘一致（336px）",
       ghostMid36 !== null &&
-        Math.abs(ghostMidLeft36 - 390) < 3 &&
+        Math.abs(ghostMidLeft36 - 336) < 3 &&
         Math.abs(ghostMidWidth36 - 480) < 3 &&
         ghostAfter36 === null &&
-        Math.abs(ghostGapAfter36 - 390) < 3 &&
+        Math.abs(ghostGapAfter36 - 336) < 3 &&
         Math.abs(ghostGapAfter36 - ghostMidLeft36) < 3 &&
         ghostTotal36 === "17 秒" &&
         ghostCounts36.join(",") === "3,0",
-      `拖动中 v1 行幽灵块左偏移 ${ghostMidLeft36.toFixed(1)}px（期望 390px）、宽 ${ghostMidWidth36.toFixed(1)}px（期望 480px），松手后片段块左缘 ${ghostGapAfter36.toFixed(1)}px、总时长 ${ghostTotal36}、每行片段数 ${ghostCounts36.join(",")}，幽灵块：${ghostAfter36 === null ? "已消失" : "还在"}，撤销后回到 5.5 秒`,
+      `拖动中 v1 行幽灵块左偏移 ${ghostMidLeft36.toFixed(1)}px（期望 336px）、宽 ${ghostMidWidth36.toFixed(1)}px（期望 480px），松手后片段块左缘 ${ghostGapAfter36.toFixed(1)}px、总时长 ${ghostTotal36}、每行片段数 ${ghostCounts36.join(",")}，幽灵块：${ghostAfter36 === null ? "已消失" : "还在"}，撤销后回到 5.5 秒`,
     );
 
     // 37. 歧义转场加载拒绝（PUSH-110）：上传含重复 id clip-0 且
@@ -3054,8 +2996,7 @@ async function main() {
       `歧义文件提示“${loadMsgAmbiguous37}”，总时长仍 ${totalAfterAmbiguous37}；index 形式提示“${loadMsgByIndex37}”、每行片段数 ${countsByIndex37.join(",")}`,
     );
   } finally {
-    if (browser) await browser.close().catch(() => {});
-    preview.kill("SIGTERM");
+    await close();
   }
 
   const failed = results.filter((r) => !r.pass).length;

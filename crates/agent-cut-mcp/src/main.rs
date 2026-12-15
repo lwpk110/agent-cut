@@ -1,19 +1,24 @@
-//! agent-cut-mcp binary: the real MCP server over stdio.
-//!
-//! Spoken protocol is MCP (JSON-RPC 2.0) via rmcp. Nothing is
-//! printed to stdout except MCP messages; diagnostics go to
-//! stderr. No socket, no network. The `render` tool does run
-//! ffmpeg, but only when the caller passes `confirm=true`
-//! after the user approved the plan; `add_media_root` only
-//! indexes folders the user names. The other tools only
-//! validate, plan, or search locally.
+//! stdout 专用于 MCP JSON-RPC。平台模式和云端访问都需要服务启动方明确启用。
 
 use agent_cut_mcp::server::AgentCutServer;
 use rmcp::{transport::stdio, ServiceExt};
 
 #[tokio::main]
 async fn main() {
-    let service = match AgentCutServer::new().serve(stdio()).await {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let server = match args.as_slice() {
+        [] => Ok(AgentCutServer::new()),
+        [mode] if mode == "--automation" => AgentCutServer::for_platform(false),
+        [mode, cloud] if mode == "--automation" && cloud == "--bailian" => {
+            AgentCutServer::for_platform(true)
+        }
+        _ => Err("用法 agent-cut-mcp [--automation [--bailian]]".into()),
+    }
+    .unwrap_or_else(|error| {
+        eprintln!("agent-cut-mcp: {error}");
+        std::process::exit(2);
+    });
+    let service = match server.serve(stdio()).await {
         Ok(service) => service,
         Err(error) => {
             eprintln!("agent-cut-mcp: 无法启动 MCP 服务: {error}");

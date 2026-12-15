@@ -1,0 +1,50 @@
+#monitor-frame {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  container-type: size;
+  color: white;
+  background: #000;
+}
+/* 主轨和标题卡按导出画幅居中裁切，画中画按原比例缩放到半幅宽。 */
+#monitor-frame :is(img,video) { object-fit: cover; }
+.monitor-plane { position: absolute; inset: 0; pointer-events: none; }
+#monitor-frame .monitor-pip {
+  inset: auto var(--pip-margin) var(--pip-margin) auto;
+  width: 50%;
+  height: auto;
+}
+#monitor-titles, #monitor-subtitles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  white-space: pre-line;
+  text-align: center;
+  overflow-wrap: anywhere;
+  text-shadow: 0 1px 3px #000;
+}
+#monitor-titles span { position: absolute; left: 4%; width: 92%; line-height: 1.2; }
+#monitor-subtitles { display: flex; flex-direction: column; align-items: center; justify-content: end; }
+#monitor-subtitles span { padding: .12em .3em; line-height: 1.3; max-width: 94%; }
+#preview-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+#monitor-frame #preview-placeholder { font-size: 12px; overflow-wrap: anywhere; }
+#monitor-warning {
+  color: var(--warn); margin-inline: 4px; font-size: 11px; font-weight: normal;
+  overflow: hidden; max-width: 36%; text-overflow: ellipsis;
+}
+/* 遮罩只盖住本层，字幕及其他轨道仍由监视器独立合成。 */
+.monitor-dissolve {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+.monitor-pip + .monitor-dissolve {
+  inset: auto var(--pip-margin) var(--pip-margin) auto;
+  width: 50%;
+  height: auto;
+}

@@ -21,10 +21,11 @@
 //! Nothing in this module runs ffmpeg unless the caller passes
 //! `confirm = true`. The default entry point is planning only:
 //! [`plan_ffmpeg`](crate::render::plan_ffmpeg) builds the argv as
-//! data and returns it without touching a file or a process. The
-//! UI / MCP layer must show the user the shot list and the planned
-//! output path and get an explicit yes before calling
-//! [`render`] with `confirm = true`. With `confirm = false`,
+//! data and returns it without touching a file or a process.
+//! 交互入口须先确认分镜和输出路径。平台任务由服务启动时的 `--automation`
+//! 授权，仅能在独立任务目录中执行。
+//!
+//! With `confirm = false`,
 //! [`render`] returns [`RenderError::NotConfirmed`] and performs
 //! no side effect at all: no ffmpeg process, no output file, no
 //! ASS file, not even a timeline validation error (the gate is
@@ -145,88 +146,285 @@ pub fn render_with_tools(
     }
     timeline.validate()?;
 
-    let plan_options = probe_audio_availability(timeline, ffprobe);
-    let argv = plan_ffmpeg_with_options(timeline, &output.to_string_lossy(), &plan_options)?;
+    let output_parent = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(output_parent)?;
+    ensure_output_is_not_source(timeline, output)?;
 
-    if let Some(parent) = output.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    // The subtitles filter in the planned argv references the ASS
-    // file next to the output (same stem, .ass extension), so it
-    // must exist before ffmpeg starts. `with_extension` matches
-    // `plan_ffmpeg`'s `.mp4` -> `.ass` mapping for .mp4 outputs.
-    // `needs_ass` is the same condition the planner uses, so the
-    // file is written exactly when the filter references it.
+    // 独立临时目录让计划器在固定 render.mp4 / render.ass 间配对，避免路径替换误伤父目录。
+    let (staging_dir, _staging_reservation) = reserve_staging_dir(output_parent)?;
+    let staged_output = staging_dir.join("render.mp4");
+    let planned_ass = staging_dir.join("render.ass");
+    let plan_options = probe_audio_availability(timeline, ffprobe);
+    let argv = plan_ffmpeg_with_options(timeline, &staged_output.to_string_lossy(), &plan_options)?;
+
     if needs_ass(timeline) {
-        let ass_path = output.with_extension("ass");
-        std::fs::write(&ass_path, build_ass(timeline))?;
+        std::fs::write(&planned_ass, build_ass(timeline))?;
     }
 
     let program = argv.first().map(String::as_str).unwrap_or("ffmpeg");
     debug_assert_eq!(program, "ffmpeg");
-    let spawned = Command::new(ffmpeg).args(&argv[1..]).output();
-    let out = match spawned {
-        Ok(out) => out,
-        Err(e) => {
-            return Err(RenderError::Io(e));
-        }
-    };
+    let out = Command::new(ffmpeg)
+        .env_remove("DASHSCOPE_API_KEY")
+        .args(["-hide_banner", "-loglevel", "error"])
+        .args(&argv[1..])
+        .output()?;
     let exit_code = out.status.code();
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        return Ok(RenderResult {
-            output: output.to_path_buf(),
-            success: false,
-            duration_secs: None,
-            width: None,
-            height: None,
-            has_audio: false,
-            ffmpeg_exit_code: exit_code,
-            error: Some(format!(
-                "ffmpeg exited with code {:?}: {}",
+        return Ok(failed_result(
+            output,
+            exit_code,
+            format!(
+                "FFmpeg 失败（{}）\n{}",
+                exit_code.map_or_else(|| "进程中断".to_string(), |n| format!("退出码 {n}")),
+                diagnostic_tail(&stderr, 2000)
+            ),
+        ));
+    }
+    if !staged_output.is_file() {
+        return Ok(failed_result(
+            output,
+            exit_code,
+            "ffmpeg 已退出，但没有生成临时成片".to_string(),
+        ));
+    }
+
+    let probe = match probe_file(&staged_output, ffprobe) {
+        Ok(probe) if probe.width.is_some() && probe.height.is_some() => probe,
+        Ok(_) => {
+            return Ok(failed_result(
+                output,
                 exit_code,
-                truncate(&stderr, 2000)
-            )),
-        });
+                "临时成片缺少可识别的视频流，未替换已有成片".to_string(),
+            ));
+        }
+        Err(error) => {
+            return Ok(failed_result(
+                output,
+                exit_code,
+                format!("临时成片未通过 ffprobe 验证，未替换已有成片: {error}"),
+            ));
+        }
+    };
+
+    // ASS 和成片分属两个文件，先保存旧字幕，成片原子替换失败时恢复字幕。
+    let mut published_ass: Option<(PathBuf, Option<PathBuf>)> = None;
+    if needs_ass(timeline) {
+        let final_ass = output.with_extension("ass");
+        match publish_ass_file(&planned_ass, &final_ass) {
+            Ok(backup) => published_ass = Some((final_ass, backup)),
+            Err(error) => {
+                return Err(RenderError::Io(std::io::Error::new(
+                    error.kind(),
+                    format!("无法发布字幕文件 {}: {error}", final_ass.display()),
+                )));
+            }
+        }
     }
-    if !output.exists() {
-        return Ok(RenderResult {
-            output: output.to_path_buf(),
-            success: false,
-            duration_secs: None,
-            width: None,
-            height: None,
-            has_audio: false,
-            ffmpeg_exit_code: exit_code,
-            error: Some("ffmpeg exited 0 but the output file does not exist".to_string()),
-        });
+
+    if let Err(error) = std::fs::rename(&staged_output, output) {
+        if let Some((ass_path, backup)) = published_ass.take() {
+            rollback_published(&ass_path, backup.as_deref());
+        }
+        return Err(RenderError::Io(std::io::Error::new(
+            error.kind(),
+            format!("无法发布成片 {}，原成片保持不变: {error}", output.display()),
+        )));
     }
-    match probe_file(output, ffprobe) {
-        Ok(probe) => Ok(RenderResult {
-            output: output.to_path_buf(),
-            success: true,
-            duration_secs: probe.duration_secs,
-            width: probe.width,
-            height: probe.height,
-            has_audio: probe.has_audio,
-            ffmpeg_exit_code: exit_code,
-            error: None,
-        }),
-        Err(e) => Ok(RenderResult {
-            output: output.to_path_buf(),
-            success: false,
-            duration_secs: None,
-            width: None,
-            height: None,
-            has_audio: false,
-            ffmpeg_exit_code: exit_code,
-            error: Some(format!(
-                "output written but ffprobe verification failed: {e}"
-            )),
-        }),
+
+    if let Some((_, Some(backup))) = published_ass {
+        let _ = std::fs::remove_file(backup);
     }
+
+    Ok(RenderResult {
+        output: output.to_path_buf(),
+        success: true,
+        duration_secs: probe.duration_secs,
+        width: probe.width,
+        height: probe.height,
+        has_audio: probe.has_audio,
+        ffmpeg_exit_code: exit_code,
+        error: None,
+    })
+}
+
+fn failed_result(output: &Path, ffmpeg_exit_code: Option<i32>, error: String) -> RenderResult {
+    RenderResult {
+        output: output.to_path_buf(),
+        success: false,
+        duration_secs: None,
+        width: None,
+        height: None,
+        has_audio: false,
+        ffmpeg_exit_code,
+        error: Some(error),
+    }
+}
+
+/// 在目标目录内独占创建临时目录，确保最终 rename 与目标位于同一文件系统。
+fn reserve_staging_dir(parent: &Path) -> std::io::Result<(PathBuf, StagingReservation)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..100 {
+        let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".agent-cut-render-{}-{id}", std::process::id()));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => return Ok((candidate.clone(), StagingReservation(candidate))),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "无法分配唯一的临时渲染目录",
+    ))
+}
+
+struct StagingReservation(PathBuf);
+
+impl Drop for StagingReservation {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 只替换字幕 sidecar。旧字幕先移动到临时备份，便于后续成片发布失败时恢复。
+fn publish_ass_file(staged: &Path, destination: &Path) -> std::io::Result<Option<PathBuf>> {
+    let destination_exists = match std::fs::symlink_metadata(destination) {
+        Ok(metadata) if metadata.is_file() || metadata.file_type().is_symlink() => true,
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "字幕目标不是普通文件",
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    let backup = if destination_exists {
+        let backup = unique_backup_path(destination)?;
+        std::fs::rename(destination, &backup)?;
+        Some(backup)
+    } else {
+        None
+    };
+    if let Err(error) = std::fs::rename(staged, destination) {
+        if let Some(backup_path) = &backup {
+            if let Err(restore_error) = std::fs::rename(backup_path, destination) {
+                return Err(std::io::Error::new(
+                    error.kind(),
+                    format!(
+                        "字幕发布失败 ({error})，恢复旧字幕也失败 ({restore_error})，旧字幕保留于 {}",
+                        backup_path.display()
+                    ),
+                ));
+            }
+        }
+        return Err(error);
+    }
+    Ok(backup)
+}
+
+fn unique_backup_path(destination: &Path) -> std::io::Result<PathBuf> {
+    use std::fs::OpenOptions;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_BACKUP_ID: AtomicU64 = AtomicU64::new(0);
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stem = destination
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "路径缺少文件名"))?
+        .to_string_lossy();
+    for _ in 0..100 {
+        let id = NEXT_BACKUP_ID.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(
+            ".{stem}.agent-cut-backup-{}-{id}",
+            std::process::id()
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                drop(file);
+                std::fs::remove_file(&candidate)?;
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "无法分配唯一的字幕备份路径",
+    ))
+}
+
+fn rollback_published(destination: &Path, backup: Option<&Path>) {
+    let _ = std::fs::remove_file(destination);
+    if let Some(backup) = backup {
+        let _ = std::fs::rename(backup, destination);
+    }
+}
+
+/// 拒绝将成片写回任何源素材，避免用户选错路径导致素材不可恢复地丢失。
+fn ensure_output_is_not_source(timeline: &Timeline, output: &Path) -> Result<(), RenderError> {
+    let sidecar = output.with_extension("ass");
+    let targets = [output, sidecar.as_path()];
+    let mut sources: Vec<&str> = timeline
+        .clips
+        .iter()
+        .map(|clip| clip.src.as_str())
+        .collect();
+    if let Some(bgm) = &timeline.bgm {
+        sources.push(bgm.src.as_str());
+    }
+    for source in sources
+        .into_iter()
+        .filter(|source| !source.trim().is_empty())
+    {
+        let source_path = Path::new(source);
+        let Ok(normalized_source) = normalized_path(source_path) else {
+            continue;
+        };
+        if targets
+            .iter()
+            .filter_map(|target| normalized_path(target).ok())
+            .any(|target| target == normalized_source)
+        {
+            return Err(RenderError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "输出或字幕路径与源素材相同，已拒绝覆盖: {}",
+                    source_path.display()
+                ),
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn normalized_path(path: &Path) -> std::io::Result<PathBuf> {
+    if path.exists() {
+        return std::fs::canonicalize(path);
+    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canonical_parent = std::fs::canonicalize(parent)?;
+    let name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "输出路径缺少文件名")
+    })?;
+    Ok(canonical_parent.join(name))
 }
 
 /// Probe distinct local video/audio clip inputs before planning so
@@ -270,6 +468,7 @@ fn probe_audio_availability(timeline: &Timeline, ffprobe: &Path) -> RenderPlanOp
 /// Uses `ffprobe -v error -show_format -show_streams -of json`.
 pub fn probe_file(path: &Path, ffprobe: &Path) -> Result<ProbeResult, RenderError> {
     let out = Command::new(ffprobe)
+        .env_remove("DASHSCOPE_API_KEY")
         .args([
             "-v",
             "error",
@@ -283,7 +482,7 @@ pub fn probe_file(path: &Path, ffprobe: &Path) -> Result<ProbeResult, RenderErro
     if !out.status.success() {
         return Err(RenderError::ProbeFailed {
             path: path.to_path_buf(),
-            detail: truncate(&String::from_utf8_lossy(&out.stderr), 500),
+            detail: diagnostic_tail(&String::from_utf8_lossy(&out.stderr), 500),
         });
     }
     let text = String::from_utf8_lossy(&out.stdout);
@@ -347,12 +546,12 @@ fn parse_number(value: &serde_json::Value) -> Option<f64> {
     }
 }
 
-fn truncate(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        text.to_string()
-    } else {
-        let kept: String = text.chars().take(max_chars).collect();
-        format!("{kept}…[truncated]")
+fn diagnostic_tail(text: &str, max_chars: usize) -> String {
+    // FFmpeg 通常先输出很长的编译参数，末尾才给出出错的素材路径和原因。
+    let text = text.trim();
+    match text.char_indices().rev().nth(max_chars) {
+        Some((index, ch)) => format!("…{}", &text[index + ch.len_utf8()..]),
+        None => text.to_owned(),
     }
 }
 
@@ -522,6 +721,17 @@ mod tests {
     }
 
     #[test]
+    fn short_diagnostic_keeps_the_path_and_error() {
+        let tail = "无法打开输入文件 /素材/雪夜.mp4";
+        let log = format!("{}\n{tail}\n", "构建参数".repeat(1000));
+        assert_eq!(
+            diagnostic_tail(&log, tail.chars().count()),
+            format!("…{tail}")
+        );
+        assert_eq!(diagnostic_tail(tail, 500), tail);
+    }
+
+    #[test]
     fn ffmpeg_failure_is_structured_not_panic() {
         // /bin/false exits 1 immediately: exercises the non-zero
         // exit path without a real render. Skip where it is absent.
@@ -541,6 +751,119 @@ mod tests {
         assert!(!result.success);
         assert_eq!(result.ffmpeg_exit_code, Some(1));
         assert!(result.error.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_ffmpeg_keeps_existing_output_and_ass_and_cleans_staging_dir() {
+        if !Path::new("/bin/false").exists() {
+            return;
+        }
+        let dir = test_dir("failure-preserves-output");
+        let out = dir.join("out.mp4");
+        let ass = dir.join("out.ass");
+        std::fs::write(&out, b"previous video").unwrap();
+        std::fs::write(&ass, b"previous subtitles").unwrap();
+
+        let result = render_with_tools(
+            &sample_timeline(),
+            &out,
+            true,
+            Path::new("/bin/false"),
+            Path::new("ffprobe"),
+        )
+        .unwrap();
+
+        assert!(!result.success);
+        assert_eq!(std::fs::read(&out).unwrap(), b"previous video");
+        assert_eq!(std::fs::read(&ass).unwrap(), b"previous subtitles");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            2,
+            "临时目录应已清理"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffprobe_failure_keeps_existing_output_and_ass_and_cleans_staging_dir() {
+        if !Path::new("/bin/false").exists() || !Path::new("/bin/sh").exists() {
+            return;
+        }
+        let dir = test_dir("probe-failure-preserves-output");
+        let out = dir.join("out.mp4");
+        let ass = dir.join("out.ass");
+        let ffmpeg = dir.join("ffmpeg-stub.sh");
+        std::fs::write(&out, b"previous video").unwrap();
+        std::fs::write(&ass, b"previous subtitles").unwrap();
+        std::fs::write(
+            &ffmpeg,
+            r#"#!/bin/sh
+for last do :; done
+printf 'new video' > "$last"
+"#,
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let result = render_with_tools(
+            &sample_timeline(),
+            &out,
+            true,
+            &ffmpeg,
+            Path::new("/bin/false"),
+        )
+        .unwrap();
+
+        assert!(!result.success);
+        assert!(result
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("ffprobe"));
+        assert_eq!(std::fs::read(&out).unwrap(), b"previous video");
+        assert_eq!(std::fs::read(&ass).unwrap(), b"previous subtitles");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            3,
+            "仅保留原文件和测试脚本"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn creates_missing_output_parent_before_staging_and_rejects_source_overwrite() {
+        if !Path::new("/bin/false").exists() {
+            return;
+        }
+        let dir = test_dir("new-output-parent");
+        let out = dir.join("nested").join("out.mp4");
+        let result = render_with_tools(
+            &sample_timeline(),
+            &out,
+            true,
+            Path::new("/bin/false"),
+            Path::new("ffprobe"),
+        )
+        .unwrap();
+        assert!(!result.success);
+        assert!(out.parent().unwrap().is_dir());
+
+        let source = dir.join("source.mp4");
+        std::fs::write(&source, b"source material").unwrap();
+        let mut timeline = sample_timeline();
+        timeline.clips[0].src = source.to_string_lossy().into_owned();
+        let error = render_with_tools(
+            &timeline,
+            &source,
+            true,
+            Path::new("/bin/false"),
+            Path::new("ffprobe"),
+        )
+        .unwrap_err();
+        assert!(matches!(error, RenderError::Io(_)));
+        assert_eq!(std::fs::read(&source).unwrap(), b"source material");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1780,6 +2103,100 @@ mod tests {
             made.map(|o| String::from_utf8_lossy(&o.stderr).into_owned())
         );
         src
+    }
+
+    #[test]
+    fn exported_dissolve_keeps_both_shots_at_midpoint() {
+        if !tool_available("ffmpeg") || !tool_available("ffprobe") {
+            return;
+        }
+        let dir = test_dir("dissolve-export");
+        let black = make_color_png(&dir, "black.png", "black");
+        let white = make_color_png(&dir, "white.png", "white");
+        let json = serde_json::json!({
+            "title": "像素溶解", "aspect": "16:9", "fps": 24,
+            "clips": [{"src": black, "duration": 2}, {"src": white, "duration": 2}],
+            "transitions": [{"index": 0, "type": "dissolve", "duration": 1}]
+        });
+        let timeline = Timeline::from_json(&json.to_string()).unwrap();
+        let out = dir.join("dissolve.mp4");
+        let result = render(&timeline, &out, true).unwrap();
+        assert!(result.success, "{:?}", result.error);
+        // 中点的亮度均值无法区分溶解和交叉淡化，需要分别统计黑、白两端的像素。
+        let frame = Command::new("ffmpeg")
+            .args(["-v", "error", "-ss", "1.5", "-i"])
+            .arg(&out)
+            .args(["-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-"])
+            .output()
+            .unwrap();
+        assert!(frame.status.success() && !frame.stdout.is_empty());
+        let dark = frame.stdout.iter().filter(|v| **v < 64).count();
+        let light = frame.stdout.iter().filter(|v| **v > 191).count();
+        for count in [dark, light] {
+            let share = count as f64 / frame.stdout.len() as f64;
+            assert!((0.45..0.55).contains(&share), "黑白像素占比异常 {share}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn exported_cut_skips_removed_source_frames() {
+        if !tool_available("ffmpeg") || !tool_available("ffprobe") {
+            return;
+        }
+        let dir = test_dir("precise-export");
+        let source = dir.join("take.mp4");
+        // 白色前导段能暴露入点丢失，绿色中段能暴露第二次分割后错误沿用原入点。
+        let input = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                concat!(
+                    "color=white:s=160x90:r=30:d=20[w];color=red:s=160x90:r=30:d=3[r];",
+                    "color=green:s=160x90:r=30:d=2[g];color=blue:s=160x90:r=30:d=5[b];",
+                    "[w][r][g][b]concat=n=4:v=1:a=0"
+                ),
+                "-c:v",
+                "libx264",
+            ])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            input.status.success(),
+            "{}",
+            String::from_utf8_lossy(&input.stderr)
+        );
+        let json = serde_json::json!({
+            "title": "精剪导出", "fps": 30, "aspect": "16:9",
+            "clips": [{"src": source, "in_point": 20, "duration": 10}]
+        });
+        let mut history = crate::History::new(Timeline::from_json(&json.to_string()).unwrap());
+        for command in [
+            crate::Command::SplitClipAt {
+                index: 0,
+                offset: Tick::from_seconds(3.),
+            },
+            crate::Command::SplitClipAt {
+                index: 1,
+                offset: Tick::from_seconds(2.),
+            },
+            crate::Command::RemoveClip { index: 1 },
+        ] {
+            history.apply(command).unwrap();
+        }
+        let out = dir.join("cut.mp4");
+        let result = render(history.current(), &out, true).unwrap();
+        assert!(result.success, "{:?}", result.error);
+        assert!((result.duration_secs.unwrap() - 8.).abs() < 1. / 30.);
+        let (_, u, v) = frame_yuv_averages(&out, 89);
+        assert!(v > 200. && u < 120., "剪口前一帧应为红色，U={u} V={v}");
+        let (_, u, v) = frame_yuv_averages(&out, 90);
+        assert!(u > 200. && v < 150., "剪口后一帧应为蓝色，U={u} V={v}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

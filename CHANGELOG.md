@@ -8,6 +8,8 @@
 
 ### 新增
 
+- MCP 平台新增 `index_media` 和 `produce_video`。支持按硬切建库、增量刷新、过滤黑场和重复画面、结合整篇文案规划镜头、在配音前报告素材缺口。原有 `match_media` 和 `compose_video` 可复用命名库。详见[平台接入指南](docs/MCP-AUTOMATION.md)。
+
 - Rust timeline 核心（`crates/agent-cut-core`）：Timeline / Clip / Transition / Bgm / Subtitle，与 Python 原型 timeline JSON 字段兼容；校验（空 clips、时长、转场、字幕越界、aspect）与总时长计算。
 - FFmpeg 命令规划（`render.rs`）：只生成 ffmpeg 命令行，不执行；xfade 转场、淡入淡出、ASS 字幕、BGM 混音。
 - 本地媒体索引（`media.rs`）：按扩展名分类、本地大小写不敏感搜索、缺失路径不 panic；`index_roots` 递归索引用户已选文件夹（重复不重复、缺失目录跳过并上报），MCP 与 Tauri 共用同一份索引。

@@ -11,6 +11,14 @@ Agent-native 视频编辑器：只做剪映的核心剪辑功能，不复制剪�
 - 音乐来源只有两路：用户自己上传；收集的无版权 / 用户拥有版权的音乐。绝不复制剪映或其他 App 的音乐库
 - 只本地导出，不上传、不发布，导出的文件去向由用户决定
 
+## 平台通过 MCP 配音和剪辑
+
+业务平台可通过 stdio 启动 `agent-cut-mcp --automation`，给 `produce_video` 提交文案、素材子目录和已有旁白。服务递归入库，在同一视频中分辨不同镜头，结合全文和前后句选镜，按旁白时长剪辑，加字幕、转场和可选配乐，交付 MP4 与可编辑工程。使用百炼配音时再加 `--bailian`，可复用系统音色、设计音色或已获授权的复刻音色。
+
+在服务主机执行一次 `python3 scripts/install-vision.py` 并重启 MCP。固定素材池可先用 `index_media` 增量建库，之后按 `library_id` 调用 `match_media` 预览或 `produce_video` 成片。分数低于门槛时返回缺素材的句子，配音前停止。旧版 `compose_video` 仍支持直接传素材并按顺序剪辑。
+
+参见 [平台接入指南](docs/MCP-AUTOMATION.md)、[Python stdio 示例](scripts/mcp-platform.py) 和 [ADR-001 本地场景索引与整篇文案编排](docs/decisions/ADR-001-local-scene-library.md)。
+
 ## 架构（文字版）
 
 ```
@@ -40,7 +48,7 @@ Rust 核心（crates/agent-cut-core）
 
 1. `timeline.json` 是唯一事实来源。所有剪辑先写成 timeline，再渲染。
 2. 原素材不动。任何版本都能重建或回退。
-3. 渲染前先给用户看分镜清单：片段、字幕、音乐、导出尺寸。用户没点头不渲染。
+3. 交互式渲染须先展示分镜并获得确认。平台可在启动独立 MCP 进程时通过 `--automation` 预先授权工作区内的自动导出。
 4. 只渲染，不发布。Agent 永远不自动上传、分享、发视频。
 5. 随时能停、能改、能接管。用户可以直接改 `timeline.json` 再渲染。
 6. 大模型和 key 由用户自己配，存在本地，不进代码、不进仓库。

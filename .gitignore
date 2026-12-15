@@ -1,5 +1,7 @@
 # Rust build output (local only, never push).
 /target/
+# 这些平台相关的 schema 由 Tauri 构建时重新生成。
+/apps/agent-cut/src-tauri/gen/schemas/
 
 # Node dependencies and build output.
 node_modules/
@@ -11,6 +13,9 @@ config/llm.toml
 
 # Local renders and user media (never push).
 out/
+# 素材路径、内容指纹和本地模型特征应只保留在工作目录。
+.scene-libraries/
+.vision-cache-v1/
 # User music stays local. Only the 8 collected royalty-free tracks
 # (see assets/music/SOURCES.md) are tracked; everything else here is ignored.
 assets/music/*
